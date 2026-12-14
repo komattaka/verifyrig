@@ -325,11 +325,23 @@ def _check_python_version(version_info: Optional[tuple] = None) -> Optional[int]
     return None
 
 
+def _ensure_utf8_stdio() -> None:
+    """Force UTF-8 stdout/stderr even when Windows locale encoding defaults to cp1252/cp932."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     if argv is None:
         reexec_rc = _maybe_reexec_python312()
         if reexec_rc is not None:
             return reexec_rc
+    _ensure_utf8_stdio()
     ver_rc = _check_python_version()
     if ver_rc is not None:
         return ver_rc

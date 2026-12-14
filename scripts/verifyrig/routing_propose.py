@@ -245,7 +245,7 @@ def render_markdown(doc: Dict[str, Any]) -> str:
     lines = [
         f"# Routing proposals ({doc['generated_at']})",
         "",
-        f"- **Action**: `{doc['action']}` — {doc['reason']}",
+        f"- **Action**: `{doc['action']}` - {doc['reason']}",
         f"- **Window**: {p['window_days']}d (escape lag {p['lag_days']}d, abandon {p['abandon_days']}d, min n={p['min_n_raise']})",
         f"- **Confounding**: confounded={str(conf['confounded']).lower()} harness={conf['harness_state']} ({conf['reason']})",
         f"- **Telemetry**: {doc['store']['lines']} line(s), head `{doc['store']['head'][:12]}`, data_sha256 `{doc['data_sha256'][:12]}`",

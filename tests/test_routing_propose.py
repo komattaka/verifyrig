@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -356,6 +358,29 @@ class ProposeCliAndNonDestructiveTests(RoutingCase):
             self.assertEqual(p_out.returncode, 0, self.out_text(p_out))
             self.assertEqual(json.loads(out_file.read_text(encoding="utf-8"))["schema"], rp.PROPOSAL_SCHEMA)
         self.assertEqual(self._tree_bytes(self.repo), before)
+
+    def test_cli_stdout_is_valid_utf8_when_pythonutf8_disabled(self) -> None:
+        env = dict(self.env, PYTHONUTF8="0")
+        env.pop("PYTHONIOENCODING", None)
+        vr_py = str(KIT_ROOT / "scripts" / "vr.py")
+
+        propose_proc = subprocess.run(
+            [sys.executable, vr_py, "routing", "propose"],
+            cwd=str(self.repo),
+            env=env,
+            capture_output=True,
+        )
+        self.assertEqual(propose_proc.returncode, 0, self.out_text(propose_proc))
+        self.assertIn("NO_ENTRY", propose_proc.stdout.decode("utf-8"))
+
+        help_proc = subprocess.run(
+            [sys.executable, vr_py, "patch-id", "--help"],
+            cwd=str(self.repo),
+            env=env,
+            capture_output=True,
+        )
+        self.assertEqual(help_proc.returncode, 0, self.out_text(help_proc))
+        self.assertIn("--base", help_proc.stdout.decode("utf-8"))
 
 
 if __name__ == "__main__":
