@@ -681,6 +681,10 @@ def run(cwd: Path, args: Any) -> int:
                 from . import routing_report
 
                 return routing_report.run(cwd, args)
+            if cmd == "propose":
+                from . import routing_propose
+
+                return routing_propose.run(cwd, args)
             if cmd == "assign":
                 return cmd_assign(root, cwd, args)
             if cmd == "link":

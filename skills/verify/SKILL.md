@@ -73,6 +73,7 @@ audience: [execution, verifier]
   eligible changes is `insufficient`. Self- and vs-attested and exploration counts are split out. It proposes nothing.
   Store: `.verifystack/telemetry/routing.jsonl`, local or committed like the verdicts. Known limit, as for
   decisions: deleting lines from the tail leaves a valid chain, so `check` cannot see it (git is the backstop).
+- `vs routing propose [--json] [--out FILE]` is read-only and raise-only (exit 0 `NO_ENTRY`/`KEEP_BASE`, 1 `PROPOSE`, 2 broken chain): it hard-excludes confounded or legacy-mixed windows and enforces NG1 (author roles only; never lowers consequence tier floors or verifier strength). See [calibrate-routing](../calibrate-routing/SKILL.md).
 
 ## Limits of the strength check
 - An attested run is judged by the model and effort vs passed to the tool, so the runner argv must hand

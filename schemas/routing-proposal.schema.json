@@ -1,0 +1,184 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "verifystack/routing-proposal@1",
+  "title": "verifystack routing proposal",
+  "description": "Output of `vs routing propose` (design v0.7 §6, §9, Step 3). Read-only raise-only proposals for author roles; NG1 forbids lowering consequence tier floors or verifier strength.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema", "generated_at", "action", "parameters", "store",
+    "data_sha256", "confounding", "reason", "proposals", "skipped"
+  ],
+  "properties": {
+    "schema": {"const": "verifystack/routing-proposal@1"},
+    "generated_at": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"},
+    "action": {"enum": ["PROPOSE", "KEEP_BASE", "NO_ENTRY"]},
+    "parameters": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["window_days", "lag_days", "abandon_days", "min_n_raise", "posterior_prob_threshold", "rework_threshold"],
+      "properties": {
+        "window_days": {"type": "integer", "minimum": 1},
+        "lag_days": {"type": "integer", "minimum": 0},
+        "abandon_days": {"type": "integer", "minimum": 1},
+        "min_n_raise": {"type": "integer", "minimum": 1},
+        "posterior_prob_threshold": {"type": "number", "minimum": 0},
+        "rework_threshold": {"type": "number", "minimum": 0}
+      }
+    },
+    "store": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["exists", "lines", "head"],
+      "properties": {
+        "exists": {"type": "boolean"},
+        "lines": {"type": "integer", "minimum": 0},
+        "head": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+      }
+    },
+    "data_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "confounding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["confounded", "harness_state", "model_effort_changed", "harness_revisions", "missing_harness_digest", "proposal_action", "reason"],
+      "properties": {
+        "confounded": {"type": "boolean"},
+        "harness_state": {"enum": ["none", "stable", "changed", "unknown_mixed", "unknown"]},
+        "model_effort_changed": {"type": "boolean"},
+        "harness_revisions": {"type": "array", "items": {"type": "string", "pattern": "^[0-9a-f]{64}$"}},
+        "missing_harness_digest": {"type": "integer", "minimum": 0},
+        "proposal_action": {"enum": ["eligible", "NO_ENTRY"]},
+        "reason": {"type": "string"}
+      }
+    },
+    "reason": {"type": "string", "minLength": 1},
+    "proposals": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["when", "tier", "direction", "current", "proposed", "rules_triggered", "evidence", "decision_draft"],
+        "properties": {
+          "when": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["role", "task_class", "area"],
+            "properties": {
+              "role": {"enum": ["execution", "reasoning", "researcher"]},
+              "task_class": {"type": "string", "minLength": 1},
+              "area": {"type": "string", "minLength": 1}
+            }
+          },
+          "tier": {"enum": ["light", "standard", "high", "unknown"]},
+          "direction": {"const": "raise"},
+          "current": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["model", "effort"],
+            "properties": {
+              "model": {"type": "string", "minLength": 1},
+              "effort": {"type": "string", "minLength": 1}
+            }
+          },
+          "proposed": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["model", "effort"],
+            "properties": {
+              "model": {"type": "string", "minLength": 1},
+              "effort": {"type": "string", "minLength": 1}
+            }
+          },
+          "rules_triggered": {
+            "type": "array",
+            "items": {"enum": ["confirmed_rate_worse", "escape_rate_worse", "rework_high"]}
+          },
+          "evidence": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["n", "confirmed_rate", "escape_rate", "rework", "data_sha256"],
+            "properties": {
+              "n": {"type": "number"},
+              "confirmed_rate": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["n", "observed", "mean", "prob_worse"],
+                "properties": {
+                  "n": {"type": "number"},
+                  "observed": {"type": ["number", "null"]},
+                  "mean": {"type": ["number", "null"]},
+                  "prob_worse": {"type": "number"}
+                }
+              },
+              "escape_rate": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["n", "observed", "mean", "prob_worse"],
+                "properties": {
+                  "n": {"type": "number"},
+                  "observed": {"type": ["number", "null"]},
+                  "mean": {"type": ["number", "null"]},
+                  "prob_worse": {"type": "number"}
+                }
+              },
+              "rework": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["n", "mean"],
+                "properties": {
+                  "n": {"type": "number"},
+                  "mean": {"type": ["number", "null"]}
+                }
+              },
+              "data_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+            }
+          },
+          "decision_draft": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["statement", "scope", "source", "expires_at"],
+            "properties": {
+              "statement": {"type": "string", "minLength": 1},
+              "scope": {"type": "array", "items": {"type": "string", "minLength": 1}},
+              "source": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["kind", "ref", "utterance"],
+                "properties": {
+                  "kind": {"const": "doc"},
+                  "ref": {"type": "string", "minLength": 1},
+                  "utterance": {"type": "string", "minLength": 1}
+                }
+              },
+              "expires_at": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"}
+            }
+          }
+        }
+      }
+    },
+    "skipped": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["cell", "tier", "reason"],
+        "properties": {
+          "cell": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["role", "model", "effort", "task_class", "area"],
+            "properties": {
+              "role": {"type": "string", "minLength": 1},
+              "model": {"type": "string", "minLength": 1},
+              "effort": {"type": "string", "minLength": 1},
+              "task_class": {"type": "string", "minLength": 1},
+              "area": {"type": "string", "minLength": 1}
+            }
+          },
+          "tier": {"type": "string", "minLength": 1},
+          "reason": {"type": "string", "minLength": 1}
+        }
+      }
+    }
+  }
+}

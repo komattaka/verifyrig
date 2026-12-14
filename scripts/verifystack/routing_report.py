@@ -153,6 +153,26 @@ def credible_interval(a: float, b: float, mass: float = CREDIBLE) -> Tuple[float
     return beta_quantile(a, b, tail), beta_quantile(a, b, 1.0 - tail)
 
 
+def beta_prob_greater(a1: float, b1: float, a2: float, b2: float, steps: int = 400) -> float:
+    """Compute P(X > Y) for independent X ~ Beta(a1, b1), Y ~ Beta(a2, b2).
+
+    Uses an open-interval midpoint rule on (0, 1) with log-gamma density evaluation so
+    endpoints 0 and 1 are never evaluated even when a1 < 1 or b1 < 1. Deterministic, stdlib only.
+    """
+    if a1 <= 0 or b1 <= 0 or a2 <= 0 or b2 <= 0:
+        raise ValueError("beta parameters must be positive")
+    if steps < 20:
+        raise ValueError("steps must be at least 20")
+    log_norm = math.lgamma(a1 + b1) - math.lgamma(a1) - math.lgamma(b1)
+    total = 0.0
+    for i in range(steps):
+        x = (i + 0.5) / steps
+        log_pdf = log_norm + (a1 - 1.0) * math.log(x) + (b1 - 1.0) * math.log1p(-x)
+        if log_pdf > -745.0:
+            total += math.exp(log_pdf) * betainc(a2, b2, x)
+    return min(1.0, max(0.0, total / steps))
+
+
 # --------------------------------------------------------------------------- assembling changes
 
 
@@ -172,6 +192,7 @@ class Change:
         self.escapes: List[Dict[str, Any]] = []
         self.final_tier: str = UNKNOWN
         self.expected_tier: str = UNKNOWN
+        self.verifier_pair: Optional[Tuple[str, str]] = None
 
 
 def _order_index(order: Optional[Sequence[str]], name: Any) -> Optional[int]:
@@ -202,15 +223,23 @@ def raise_state(kit: Optional[profiles.Profile], change: Change) -> Optional[boo
     return None if unknown else False
 
 
-def _final_tier(root: Path, change: Change) -> str:
+def _verdict_meta(root: Path, change: Change) -> Tuple[str, Optional[Tuple[str, str]]]:
     if not change.rounds:
-        return UNKNOWN
+        return UNKNOWN, None
     rnd = change.rounds[-1]
     raw, doc = routing._stored_verdict(root, rnd["patch_id"])
     if raw is None or doc is None or hashlib.sha256(raw).hexdigest() != rnd["verdict_sha256"]:
-        return UNKNOWN  # missing, or not the verdict this round line was written for
+        return UNKNOWN, None  # missing, or not the verdict this round line was written for
     tier = doc.get("required_tier")
-    return tier if tier in TIER_RANK else UNKNOWN
+    ver = doc.get("verifier") if isinstance(doc.get("verifier"), dict) else {}
+    v_model = ver.get("model")
+    v_effort = ver.get("effort")
+    pair = (profiles.norm(v_model), profiles.norm(v_effort or UNKNOWN)) if isinstance(v_model, str) and v_model.strip() else None
+    return (tier if tier in TIER_RANK else UNKNOWN), pair
+
+
+def _final_tier(root: Path, change: Change) -> str:
+    return _verdict_meta(root, change)[0]
 
 
 def _expected_tier(votes: Dict[Tuple[str, str], Dict[str, int]], ch: Change) -> str:
@@ -266,7 +295,7 @@ def assemble(root: Path, store: routing.Store, now: datetime, window_days: int) 
     changes = [ch for ch in assigns.values() if ch.id in in_window]
     votes: Dict[Tuple[str, str], Dict[str, int]] = {}
     for ch in changes:
-        ch.final_tier = _final_tier(root, ch)
+        ch.final_tier, ch.verifier_pair = _verdict_meta(root, ch)
         if ch.final_tier != UNKNOWN:
             for area in ch.areas:
                 tally = votes.setdefault((ch.task_class, area), {})
@@ -579,7 +608,9 @@ def assess_confounding(changes: Sequence[Change]) -> Dict[str, Any]:
     }
 
 
-def build_view(facts: Sequence[Facts], tier_of: Any) -> List[Dict[str, Any]]:
+def build_view_with_posteriors(
+    facts: Sequence[Facts], tier_of: Any
+) -> Tuple[List[Dict[str, Any]], Dict[Tuple[str, Tuple[str, str, str, str, str]], Dict[str, Any]]]:
     agg = _Aggregates()
     members: Dict[Tuple[str, Tuple[str, str, str, str, str]], List[Facts]] = {}
     for f in facts:
@@ -594,7 +625,35 @@ def build_view(facts: Sequence[Facts], tier_of: Any) -> List[Dict[str, Any]]:
             members.setdefault((tier, key), []).append(f)
         for node, weight in weights.items():
             _add(agg.group(tier, node), f, weight)
-    return [_entry(agg, tier, key, members[(tier, key)]) for tier, key in sorted(members, key=lambda c: (c[0], c[1]))]
+    entries: List[Dict[str, Any]] = []
+    posteriors: Dict[Tuple[str, Tuple[str, str, str, str, str]], Dict[str, Any]] = {}
+    for tier, key in sorted(members, key=lambda c: (c[0], c[1])):
+        cell_members = members[(tier, key)]
+        entry = _entry(agg, tier, key, cell_members)
+        entries.append(entry)
+        detail: Dict[str, Any] = {
+            "verifier_pairs": sorted(
+                {f.change.verifier_pair for f in cell_members if f.change.verifier_pair is not None}
+            )
+        }
+        for metric in ("confirmed_rate", "escape_rate"):
+            loo = (
+                sum(1.0 for f in cell_members if _eligible(f, metric)[0] and _eligible(f, metric)[1]),
+                sum(1.0 for f in cell_members if _eligible(f, metric)[0]),
+            )
+            c_a, c_b = agg.posterior(tier, key, metric, loo, key)
+            p_a, p_b = agg.posterior(tier, key[:4], metric, loo, key)
+            detail[metric] = {
+                "cell_ab": [round(c_a, 6), round(c_b, 6)],
+                "parent_ab": [round(p_a, 6), round(p_b, 6)],
+                "prob_worse": round(beta_prob_greater(c_a, c_b, p_a, p_b), ROUND_DIGITS),
+            }
+        posteriors[(tier, key)] = detail
+    return entries, posteriors
+
+
+def build_view(facts: Sequence[Facts], tier_of: Any) -> List[Dict[str, Any]]:
+    return build_view_with_posteriors(facts, tier_of)[0]
 
 
 # --------------------------------------------------------------------------- the report

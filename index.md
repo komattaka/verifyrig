@@ -33,7 +33,7 @@ Open Knowledge Format (OKF) entrypoint for direct discovery alongside the thin r
 - [experiment.md](playbooks/experiment.md)
 - [ship.md](playbooks/ship.md)
 
-## Skills (7)
+## Skills (8)
 - [verify](skills/verify/SKILL.md)
 - [clean-diff](skills/clean-diff/SKILL.md)
 - [how-why](skills/how-why/SKILL.md)
@@ -41,3 +41,4 @@ Open Knowledge Format (OKF) entrypoint for direct discovery alongside the thin r
 - [arena](skills/arena/SKILL.md)
 - [promote-feedback](skills/promote-feedback/SKILL.md)
 - [trace-eval](skills/trace-eval/SKILL.md)
+- [calibrate-routing](skills/calibrate-routing/SKILL.md)
