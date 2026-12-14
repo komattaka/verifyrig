@@ -18,7 +18,7 @@ De-duplicating logic, extracting shared helpers, decomposing oversized modules, 
 
 ## Pre-Flight Lease
 - Declare `Write Scope` and assert `Frozen Contracts` (all public APIs, CLI flags, schemas, and tests remain backward compatible).
-- Optional routing telemetry: save the brief (with its `Scope` and, if known, `task_class`) and run `vs routing assign --brief FILE --role execution` to get the model, effort and `change_id` to dispatch with (see [verify](../skills/verify/SKILL.md)). It never blocks.
+- Optional routing telemetry: save the brief (with its `Scope` and, if known, `task_class`) and run `vr routing assign --brief FILE --role execution` to get the model, effort and `change_id` to dispatch with (see [verify](../skills/verify/SKILL.md)). It never blocks.
 
 ## Steps
 1. Verify existing test coverage on the target module; if shallow or missing, add characterization/property tests *before* moving code ([mutation-backed-tests.md](../principles/mutation-backed-tests.md)).

@@ -20,7 +20,7 @@ Multi-module features, shared hub contract edits (schemas, global types, API con
 ## Pre-Flight Lease
 - Inspect [blast-radius](../skills/blast-radius/SKILL.md) first.
 - Freeze shared hub contract *before* fanning out parallel workers into separate `git worktree` instances.
-- Optional routing telemetry: save the brief (with its `Scope` and, if known, `task_class`) and run `vs routing assign --brief FILE --role execution` to get the model, effort and `change_id` to dispatch with (see [verify](../skills/verify/SKILL.md)). It never blocks.
+- Optional routing telemetry: save the brief (with its `Scope` and, if known, `task_class`) and run `vr routing assign --brief FILE --role execution` to get the model, effort and `change_id` to dispatch with (see [verify](../skills/verify/SKILL.md)). It never blocks.
 
 ## Steps
 1. Read `docs/decisions/decision-ledger.md` and existing architecture specs.
@@ -31,7 +31,7 @@ Multi-module features, shared hub contract edits (schemas, global types, API con
 
 ## Exit Gate
 - All plan Completion Gates verified **Measured**, Decision Ledger updated if a new human decision (`D-XXX`) was made, and [ship.md](ship.md) passes.
-- When the change introduces a new major user flow, an external contract, or a quantitative quality metric, confirm the matching E2E or domain Quality Gate (`tier: "full"`, `kind: "e2e"` or `"quality_gate"` in `.verifystack/gates.json`) or a D16 scoped check was added or updated.
+- When the change introduces a new major user flow, an external contract, or a quantitative quality metric, confirm the matching E2E or domain Quality Gate (`tier: "full"`, `kind: "e2e"` or `"quality_gate"` in `.verifyrig/gates.json`) or a D16 scoped check was added or updated.
 
 ## Stop Conditions
 - Any plan Stop Condition triggers, 2 consecutive gate failures occur, or new design decisions outside the plan arise.

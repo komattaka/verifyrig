@@ -24,7 +24,7 @@ ML models, DSP/scoring heuristics, latency tuning, or any change judged primaril
 2. State a causal hypothesis before editing, citing any relevant `decision-ledger.md` rules (e.g., conditional optional components must not silently fall back: [no-silent-fallback.md](../principles/no-silent-fallback.md)).
 3. Tune parameters exclusively on `train` / `val` / `dev` splits (never on held-out `test`).
 4. Run A/B measurement via the repository's deterministic evaluation harness and explain why each metric moved.
-5. Verify automated Regression / Quality Gates pass before proposing baseline promotion, and use [calibrate-routing](../skills/calibrate-routing/SKILL.md) when reviewing measured routing telemetry (`vs routing propose`).
+5. Verify automated Regression / Quality Gates pass before proposing baseline promotion, and use [calibrate-routing](../skills/calibrate-routing/SKILL.md) when reviewing measured routing telemetry (`vr routing propose`).
 
 ## Exit Gate
 - Primary and monitored secondary metrics meet gate thresholds without split leakage or evaluator tampering, and numbers are causally explained.

@@ -24,14 +24,14 @@ sys.path.insert(0, str(KIT_ROOT / "adapters" / "antigravity"))
 import trial_repo  # noqa: E402
 
 sys.path.insert(0, str(KIT_ROOT / "scripts"))
-from verifystack import profiles, runner  # noqa: E402
+from verifyrig import profiles, runner  # noqa: E402
 
-FAKE_AGY = r'''#!%(py)s
+FAKE_AGY_TEMPLATE = r'''#!%(py)s
 import json, os, re, subprocess, sys
 
 args = sys.argv[1:]
 Path = __import__("pathlib").Path
-Path(os.environ["AGY_ARGV_LOG"]).write_text(json.dumps(args), encoding="utf-8")
+Path(%(log)s).write_text(json.dumps(args), encoding="utf-8")
 prompt = args[args.index("-p") + 1]
 schema = json.loads(Path(args[args.index("--json-schema") + 1]).read_text("utf-8"))
 assert "$schema" not in schema and "$id" not in schema
@@ -48,7 +48,7 @@ walk(schema)
 settings = json.loads(args[args.index("--settings") + 1])
 assert all(r.startswith(("command(", "read_file(", "write_file(")) for r in settings["permissions"]["allow"]), settings
 
-def vs(kind):
+def vr(kind):
     argv = re.search(r"`(python3 [^`]*? " + kind + r" [^`]*)`", prompt).group(1).split()
     argv[0] = sys.executable
     return argv
@@ -56,16 +56,20 @@ def vs(kind):
 def out(argv):
     return subprocess.run(argv, capture_output=True, check=True).stdout.decode("utf-8")
 
-pid = json.loads(out(vs("patch-id") + ["--json"]))["patch_id"]
-diff = out(vs("diff"))
+pid = json.loads(out(vr("patch-id") + ["--json"]))["patch_id"]
+diff = out(vr("diff"))
 paths = sorted({l[6:] for l in diff.splitlines() if l.startswith(("+++ b/", "--- a/")) and l[6:] != "dev/null"})
-doc = {"schema": "verifystack/findings@1", "patch_id": pid,
+doc = {"schema": "verifyrig/findings@1", "patch_id": pid,
        "verifier": {"tool": "self-claimed", "model": "self-claimed", "model_family": "self", "tier": "light"},
        "coverage": {"paths_reviewed": paths, "categories_checked": %(cats)s},
        "findings": [], "summary": "fake review"}
 print(json.dumps({"conversation_id": "c1", "status": "SUCCESS", "response": json.dumps(doc),
                   "duration_seconds": 1.0, "num_turns": 1, "structured_output": doc}))
-''' % {"py": sys.executable, "cats": repr(CATS)}
+'''
+
+
+def _fake_agy(log: Path) -> str:
+    return FAKE_AGY_TEMPLATE % {"py": sys.executable, "cats": repr(CATS), "log": repr(str(log))}
 
 
 class TrialRepoTests(unittest.TestCase):
@@ -95,7 +99,7 @@ class TrialRepoTests(unittest.TestCase):
             with self.subTest(slug=slug):
                 repo = self.tmp / slug
                 trial_repo.build(repo, False, model=slug)
-                text = (repo / ".verifystack" / "profile.yaml").read_text(encoding="utf-8")
+                text = (repo / ".verifyrig" / "profile.yaml").read_text(encoding="utf-8")
                 profile = profiles.parse(text)
                 for tier, effort in expected.items():
                     self.assertEqual(profile.tiers[tier].get("effort"), effort, tier)
@@ -107,32 +111,33 @@ class TrialRepoTests(unittest.TestCase):
         repo = self.tmp / "clean"
         trial_repo.build(repo, False, model="gemini-4-neon-medium")
         self.assertNotIn("values.sort()", self.git(repo, "diff", "--cached"))
-        for rel in (".agents/agents/verifystack-verifier.md", ".agents/hooks.json", ".agents/skills"):
+        for rel in (".agents/agents/verifyrig-verifier.md", ".agents/hooks.json", ".agents/skills"):
             self.assertTrue((repo / rel).exists(), rel)
         bindir = self.tmp / "bin"
         bindir.mkdir()
+        log = self.tmp / "argv.json"
+        fake_agy = _fake_agy(log)
         if os.name == "nt":
             # Windows cmd.exe truncates multi-line {prompt} argv tokens on a .cmd shim; invoke python directly.
             agy = self.tmp / "fake_agy.py"
-            agy.write_text(FAKE_AGY, encoding="utf-8")
-            gates_path = repo / ".verifystack" / "gates.json"
+            agy.write_text(fake_agy, encoding="utf-8")
+            gates_path = repo / ".verifyrig" / "gates.json"
             gates_doc = json.loads(gates_path.read_text(encoding="utf-8"))
             gates_doc["verdict"]["runner"]["argv"] = [sys.executable, str(agy), *gates_doc["verdict"]["runner"]["argv"][1:]]
             gates_path.write_text(json.dumps(gates_doc, indent=2) + "\n", encoding="utf-8")
             self.git(repo, "reset", "-q", "HEAD", "--", "calc", "tests")
-            self.git(repo, "add", ".verifystack/gates.json")
+            self.git(repo, "add", ".verifyrig/gates.json")
             self.git(repo, "commit", "--amend", "--no-edit", "-q")
             self.git(repo, "add", "calc", "tests")
         else:
             agy = bindir / "agy"
-            agy.write_text(FAKE_AGY, encoding="utf-8")
+            agy.write_text(fake_agy, encoding="utf-8")
             agy.chmod(0o755)
-        log = self.tmp / "argv.json"
-        env = dict(os.environ, PATH=str(bindir) + os.pathsep + os.environ["PATH"], AGY_ARGV_LOG=str(log))
-        vs = [sys.executable, str(repo / ".verifystack" / "scripts" / "vs.py")]
+        env = dict(os.environ, PATH=str(bindir) + os.pathsep + os.environ["PATH"])
+        vr = [sys.executable, str(repo / ".verifyrig" / "scripts" / "vr.py")]
 
         def run(*args: str) -> subprocess.CompletedProcess:
-            return subprocess.run(vs + list(args), cwd=str(repo), env=env, capture_output=True)
+            return subprocess.run(vr + list(args), cwd=str(repo), env=env, capture_output=True)
 
         gate = run("gate", "--full")
         self.assertEqual(gate.returncode, 0, gate.stdout + gate.stderr)
@@ -151,17 +156,17 @@ class TrialRepoTests(unittest.TestCase):
         self.assertNotIn("read_file", allow)  # never a bare tool
         self.assertNotIn("write_file", allow)
         writes = [r for r in allow if r.startswith("write_file(")]
-        self.assertTrue(writes and all(r.endswith(".verifystack-probe)") for r in writes), writes)
+        self.assertTrue(writes and all(r.endswith(".verifyrig-probe)") for r in writes), writes)
         self.assertFalse([r for r in reads if str(repo) in r], reads)  # no rule for the author repo
         self.assertNotIn("--dangerously-skip-permissions", argv)
         self.assertNotIn("--mode", argv)
-        verdicts = sorted((repo / ".verifystack" / "verdicts").glob("*.json"))
+        verdicts = sorted((repo / ".verifyrig" / "verdicts").glob("*.json"))
         doc = json.loads(verdicts[0].read_text("utf-8")) if verdicts else {}
         self.assertEqual(doc.get("verdict"), "PASS", doc)
-        self.assertEqual(doc["verifier"]["attested_by"], "vs")
+        self.assertEqual(doc["verifier"]["attested_by"], "vr")
         self.assertEqual(doc["runner"]["outcome"], "ok")
         # the Stop hook runs with .agents/ as its cwd: the relative path in hooks.json must resolve
-        hook = json.loads((repo / ".agents" / "hooks.json").read_text("utf-8"))["verifystack"]["Stop"][0]["command"]
+        hook = json.loads((repo / ".agents" / "hooks.json").read_text("utf-8"))["verifyrig"]["Stop"][0]["command"]
         cmd = hook.replace("python3", sys.executable, 1).split()
         proc = subprocess.run(cmd, cwd=str(repo / ".agents"), input=b"{}", capture_output=True)
         self.assertEqual(proc.returncode, 0, proc.stderr)

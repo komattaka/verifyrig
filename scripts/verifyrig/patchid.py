@@ -27,15 +27,15 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 EMPTY = "empty"
 EXIT_CONFIG = 3
-VERDICT_EXCLUDE = ":(exclude).verifystack/verdicts/**"
+VERDICT_EXCLUDE = ":(exclude).verifyrig/verdicts/**"
 # Routing telemetry (v0.7 §4) is data about reviews, never reviewed code; with committed storage it must not
 # change the patch-id of the change it describes. Only the one store file, as a literal path, and only while it
 # is a regular file in both bound trees: anything else under telemetry/, a symlink or a directory there is
 # part of the patch.
-TELEMETRY_STORE = ".verifystack/telemetry/routing.jsonl"
+TELEMETRY_STORE = ".verifyrig/telemetry/routing.jsonl"
 TELEMETRY_EXCLUDE = ":(exclude,literal)" + TELEMETRY_STORE
-GATES_RELPATH = Path(".verifystack") / "gates.json"
-BASE_ENV = "VERIFYSTACK_BASE"
+GATES_RELPATH = Path(".verifyrig") / "gates.json"
+BASE_ENV = "VERIFYRIG_BASE"
 GIT_HOOK_ENV_VARS = (
     "GIT_DIR",
     "GIT_WORK_TREE",
@@ -190,7 +190,7 @@ def _write_tree(cwd: Path) -> Tuple[int, str, str]:
     """``git write-tree``, retried on a copy of the index when the index cannot be locked.
 
     A verifier inside the Codex ``workspace-write`` sandbox cannot create ``index.lock`` in the
-    disposable worktree's git directory, so the plain call fails and ``vs patch-id --staged``
+    disposable worktree's git directory, so the plain call fails and ``vr patch-id --staged``
     (the command the brief tells it to run) would never bind. The retry reads the same index
     from a temporary copy and writes the same tree. It may need to write new tree objects; if the
     object store is not writable either, the retry fails. Any failure of the retry returns the
@@ -208,7 +208,7 @@ def _write_tree(cwd: Path) -> Tuple[int, str, str]:
         if rc2 != 0 or not rel:
             return rc, out, err
         src = Path(rel) if os.path.isabs(rel) else Path(cwd) / rel
-        tmpdir = tempfile.mkdtemp(prefix="vs-index-")
+        tmpdir = tempfile.mkdtemp(prefix="vr-index-")
         try:
             copy = Path(tmpdir) / "index"
             shutil.copyfile(str(src), str(copy))
@@ -284,7 +284,7 @@ def _gates_base(toplevel: Path) -> Optional[str]:
 def default_staged(cwd: Path, staged: bool = False, base: Optional[str] = None, range_scope: bool = False) -> bool:
     """The scope a command uses when the caller named none: ``gates.json`` decides.
 
-    An explicit scope always wins: ``--staged``, ``--base``, ``--range``, ``VERIFYSTACK_BASE``
+    An explicit scope always wins: ``--staged``, ``--base``, ``--range``, ``VERIFYRIG_BASE``
     or ``gates.json verdict.base`` (each a range request). Otherwise
     ``verdict.enforce_at: "commit"`` (the no-remote setup) selects the staged scope, and
     anything else the range scope. An unreadable or invalid ``gates.json`` is an error,
@@ -307,10 +307,10 @@ def default_staged(cwd: Path, staged: bool = False, base: Optional[str] = None, 
 BASE_REMEDIES = (
     "Remedies, any one, where <ref> is the branch this work forks from (for example origin/main), "
     "never a commit of the change itself such as HEAD~1: (1) pass --base <ref>; "
-    "(2) export VERIFYSTACK_BASE=<ref>; "
-    "(3) set \"verdict\": {\"base\": \"<ref>\"} in .verifystack/gates.json; "
+    "(2) export VERIFYRIG_BASE=<ref>; "
+    "(3) set \"verdict\": {\"base\": \"<ref>\"} in .verifyrig/gates.json; "
     "(4) in a repo with no remote, use the staged scope: set \"verdict\": {\"enforce_at\": \"commit\"} "
-    "in .verifystack/gates.json (vs then defaults to --staged), stage the change and verify before committing"
+    "in .verifyrig/gates.json (vr then defaults to --staged), stage the change and verify before committing"
 )
 
 
@@ -327,7 +327,7 @@ def _resolve_explicit(cwd: Path, ref: str, source: str) -> str:
     sha = _rev(cwd, f"{ref}^{{commit}}")
     if not sha:
         raise PatchIdError(
-            f"base ref {ref!r} from {source} does not resolve to a commit; verifystack never guesses a base",
+            f"base ref {ref!r} from {source} does not resolve to a commit; verifyrig never guesses a base",
             f"fetch it (git fetch) or fix {source}. " + BASE_REMEDIES,
         )
     return sha
@@ -387,7 +387,7 @@ def resolve_base_ref(
     """Return ``(ref, commit_sha)`` of the base ref, in the §3.2 resolution order.
 
     In the pre-push hook a non-zero remote SHA for the pushed ref comes first: ``--base``,
-    ``VERIFYSTACK_BASE`` and ``gates.json verdict.base`` may only widen the range it gives,
+    ``VERIFYRIG_BASE`` and ``gates.json verdict.base`` may only widen the range it gives,
     never narrow it (D11). Otherwise an explicitly configured base that does not resolve is an
     error; it never falls through to a guessed base.
     """
@@ -410,8 +410,8 @@ def resolve_base_ref(
             return (name if rc == 0 and name else ref), sha
 
     raise PatchIdError(
-        "no base ref resolved (tried --base, VERIFYSTACK_BASE, gates.json verdict.base, @{upstream}, origin/HEAD);"
-        " verifystack never guesses a base",
+        "no base ref resolved (tried --base, VERIFYRIG_BASE, gates.json verdict.base, @{upstream}, origin/HEAD);"
+        " verifyrig never guesses a base",
         BASE_REMEDIES,
     )
 
@@ -478,7 +478,7 @@ class _IsolatedGit:
 
     def __init__(self, cwd: Path) -> None:
         self._cwd = cwd
-        self._tmp = Path(tempfile.mkdtemp(prefix="verifystack-patchid-"))
+        self._tmp = Path(tempfile.mkdtemp(prefix="verifyrig-patchid-"))
         try:
             self._setup()
         except BaseException:
@@ -553,7 +553,7 @@ def _probe_verbatim(iso: _IsolatedGit) -> None:
     if proc.returncode != 0:
         raise PatchIdError(
             "this git does not support `git patch-id --verbatim`",
-            "upgrade git; verifystack never falls back to a whitespace-insensitive id",
+            "upgrade git; verifyrig never falls back to a whitespace-insensitive id",
         )
 
 

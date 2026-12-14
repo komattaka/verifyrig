@@ -19,10 +19,10 @@ KIT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(KIT_ROOT / "scripts"))
 sys.path.insert(0, str(KIT_ROOT / "templates"))
 
-from verifystack import findings, jsonschema_lite, verdict  # noqa: E402
+from verifyrig import findings, jsonschema_lite, verdict  # noqa: E402
 from install_into_repo import install_into_repo  # noqa: E402
 
-VS = KIT_ROOT / "scripts" / "vs.py"
+VR = KIT_ROOT / "scripts" / "vr.py"
 CATS = list(findings.CATEGORIES)
 P = "a" * 40
 GATES_SHA = "b" * 64
@@ -99,7 +99,7 @@ def _finding(**kw: Any) -> Dict[str, Any]:
 
 def _layer1(**kw: Any) -> Dict[str, Any]:
     doc = {
-        "schema": "verifystack/layer1@1",
+        "schema": "verifyrig/layer1@1",
         "patch_id": P,
         "scope": "range",
         "tier": "full",
@@ -186,11 +186,11 @@ TABLE = [
                                              "verifier": _set_verifier(model_family="FAM-A")},
      "INCONCLUSIVE", "cross_family required"),
     ("high_tier_self_attested_is_inconclusive_d5", {"required_tier": "high", "verifier": _set_verifier(tier="high")},
-     "INCONCLUSIVE", "attested_by vs (D5)"),
+     "INCONCLUSIVE", "attested_by vr (D5)"),
     ("high_tier_runner_attested_is_pass", {
         "required_tier": "high",
         "author": {"tool": "a", "model": "m", "model_family": "x", "tier": "high"},
-        "verifier": _set_verifier(tier="high", attested_by="vs", context="fresh"),
+        "verifier": _set_verifier(tier="high", attested_by="vr", context="fresh"),
         "runner": {"exit": 0, "status": "ok", "outcome": "ok", "attestation_sha256": "e" * 64}}, "PASS", ""),
     ("inconclusive_finding_is_inconclusive", {"findings": [_finding(status="CONFIRMED", scenario="too short")]},
      "INCONCLUSIVE", "finding F1 INCONCLUSIVE"),
@@ -216,7 +216,7 @@ class VerdictTableTests(unittest.TestCase):
         doc = _doc(
             required_tier="high",
             author={"tool": "a", "model": "m", "model_family": "x", "tier": "high"},
-            verifier=_set_verifier(tier="high", attested_by="vs", context="fresh"),
+            verifier=_set_verifier(tier="high", attested_by="vr", context="fresh"),
             runner={"exit": 0, "status": "ok", "outcome": "ok", "attestation_sha256": "e" * 64},
         )
         self.assertEqual(verdict.compute(doc, GATES_SHA, _citer).verdict, "PASS")
@@ -224,8 +224,8 @@ class VerdictTableTests(unittest.TestCase):
         reasons = verdict.compute(doc, GATES_SHA, _citer).reasons
         self.assertTrue(any("below the author tier high" in r for r in reasons), reasons)
 
-    def test_attested_by_vs_without_runner_record(self) -> None:
-        doc = _doc(verifier=_set_verifier(attested_by="vs", context="fresh"))
+    def test_attested_by_vr_without_runner_record(self) -> None:
+        doc = _doc(verifier=_set_verifier(attested_by="vr", context="fresh"))
         outcome = verdict.compute(doc, GATES_SHA, _citer)
         self.assertEqual(outcome.verdict, "INCONCLUSIVE")
 
@@ -277,7 +277,7 @@ class FindingsDocumentTests(unittest.TestCase):
 
     def _raw(self, **kw: Any) -> bytes:
         doc = {
-            "schema": "verifystack/findings@1",
+            "schema": "verifyrig/findings@1",
             "patch_id": P,
             "verifier": {"tool": "t", "model": "m", "model_family": "f", "tier": "standard"},
             "coverage": {"paths_reviewed": ["a"], "categories_checked": list(CATS)},
@@ -320,7 +320,7 @@ class FindingsDocumentTests(unittest.TestCase):
 
 class RepoCase(unittest.TestCase):
     def setUp(self) -> None:
-        self._tmp = tempfile.mkdtemp(prefix="vs-s3-")
+        self._tmp = tempfile.mkdtemp(prefix="vr-s3-")
         self.addCleanup(shutil.rmtree, self._tmp, True)
         self.root = Path(self._tmp)
         home = self.root / "home"
@@ -349,9 +349,9 @@ class RepoCase(unittest.TestCase):
         self.repo.mkdir()
         self.git("init", "-q", "-b", "main")
         self.write("docs/decisions/decision-ledger.md", (KIT_ROOT / "templates" / "decision-ledger.md").read_bytes())
-        self.write(".verifystack/gates.json", b'{"quality_gate_commands": []}\n')
-        # the kit default profile, as the installer copies it: `vs verdict check` maps the verifier through it
-        self.write(".verifystack/profile.yaml", (KIT_ROOT / "profiles" / "claude-code.yaml").read_bytes())
+        self.write(".verifyrig/gates.json", b'{"quality_gate_commands": []}\n')
+        # the kit default profile, as the installer copies it: `vr verdict check` maps the verifier through it
+        self.write(".verifyrig/profile.yaml", (KIT_ROOT / "profiles" / "claude-code.yaml").read_bytes())
         self.write("src/other.py", b"x = 1\n")
         self.write("src/gone.py", b"a = 1\nb = 2\nc = 3\n")
         self.commit("base")
@@ -377,27 +377,27 @@ class RepoCase(unittest.TestCase):
         self.git("commit", "-q", "-m", msg)
         return self.git("rev-parse", "HEAD")
 
-    def vs(self, *args: str, stdin: bytes = b"") -> subprocess.CompletedProcess:
+    def vr(self, *args: str, stdin: bytes = b"") -> subprocess.CompletedProcess:
         return subprocess.run(
-            [sys.executable, str(VS), *args], cwd=str(self.repo), env=self.env, input=stdin, capture_output=True
+            [sys.executable, str(VR), *args], cwd=str(self.repo), env=self.env, input=stdin, capture_output=True
         )
 
     def out_text(self, proc: subprocess.CompletedProcess) -> str:
         return proc.stdout.decode("utf-8", "replace") + proc.stderr.decode("utf-8", "replace")
 
     def patch_id(self, *scope: str) -> str:
-        proc = self.vs("patch-id", "--json", *(scope or ("--base", "main")))
+        proc = self.vr("patch-id", "--json", *(scope or ("--base", "main")))
         self.assertEqual(proc.returncode, 0, self.out_text(proc))
         return json.loads(proc.stdout)["patch_id"]
 
     def gate(self, *scope: str) -> None:
-        proc = self.vs("gate", "--full", *(scope or ("--base", "main")))
+        proc = self.vr("gate", "--full", *(scope or ("--base", "main")))
         self.assertEqual(proc.returncode, 0, self.out_text(proc))
 
     def findings_file(self, items: Optional[List[Dict[str, Any]]] = None, name: str = "findings.json",
                       paths: Optional[List[str]] = None, patch: Optional[str] = None, **extra: Any) -> Path:
         doc = {
-            "schema": "verifystack/findings@1",
+            "schema": "verifyrig/findings@1",
             "patch_id": patch or self.patch_id(),
             "verifier": {"tool": "fake", "model": "sonnet", "model_family": "fam-v", "tier": "standard"},
             "coverage": {"paths_reviewed": paths if paths is not None else ["src/rate.py"],
@@ -411,17 +411,17 @@ class RepoCase(unittest.TestCase):
         return path
 
     def record(self, source: Path, *scope: str) -> subprocess.CompletedProcess:
-        return self.vs(
+        return self.vr(
             "verdict", "record", "--from", str(source), "--author-tool", "fake", "--author-model", "m",
             "--author-tier", "standard", "--author-effort", "medium", "--verifier-effort", "medium",
             *(scope or ("--base", "main")),
         )
 
     def check(self, *scope: str) -> subprocess.CompletedProcess:
-        return self.vs("verdict", "check", *(scope or ("--base", "main")))
+        return self.vr("verdict", "check", *(scope or ("--base", "main")))
 
     def verdict_doc(self, patch: Optional[str] = None) -> Dict[str, Any]:
-        path = self.repo / ".verifystack" / "verdicts" / f"{patch or self.patch_id()}.json"
+        path = self.repo / ".verifyrig" / "verdicts" / f"{patch or self.patch_id()}.json"
         return json.loads(path.read_text(encoding="utf-8"))
 
     def pass_verdict(self) -> str:
@@ -465,7 +465,7 @@ class RecordAndCheckTests(RepoCase):
     def test_citation_in_an_evidence_path_is_accepted(self) -> None:
         self.gate()
         patch = self.patch_id()
-        item = _finding(status="CONFIRMED", path=f".verifystack/run/{patch}/layer1.json", line=1)
+        item = _finding(status="CONFIRMED", path=f".verifyrig/run/{patch}/layer1.json", line=1)
         proc = self.record(self.findings_file([item]))
         self.assertEqual(proc.returncode, 1, self.out_text(proc))
         self.assertEqual(self.verdict_doc()["findings"][0]["final"], "CONFIRMED")
@@ -508,7 +508,7 @@ class RecordAndCheckTests(RepoCase):
     def test_findings_from_stdin(self) -> None:
         self.gate()
         raw = self.findings_file().read_bytes()
-        proc = self.vs("verdict", "record", "--from", "-", "--author-tool", "t", "--author-model", "m",
+        proc = self.vr("verdict", "record", "--from", "-", "--author-tool", "t", "--author-model", "m",
                        "--author-tier", "standard", "--verifier-effort", "medium", "--base", "main", stdin=raw)
         self.assertEqual(proc.returncode, 0, self.out_text(proc))
 
@@ -525,10 +525,10 @@ class RecordAndCheckTests(RepoCase):
         self.assertIn("misses diff path", self.out_text(proc))
 
     def test_high_risk_path_requires_runner_attestation_d5(self) -> None:
-        self.write(".verifystack/gates.json", b'{"quality_gate_commands": [], "verdict": {"high_risk_paths": ["src/**"]}}\n')
+        self.write(".verifyrig/gates.json", b'{"quality_gate_commands": [], "verdict": {"high_risk_paths": ["src/**"]}}\n')
         self.commit("high risk config")
         self.gate()
-        doc_path = self.findings_file(paths=[".verifystack/gates.json", "src/rate.py"])
+        doc_path = self.findings_file(paths=[".verifyrig/gates.json", "src/rate.py"])
         raw = json.loads(doc_path.read_text(encoding="utf-8"))
         raw["verifier"]["tier"] = "high"
         doc_path.write_text(json.dumps(raw), encoding="utf-8")
@@ -539,7 +539,7 @@ class RecordAndCheckTests(RepoCase):
         self.assertTrue(any("D5" in r for r in doc["verdict_reasons"]))
 
     def test_malformed_verdict_config_is_a_config_error(self) -> None:
-        self.write(".verifystack/gates.json", b'{"verdict": {"storage": "cloud"}}\n')
+        self.write(".verifyrig/gates.json", b'{"verdict": {"storage": "cloud"}}\n')
         self.commit("bad config")
         self.assertEqual(self.record(self.findings_file()).returncode, 3)
 
@@ -557,7 +557,7 @@ class StalenessTests(RepoCase):
     def test_hand_edited_verdict_is_stale(self) -> None:
         self.gate()
         self.assertEqual(self.record(self.findings_file([_finding(status="CONFIRMED", line=2)])).returncode, 1)
-        path = self.repo / ".verifystack" / "verdicts" / f"{self.patch_id()}.json"
+        path = self.repo / ".verifyrig" / "verdicts" / f"{self.patch_id()}.json"
         doc = json.loads(path.read_text(encoding="utf-8"))
         doc["verdict"] = "PASS"
         path.write_text(json.dumps(doc), encoding="utf-8")
@@ -568,7 +568,7 @@ class StalenessTests(RepoCase):
     def test_consistently_edited_finding_is_stale(self) -> None:
         self.gate()
         self.assertEqual(self.record(self.findings_file([_finding(status="CONFIRMED", line=2)])).returncode, 1)
-        path = self.repo / ".verifystack" / "verdicts" / f"{self.patch_id()}.json"
+        path = self.repo / ".verifyrig" / "verdicts" / f"{self.patch_id()}.json"
         doc = json.loads(path.read_text(encoding="utf-8"))
         doc["findings"][0]["status"] = doc["findings"][0]["final"] = "PLAUSIBLE"
         doc["verdict"], doc["verdict_reasons"] = "PASS", []
@@ -580,7 +580,7 @@ class StalenessTests(RepoCase):
 
     def test_gates_sha256_change_is_stale(self) -> None:
         self.pass_verdict()
-        self.write(".verifystack/gates.json", b'{"quality_gate_commands": [], "lock_wait_seconds": 5}\n')
+        self.write(".verifyrig/gates.json", b'{"quality_gate_commands": [], "lock_wait_seconds": 5}\n')
         proc = self.check()
         self.assertEqual(proc.returncode, 2)
         self.assertIn("gates_sha256 mismatch", self.out_text(proc))
@@ -610,7 +610,7 @@ class StalenessTests(RepoCase):
 
     def test_unsupported_kit_version_is_stale(self) -> None:
         patch = self.pass_verdict()
-        path = self.repo / ".verifystack" / "verdicts" / f"{patch}.json"
+        path = self.repo / ".verifyrig" / "verdicts" / f"{patch}.json"
         doc = json.loads(path.read_text(encoding="utf-8"))
         doc["kit_version"] = "0.4.0"
         path.write_text(json.dumps(doc), encoding="utf-8")
@@ -619,7 +619,7 @@ class StalenessTests(RepoCase):
 
     def test_regenerated_layer1_must_match_the_embedded_one(self) -> None:
         patch = self.pass_verdict()
-        l1 = self.repo / ".verifystack" / "run" / patch / "layer1.json"
+        l1 = self.repo / ".verifyrig" / "run" / patch / "layer1.json"
         data = json.loads(l1.read_text(encoding="utf-8"))
         data["static"][0]["detail"] = "changed"
         l1.write_text(json.dumps(data), encoding="utf-8")
@@ -639,10 +639,10 @@ class PrepareAndInstallTests(RepoCase):
     def test_brief_holds_no_diff_text_and_binds_the_threat_model(self) -> None:
         tm = self.out / "tm.md"
         tm.write_text("trusted: caller\ndefended: rounding\n", encoding="utf-8")
-        proc = self.vs("review", "--prepare", "--base", "main", "--threat-model", str(tm))
+        proc = self.vr("review", "--prepare", "--base", "main", "--threat-model", str(tm))
         self.assertEqual(proc.returncode, 0, self.out_text(proc))
         patch = self.patch_id()
-        brief = (self.repo / ".verifystack" / "run" / patch / "brief.md").read_text(encoding="utf-8")
+        brief = (self.repo / ".verifyrig" / "run" / patch / "brief.md").read_text(encoding="utf-8")
         self.assertNotIn("round(x, 2)", brief)
         self.assertIn("diff --base", brief)
         self.assertIn("patch-id --base", brief)
@@ -660,22 +660,22 @@ class PrepareAndInstallTests(RepoCase):
         target = self.root / "target"
         target.mkdir()
         install_into_repo(KIT_ROOT, target, profile="generic")
-        vs_dir = target / ".verifystack"
-        self.assertTrue((vs_dir / "schemas" / "findings.schema.json").is_file())
-        self.assertTrue((vs_dir / "schemas" / "verdict.schema.json").is_file())
-        self.assertTrue((vs_dir / "scripts" / "verifystack" / "verdict.py").is_file())
-        self.assertEqual((vs_dir / ".gitignore").read_text(encoding="utf-8").split("\n")[1:3], ["run/", "verdicts/"])
-        (vs_dir / "gates.json").write_text('{"verdict": {"storage": "committed"}}', encoding="utf-8")
+        vr_dir = target / ".verifyrig"
+        self.assertTrue((vr_dir / "schemas" / "findings.schema.json").is_file())
+        self.assertTrue((vr_dir / "schemas" / "verdict.schema.json").is_file())
+        self.assertTrue((vr_dir / "scripts" / "verifyrig" / "verdict.py").is_file())
+        self.assertEqual((vr_dir / ".gitignore").read_text(encoding="utf-8").split("\n")[1:3], ["run/", "verdicts/"])
+        (vr_dir / "gates.json").write_text('{"verdict": {"storage": "committed"}}', encoding="utf-8")
         install_into_repo(KIT_ROOT, target, profile="generic")
-        ignore = (vs_dir / ".gitignore").read_text(encoding="utf-8")
+        ignore = (vr_dir / ".gitignore").read_text(encoding="utf-8")
         self.assertIn("run/", ignore)
         self.assertNotIn("verdicts/", ignore)
 
     def test_installed_core_records_a_verdict(self) -> None:
         install_into_repo(KIT_ROOT, self.repo, profile="generic", skip_starter_gate=True)
-        self.commit("install verifystack")
+        self.commit("install verifyrig")
         self.gate()
-        installed = self.repo / ".verifystack" / "scripts" / "vs.py"
+        installed = self.repo / ".verifyrig" / "scripts" / "vr.py"
         paths = sorted(self.git("diff", "--name-only", "main", "HEAD").splitlines())
         proc = subprocess.run(
             [sys.executable, str(installed), "verdict", "record", "--from", str(self.findings_file(paths=paths)),
@@ -685,7 +685,7 @@ class PrepareAndInstallTests(RepoCase):
         )
         # The install touches hub files (AGENTS.md), so the required tier is standard: PASS with a standard verifier.
         self.assertEqual(proc.returncode, 0, self.out_text(proc))
-        self.assertEqual(self.git("status", "--porcelain", "--", ".verifystack/verdicts", ".verifystack/run"), "")
+        self.assertEqual(self.git("status", "--porcelain", "--", ".verifyrig/verdicts", ".verifyrig/run"), "")
 
 
 if __name__ == "__main__":

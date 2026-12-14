@@ -1,9 +1,9 @@
 {
-  "verifystack": {
+  "verifyrig": {
     "Stop": [
       {
         "type": "command",
-        "command": "python3 ../.verifystack/adapters/stop_hook.py --tool antigravity",
+        "command": "python3 ../.verifyrig/adapters/stop_hook.py --tool antigravity",
         "timeout": 120
       }
     ]

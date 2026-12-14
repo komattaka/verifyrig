@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""v0.7 measured routing, rollout step 1: `vs routing assign|link|escape|check` and the round telemetry line."""
+"""v0.7 measured routing, rollout step 1: `vr routing assign|link|escape|check` and the round telemetry line."""
 
 from __future__ import annotations
 
@@ -19,11 +19,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from install_into_repo import render_gitignore  # noqa: E402
 from test_verdict import RepoCase, _finding  # noqa: E402
-from verifystack import gates, patchid, routing, verdict  # noqa: E402
+from verifyrig import gates, patchid, routing, verdict  # noqa: E402
 
-PATHS = ["src/rate.py", "src/extra.py", ".verifystack/.gitignore",
+PATHS = ["src/rate.py", "src/extra.py", ".verifyrig/.gitignore",
          ".github/workflows/ci.yml"]
-STORE = Path(".verifystack") / "telemetry" / "routing.jsonl"
+STORE = Path(".verifyrig") / "telemetry" / "routing.jsonl"
 BRIEF = """# Brief
 - **Goal**: add the rate helper
 - **Scope**: `src/rate.py`, `tests/` and `docs/x.md`
@@ -34,7 +34,7 @@ BRIEF = """# Brief
 class RoutingCase(RepoCase):
     def setUp(self) -> None:
         super().setUp()
-        self.write(".verifystack/.gitignore", render_gitignore("local").encode("utf-8"))
+        self.write(".verifyrig/.gitignore", render_gitignore("local").encode("utf-8"))
         self.write("src/extra.py", b"y = 2\n")  # two files exceed verdict.small: required tier standard
         self.commit("second file")
         self.gate()
@@ -50,19 +50,19 @@ class RoutingCase(RepoCase):
         return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
     def assign(self, *extra: str, brief: Optional[Path] = None) -> Any:
-        return self.vs("routing", "assign", "--brief", str(brief or self.brief), "--role", "execution",
+        return self.vr("routing", "assign", "--brief", str(brief or self.brief), "--role", "execution",
                        "--base", "main", *extra)
 
     def record(self, effort: str = "medium", items: Optional[List[Dict[str, Any]]] = None, *extra: str) -> Any:
         doc = json.loads(self.findings_file(items, paths=PATHS).read_text(encoding="utf-8"))
         path = self.out / "r.json"
         path.write_text(json.dumps(doc), encoding="utf-8")
-        return self.vs("verdict", "record", "--from", str(path), "--author-tool", "fake", "--author-model", "sonnet",
+        return self.vr("verdict", "record", "--from", str(path), "--author-tool", "fake", "--author-model", "sonnet",
                        "--author-tier", "standard", "--author-effort", "medium", "--verifier-effort", effort,
                        "--base", "main", *extra)
 
     def check(self) -> Any:
-        return self.vs("routing", "check")
+        return self.vr("routing", "check")
 
 
 class AssignTests(RoutingCase):
@@ -121,14 +121,14 @@ class AssignTests(RoutingCase):
         proc = self.assign(brief=self.out / "missing.md")
         self.assertEqual(proc.returncode, 3, self.out_text(proc))
         self.assertEqual(self.lines(), [])
-        (self.repo / ".verifystack" / "profile.yaml").unlink()
+        (self.repo / ".verifyrig" / "profile.yaml").unlink()
         proc = self.assign()
         self.assertEqual(proc.returncode, 3, self.out_text(proc))
         self.assertIn("no installed profile", self.out_text(proc))
 
     def test_harness_sha256_tracks_harness_edits_and_accepts_legacy_assign_lines(self) -> None:
         d1 = routing.harness_digest(self.repo)
-        self.write(".verifystack/AGENTS.md", b"# edited harness\n")
+        self.write(".verifyrig/AGENTS.md", b"# edited harness\n")
         d2 = routing.harness_digest(self.repo)
         self.assertNotEqual(d1, d2)
         schema = routing.load_schema()
@@ -155,7 +155,7 @@ class RoundTests(RoutingCase):
         self.assertEqual(rnd["author"], {"model": "sonnet", "effort": "medium"})
         self.assertEqual(rnd["attested_by"], "self")
         self.assertEqual(rnd["cost"], {"source": "unknown", "usd": None})  # never 0
-        raw = (self.repo / ".verifystack" / "verdicts" / f"{rnd['patch_id']}.json").read_bytes()
+        raw = (self.repo / ".verifyrig" / "verdicts" / f"{rnd['patch_id']}.json").read_bytes()
         self.assertEqual(rnd["verdict_sha256"], hashlib.sha256(raw).hexdigest())
         self.assertEqual(rnd["prev_sha256"], hashlib.sha256((self.repo / STORE).read_bytes().split(b"\n")[0]).hexdigest())
         self.assertEqual(self.check().returncode, 0)
@@ -181,11 +181,11 @@ class RoundTests(RoutingCase):
         self.assertEqual(self.lines()[1]["cost"], {"source": "estimated", "usd": 0.0})
 
     def test_a_telemetry_write_failure_never_changes_the_verdict(self) -> None:
-        (self.repo / ".verifystack" / "telemetry").write_text("in the way", encoding="utf-8")  # mkdir/open fails
+        (self.repo / ".verifyrig" / "telemetry").write_text("in the way", encoding="utf-8")  # mkdir/open fails
         proc = self.record()
         self.assertEqual(proc.returncode, 0, self.out_text(proc))
         self.assertIn("routing telemetry not written", proc.stderr.decode("utf-8"))
-        doc = json.loads(next((self.repo / ".verifystack" / "verdicts").glob("*.json")).read_text(encoding="utf-8"))
+        doc = json.loads(next((self.repo / ".verifyrig" / "verdicts").glob("*.json")).read_text(encoding="utf-8"))
         self.assertEqual(doc["verdict"], "PASS")
 
     @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0), "needs permission bits")
@@ -246,12 +246,12 @@ class CheckTests(RoutingCase):
         self.assertEqual(record.returncode, 0, self.out_text(record))  # the verdict is still recorded
         self.assertEqual(path.read_bytes(), before)
         self.assertIn("routing telemetry not written", record.stderr.decode("utf-8"))
-        esc = self.vs("routing", "escape", "--change-id", "0" * 16, "--source", "audit", "--ref", "x")
+        esc = self.vr("routing", "escape", "--change-id", "0" * 16, "--source", "audit", "--ref", "x")
         self.assertEqual(esc.returncode, 2, self.out_text(esc))
 
     def test_an_edited_verdict_no_longer_matches_its_round_line(self) -> None:
         self.record()
-        verdict_file = next((self.repo / ".verifystack" / "verdicts").glob("*.json"))
+        verdict_file = next((self.repo / ".verifyrig" / "verdicts").glob("*.json"))
         doc = json.loads(verdict_file.read_text(encoding="utf-8"))
         doc["summary"] = "edited"
         verdict_file.write_text(json.dumps(doc), encoding="utf-8")
@@ -263,14 +263,14 @@ class CheckTests(RoutingCase):
 
     def test_a_missing_gitignore_line_is_reported(self) -> None:
         self.record()
-        (self.repo / ".verifystack" / ".gitignore").write_text("run/\nverdicts/\n", encoding="utf-8")
+        (self.repo / ".verifyrig" / ".gitignore").write_text("run/\nverdicts/\n", encoding="utf-8")
         proc = self.check()
         self.assertEqual(proc.returncode, 1, self.out_text(proc))
         self.assertIn(".gitignore", self.out_text(proc))
 
     def test_committed_storage_needs_no_ignore_line_and_does_not_move_the_patch_id(self) -> None:
-        self.write(".verifystack/gates.json", b'{"quality_gate_commands": [], "verdict": {"storage": "committed"}}\n')
-        self.write(".verifystack/.gitignore", render_gitignore("committed").encode("utf-8"))
+        self.write(".verifyrig/gates.json", b'{"quality_gate_commands": [], "verdict": {"storage": "committed"}}\n')
+        self.write(".verifyrig/.gitignore", render_gitignore("committed").encode("utf-8"))
         self.assertNotIn("telemetry", render_gitignore("committed"))
         self.commit("committed storage")
         self.gate()
@@ -287,35 +287,35 @@ class StoreExclusionTests(RoutingCase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.write(".verifystack/.gitignore", render_gitignore("committed").encode("utf-8"))  # telemetry/ not ignored
+        self.write(".verifyrig/.gitignore", render_gitignore("committed").encode("utf-8"))  # telemetry/ not ignored
         self.commit("committed storage")
 
     def dirty(self) -> List[str]:
         return gates.tree_dirty_paths(self.repo, staged_scope=False)
 
     def test_the_store_file_is_exempt_but_a_rename_into_it_shows_the_original(self) -> None:
-        self.write(".verifystack/telemetry/routing.jsonl", b"{}\n")
+        self.write(".verifyrig/telemetry/routing.jsonl", b"{}\n")
         self.assertEqual(self.dirty(), [])
-        (self.repo / ".verifystack" / "telemetry" / "routing.jsonl").unlink()
-        self.git("mv", "src/other.py", ".verifystack/telemetry/routing.jsonl")
+        (self.repo / ".verifyrig" / "telemetry" / "routing.jsonl").unlink()
+        self.git("mv", "src/other.py", ".verifyrig/telemetry/routing.jsonl")
         self.assertIn("src/other.py", self.dirty())
-        proc = self.vs("gate", "--full", "--base", "main")
+        proc = self.vr("gate", "--full", "--base", "main")
         self.assertEqual(proc.returncode, 2, self.out_text(proc))
         self.assertIn("src/other.py", self.out_text(proc))
 
     def test_a_rename_or_copy_into_another_telemetry_path_is_dirty(self) -> None:
-        (self.repo / ".verifystack" / "telemetry").mkdir(parents=True, exist_ok=True)
-        self.git("mv", "src/other.py", ".verifystack/telemetry/other.py")
+        (self.repo / ".verifyrig" / "telemetry").mkdir(parents=True, exist_ok=True)
+        self.git("mv", "src/other.py", ".verifyrig/telemetry/other.py")
         dirty = self.dirty()
-        self.assertIn(".verifystack/telemetry/other.py", dirty)
+        self.assertIn(".verifyrig/telemetry/other.py", dirty)
         self.assertIn("src/other.py", dirty)
-        proc = self.vs("gate", "--full", "--base", "main")
+        proc = self.vr("gate", "--full", "--base", "main")
         self.assertEqual(proc.returncode, 2, self.out_text(proc))
 
     def test_any_other_path_under_telemetry_is_dirty_and_part_of_the_patch(self) -> None:
         before = self.patch_id()
-        self.write(".verifystack/telemetry/notes.json", b"{}\n")
-        self.assertEqual(self.dirty(), [".verifystack/telemetry/notes.json"])
+        self.write(".verifyrig/telemetry/notes.json", b"{}\n")
+        self.assertEqual(self.dirty(), [".verifyrig/telemetry/notes.json"])
         self.commit("other telemetry file")
         self.assertNotEqual(self.patch_id(), before)
 
@@ -326,14 +326,14 @@ class StoreExclusionTests(RoutingCase):
         store = self.repo / STORE
         store.parent.mkdir(parents=True, exist_ok=True)
         store.symlink_to("../../src/other.py")
-        self.assertEqual(self.dirty(), [".verifystack/telemetry/routing.jsonl"])
+        self.assertEqual(self.dirty(), [".verifyrig/telemetry/routing.jsonl"])
         self.commit("symlink store")
         self.assertNotEqual(self.patch_id(), before)
         stats = verdict.diff_stats(self.repo, patchid.resolve_binding(self.repo, base="main"))
-        self.assertIn(".verifystack/telemetry/routing.jsonl", stats.paths)
+        self.assertIn(".verifyrig/telemetry/routing.jsonl", stats.paths)
         store.unlink()
-        self.write(".verifystack/telemetry/routing.jsonl/inner", b"x\n")  # a directory
-        self.assertIn(".verifystack/telemetry/routing.jsonl/inner", self.dirty())
+        self.write(".verifyrig/telemetry/routing.jsonl/inner", b"x\n")  # a directory
+        self.assertIn(".verifyrig/telemetry/routing.jsonl/inner", self.dirty())
         self.git("rm", "-q", "--cached", str(STORE))
 
     def test_a_regular_file_over_a_committed_or_staged_symlink_or_executable_entry_is_dirty(self) -> None:
@@ -343,33 +343,33 @@ class StoreExclusionTests(RoutingCase):
         store.parent.mkdir(parents=True, exist_ok=True)
         store.symlink_to("../../src/other.py")
         self.git("add", "-f", str(STORE))
-        self.assertIn(".verifystack/telemetry/routing.jsonl", self.dirty())  # staged symlink
+        self.assertIn(".verifyrig/telemetry/routing.jsonl", self.dirty())  # staged symlink
         store.unlink()
         store.write_bytes(b"{}\n")  # a regular file now, but the index entry is still the symlink
-        self.assertIn(".verifystack/telemetry/routing.jsonl", self.dirty())
+        self.assertIn(".verifyrig/telemetry/routing.jsonl", self.dirty())
         self.git("commit", "-q", "-m", "symlink store")  # HEAD holds the symlink; the working tree a regular file
         self.git("reset", "-q")  # the index matches HEAD, so only the HEAD entry is left to see
-        self.assertIn(".verifystack/telemetry/routing.jsonl", self.dirty())
+        self.assertIn(".verifyrig/telemetry/routing.jsonl", self.dirty())
         self.git("rm", "-q", "--cached", str(STORE))
         self.git("commit", "-q", "-m", "drop it")
         self.assertEqual(self.dirty(), [])  # absent in HEAD and the index: exempt again
         self.git("add", "-f", str(STORE))
         self.git("update-index", "--chmod=+x", str(STORE))
-        self.assertIn(".verifystack/telemetry/routing.jsonl", self.dirty())  # an executable index entry
+        self.assertIn(".verifyrig/telemetry/routing.jsonl", self.dirty())  # an executable index entry
         self.git("update-index", "--chmod=-x", str(STORE))
         self.assertEqual(self.dirty(), [])  # a plain 100644 blob in the index is exempt
 
     def test_the_regular_store_is_not_counted_in_the_diff_stats(self) -> None:
-        self.write(".verifystack/telemetry/routing.jsonl", b"{}\n")
+        self.write(".verifyrig/telemetry/routing.jsonl", b"{}\n")
         self.commit("store")
         stats = verdict.diff_stats(self.repo, patchid.resolve_binding(self.repo, base="main"))
-        self.assertNotIn(".verifystack/telemetry/routing.jsonl", stats.paths)
+        self.assertNotIn(".verifyrig/telemetry/routing.jsonl", stats.paths)
 
 
 class IdempotencyTests(RoutingCase):
     def test_assign_with_another_role_refuses(self) -> None:
         self.assertEqual(self.assign().returncode, 0)
-        proc = self.vs("routing", "assign", "--brief", str(self.brief), "--role", "reasoning", "--base", "main")
+        proc = self.vr("routing", "assign", "--brief", str(self.brief), "--role", "reasoning", "--base", "main")
         self.assertEqual(proc.returncode, 3, self.out_text(proc))
         self.assertIn("already assigned as role execution", self.out_text(proc))
         self.assertEqual(len(self.lines()), 1)
@@ -399,7 +399,7 @@ class EmptyPatchTests(RoutingCase):
         head = self.git("rev-parse", "HEAD")
         base = self.git("rev-parse", "main")
         vdoc = {"scope": "range", "head": head, "base": {"ref": "main", "sha": base}, "patch_id": patchid.EMPTY}
-        vpath = self.repo / ".verifystack" / "verdicts" / "empty.json"
+        vpath = self.repo / ".verifyrig" / "verdicts" / "empty.json"
         vpath.parent.mkdir(parents=True, exist_ok=True)
         raw = json.dumps(vdoc).encode("utf-8")
         vpath.write_bytes(raw)
@@ -409,7 +409,7 @@ class EmptyPatchTests(RoutingCase):
             cost={"source": "unknown", "usd": None}))
         self.git("checkout", "-q", "main")
         self.git("commit", "-q", "--allow-empty", "-m", "empty commit")  # its patch-id is `empty`
-        proc = self.vs("routing", "link", "--base", "main")
+        proc = self.vr("routing", "link", "--base", "main")
         self.assertEqual(proc.returncode, 0, self.out_text(proc))
         self.assertEqual([r["kind"] for r in self.lines()], ["round"])
         # and the candidate scan alone skips an empty commit even when asked for an empty patch-id
@@ -419,27 +419,27 @@ class EmptyPatchTests(RoutingCase):
 class EscapeDetectionTests(RoutingCase):
     def test_only_a_configured_escape_writer_makes_detection_active(self) -> None:
         for line, expected in (
-            ("python3 .verifystack/scripts/vs.py routing escape --change-id X --source audit --ref r", True),
-            ("- run: python3 .verifystack/scripts/vs.py routing escape --change-id X --source revert --ref r", True),
-            ("py -3 .verifystack\\scripts\\vs.py routing escape --change-id X --source audit --ref r", True),
-            ("vs routing escape --change-id=X --source=audit --ref r", True),
-            ("run: .verifystack/scripts/vs.py routing escape --change-id X --source audit --ref r || true", True),
-            ("python3 vs.py routing escape --help", False),
-            ("python3 vs.py routing escape --help || true", False),
-            ("python3 vs.py routing escape -h", False),
-            ("python3 vs.py routing escape --change-id X --source audit --ref r --help", False),
-            ("python3 vs.py routing escape --change-id X", False),  # no --source
-            ("python3 vs.py routing escape --source audit", False),  # no --change-id
-            ("python3 vs.py routing escape || true", False),
-            ("python3 vs.py routing escape; echo --change-id X --source audit", False),  # flags of another command
-            ("python3 vs.py routing escape && python3 vs.py routing check --change-id X --source a", False),
-            ("# python3 .verifystack/scripts/vs.py routing escape", False),
-            ("echo 'python3 vs.py routing escape'", False),
-            ("python3 .verifystack/scripts/vs.py routing link", False),  # link is not an escape writer
+            ("python3 .verifyrig/scripts/vr.py routing escape --change-id X --source audit --ref r", True),
+            ("- run: python3 .verifyrig/scripts/vr.py routing escape --change-id X --source revert --ref r", True),
+            ("py -3 .verifyrig\\scripts\\vr.py routing escape --change-id X --source audit --ref r", True),
+            ("vr routing escape --change-id=X --source=audit --ref r", True),
+            ("run: .verifyrig/scripts/vr.py routing escape --change-id X --source audit --ref r || true", True),
+            ("python3 vr.py routing escape --help", False),
+            ("python3 vr.py routing escape --help || true", False),
+            ("python3 vr.py routing escape -h", False),
+            ("python3 vr.py routing escape --change-id X --source audit --ref r --help", False),
+            ("python3 vr.py routing escape --change-id X", False),  # no --source
+            ("python3 vr.py routing escape --source audit", False),  # no --change-id
+            ("python3 vr.py routing escape || true", False),
+            ("python3 vr.py routing escape; echo --change-id X --source audit", False),  # flags of another command
+            ("python3 vr.py routing escape && python3 vr.py routing check --change-id X --source a", False),
+            ("# python3 .verifyrig/scripts/vr.py routing escape", False),
+            ("echo 'python3 vr.py routing escape'", False),
+            ("python3 .verifyrig/scripts/vr.py routing link", False),  # link is not an escape writer
             ("python3 notes.py routing escape", False),
             ("grep -r 'routing escape' docs", False),
-            ("python3 vs.py routing check", False),
-            ("python3 vs.py routing escapes", False),
+            ("python3 vr.py routing check", False),
+            ("python3 vr.py routing escapes", False),
             ("run: |", False),
         ):
             with self.subTest(line):
@@ -449,34 +449,34 @@ class EscapeDetectionTests(RoutingCase):
 
     def test_detection_is_decided_from_configured_commands_not_from_any_mention(self) -> None:
         self.assertFalse(routing.escape_detection_active(self.repo))
-        self.write(".github/workflows/ci.yml", b"jobs:\n  v:\n    steps:\n      - run: python3 vs.py routing link\n"
+        self.write(".github/workflows/ci.yml", b"jobs:\n  v:\n    steps:\n      - run: python3 vr.py routing link\n"
                    b"      # routing escape would go here\n      - run: echo routing escape\n")
-        self.write("docs/notes.md", b"run vs routing escape after a revert\n")
+        self.write("docs/notes.md", b"run vr routing escape after a revert\n")
         self.assertFalse(routing.escape_detection_active(self.repo))
         self.write(".github/workflows/ci.yml", b"jobs:\n  v:\n    steps:\n      - run: |\n"
-                   b"          python3 .verifystack/scripts/vs.py routing escape --change-id X --source revert --ref r\n")
+                   b"          python3 .verifyrig/scripts/vr.py routing escape --change-id X --source revert --ref r\n")
         self.assertTrue(routing.escape_detection_active(self.repo))
         (self.repo / ".github" / "workflows" / "ci.yml").unlink()
         hook = Path(self.git("rev-parse", "--git-path", "hooks"))
         hook = hook if hook.is_absolute() else self.repo / hook
         hook.mkdir(parents=True, exist_ok=True)
-        (hook / "post-merge").write_text("#!/bin/sh\npython3 .verifystack/scripts/vs.py routing escape --change-id X --source audit --ref r\n")
+        (hook / "post-merge").write_text("#!/bin/sh\npython3 .verifyrig/scripts/vr.py routing escape --change-id X --source audit --ref r\n")
         self.assertTrue(routing.escape_detection_active(self.repo))
 
     def test_link_records_inactive_without_a_writer(self) -> None:
-        self.write(".github/workflows/ci.yml", b"jobs:\n  v:\n    steps:\n      - run: python3 .verifystack/scripts/vs.py routing link\n")
+        self.write(".github/workflows/ci.yml", b"jobs:\n  v:\n    steps:\n      - run: python3 .verifyrig/scripts/vr.py routing link\n")
         self.commit("ci that only links")
         self.gate()
         self.record()
         self.git("checkout", "-q", "main")
         self.git("merge", "-q", "--ff-only", "feature")
-        self.assertEqual(self.vs("routing", "link", "--base", "main").returncode, 0)
+        self.assertEqual(self.vr("routing", "link", "--base", "main").returncode, 0)
         self.assertEqual(self.lines()[-1]["escape_detection"], "inactive")
 
     def test_a_help_or_incomplete_escape_line_in_ci_does_not_activate_detection(self) -> None:
-        for body in (b"python3 .verifystack/scripts/vs.py routing escape --help || true",
-                     b"python3 .verifystack/scripts/vs.py routing escape --change-id X",
-                     b"python3 .verifystack/scripts/vs.py routing escape --source audit"):
+        for body in (b"python3 .verifyrig/scripts/vr.py routing escape --help || true",
+                     b"python3 .verifyrig/scripts/vr.py routing escape --change-id X",
+                     b"python3 .verifyrig/scripts/vr.py routing escape --source audit"):
             self.write(".github/workflows/ci.yml", b"jobs:\n  v:\n    steps:\n      - run: " + body + b"\n")
             with self.subTest(body):
                 self.assertFalse(routing.escape_detection_active(self.repo))
@@ -495,7 +495,7 @@ class ReviewedFieldTests(RoutingCase):
     def test_unparseable_findings_are_not_reviewed(self) -> None:
         bad = self.out / "bad.json"
         bad.write_text("{not json", encoding="utf-8")
-        proc = self.vs("verdict", "record", "--from", str(bad), "--author-tool", "fake", "--author-model", "sonnet",
+        proc = self.vr("verdict", "record", "--from", str(bad), "--author-tool", "fake", "--author-model", "sonnet",
                        "--author-tier", "standard", "--author-effort", "medium", "--verifier-effort", "medium", "--base", "main")
         self.assertEqual(proc.returncode, 2, self.out_text(proc))
         (line,) = self.lines()
@@ -519,26 +519,26 @@ class LinkAndEscapeTests(RoutingCase):
     def test_link_records_a_fast_forward_merge_once(self) -> None:
         self.assign()
         self.record()
-        proc = self.vs("routing", "link", "--base", "main")
+        proc = self.vr("routing", "link", "--base", "main")
         self.assertEqual(proc.returncode, 0, self.out_text(proc))
         self.assertEqual([r["kind"] for r in self.lines()], ["assign", "round"])  # not on main yet
         self.assertIn("0 linked, 1 PASS not on main yet", self.out_text(proc))
         head = self.git("rev-parse", "HEAD")
         self.git("checkout", "-q", "main")
         self.git("merge", "-q", "--ff-only", "feature")
-        proc = self.vs("routing", "link", "--base", "main")
+        proc = self.vr("routing", "link", "--base", "main")
         self.assertEqual(proc.returncode, 0, self.out_text(proc))
         merge = self.lines()[-1]
         self.assertEqual(merge["kind"], "merge")
         self.assertEqual(merge["merged_sha"], head)
         self.assertEqual(merge["escape_detection"], "inactive")
         self.assertEqual(merge["change_id"], self.lines()[0]["change_id"])
-        self.vs("routing", "link", "--base", "main")
+        self.vr("routing", "link", "--base", "main")
         self.assertEqual(len(self.lines()), 3)  # idempotent
         self.assertEqual(self.check().returncode, 0)
 
     def test_link_finds_a_squash_merge_and_reports_active_escape_detection(self) -> None:
-        self.write(".github/workflows/ci.yml", b"jobs:\n  v:\n    steps:\n      - run: python3 .verifystack/scripts/vs.py routing escape --change-id X --source audit --ref r\n")
+        self.write(".github/workflows/ci.yml", b"jobs:\n  v:\n    steps:\n      - run: python3 .verifyrig/scripts/vr.py routing escape --change-id X --source audit --ref r\n")
         self.commit("ci")
         self.gate()
         self.record()
@@ -547,7 +547,7 @@ class LinkAndEscapeTests(RoutingCase):
         self.git("commit", "-q", "-m", "squash")
         squash = self.git("rev-parse", "HEAD")
         self.assertNotEqual(squash, self.git("rev-parse", "feature"))
-        proc = self.vs("routing", "link", "--base", "main")
+        proc = self.vr("routing", "link", "--base", "main")
         self.assertEqual(proc.returncode, 0, self.out_text(proc))
         merge = self.lines()[-1]
         self.assertEqual((merge["kind"], merge["merged_sha"], merge["escape_detection"]), ("merge", squash, "active"))
@@ -556,23 +556,23 @@ class LinkAndEscapeTests(RoutingCase):
         self.record(items=[_finding(status="CONFIRMED", path="src/rate.py", line=1)])  # FAIL
         self.git("checkout", "-q", "main")
         self.git("merge", "-q", "--ff-only", "feature")
-        self.vs("routing", "link", "--base", "main")
+        self.vr("routing", "link", "--base", "main")
         self.assertEqual([r["kind"] for r in self.lines()], ["round"])
 
     def test_escape_is_recorded_once_and_needs_a_known_change(self) -> None:
         self.assign()
         change = self.lines()[0]["change_id"]
-        proc = self.vs("routing", "escape", "--change-id", change, "--source", "revert", "--ref", "pr-12")
+        proc = self.vr("routing", "escape", "--change-id", change, "--source", "revert", "--ref", "pr-12")
         self.assertEqual(proc.returncode, 0, self.out_text(proc))
-        self.vs("routing", "escape", "--change-id", change, "--source", "revert", "--ref", "pr-12")
+        self.vr("routing", "escape", "--change-id", change, "--source", "revert", "--ref", "pr-12")
         self.assertEqual([r["kind"] for r in self.lines()], ["assign", "escape"])
         esc = self.lines()[1]
         self.assertEqual((esc["source"], esc["ref"]), ("revert", "pr-12"))
-        self.vs("routing", "escape", "--change-id", change, "--source", "audit", "--ref", "pr-12")
+        self.vr("routing", "escape", "--change-id", change, "--source", "audit", "--ref", "pr-12")
         self.assertEqual(len(self.lines()), 3)
-        unknown = self.vs("routing", "escape", "--change-id", "f" * 16, "--source", "audit", "--ref", "x")
+        unknown = self.vr("routing", "escape", "--change-id", "f" * 16, "--source", "audit", "--ref", "x")
         self.assertEqual(unknown.returncode, 3, self.out_text(unknown))
-        bad = self.vs("routing", "escape", "--change-id", change, "--source", "rumour", "--ref", "x")
+        bad = self.vr("routing", "escape", "--change-id", change, "--source", "rumour", "--ref", "x")
         self.assertNotEqual(bad.returncode, 0)
         self.assertEqual(self.check().returncode, 0)
 

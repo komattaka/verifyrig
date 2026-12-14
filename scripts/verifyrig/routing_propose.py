@@ -1,10 +1,10 @@
-"""`vs routing propose`: raise-only author-role proposals from measured routing telemetry (design v0.7 §6, §9, rollout step 3).
+"""`vr routing propose`: raise-only author-role proposals from measured routing telemetry (design v0.7 §6, §9, rollout step 3).
 
 Read-only by default: verifies the telemetry hash chain first (exit 2 on broken/invalid store),
 enforces the confounding window guard (`NO_ENTRY` unless `confounding.proposal_action == "eligible"`),
 and emits strictly monotonic author-role **raise** proposals (never lowers either `(model, effort)`
 axis, never touches `role == "verifier"`, never lowers consequence tier floors or verifier strength — NG1).
-Never modifies `profiles/*.yaml` or `.verifystack/` stores; optional `--out FILE` writes only that file.
+Never modifies `profiles/*.yaml` or `.verifyrig/` stores; optional `--out FILE` writes only that file.
 
 Exit codes (design v0.7 §9):
   0: no proposals (`NO_ENTRY` or `KEEP_BASE`)
@@ -25,7 +25,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from . import decisions, findings, jsonschema_lite, patchid, profiles, routing, routing_report
 from .decisions import StoreError
 
-PROPOSAL_SCHEMA = "verifystack/routing-proposal@1"
+PROPOSAL_SCHEMA = "verifyrig/routing-proposal@1"
 SCHEMA_FILE = "routing-proposal.schema.json"
 MIN_N_RAISE = routing_report.MIN_N
 POSTERIOR_PROB_THRESHOLD = 0.90
@@ -142,7 +142,7 @@ def build_proposals(
     if kit is None:
         return finish(
             "NO_ENTRY",
-            "no trusted installed kit profile (.verifystack/profile.yaml); cannot determine model/effort order",
+            "no trusted installed kit profile (.verifyrig/profile.yaml); cannot determine model/effort order",
             [],
             [],
         )
@@ -227,8 +227,8 @@ def build_proposals(
                 },
                 "decision_draft": {
                     "statement": stmt,
-                    "scope": [".verifystack/profile.yaml"],
-                    "source": {"kind": "doc", "ref": f"vs-routing-propose:{store.head[:12]}", "utterance": stmt},
+                    "scope": [".verifyrig/profile.yaml"],
+                    "source": {"kind": "doc", "ref": f"vr-routing-propose:{store.head[:12]}", "utterance": stmt},
                     "expires_at": expires_at,
                 },
             }
@@ -265,7 +265,7 @@ def render_markdown(doc: Dict[str, Any]) -> str:
         lines += [
             "",
             "```yaml",
-            "# Proposed overrides (review manually; trace-eval Mode A + `vs decision add --from <draft.json>` required):",
+            "# Proposed overrides (review manually; trace-eval Mode A + `vr decision add --from <draft.json>` required):",
             "routing_overrides:",
         ]
         for prop in doc["proposals"]:
@@ -285,7 +285,7 @@ def render_markdown(doc: Dict[str, Any]) -> str:
 
 
 def run(cwd: Path, args: Any) -> int:
-    """`vs routing propose`: exit 0 (no proposal), 1 (proposals written), 2 (broken chain), 3 (config error)."""
+    """`vr routing propose`: exit 0 (no proposal), 1 (proposals written), 2 (broken chain), 3 (config error)."""
     root = patchid.repo_toplevel(cwd)
     for name in ("window_days", "lag_days", "abandon_days"):
         value = getattr(args, name)
@@ -294,10 +294,10 @@ def run(cwd: Path, args: Any) -> int:
     try:
         doc = build_proposals(root, decisions.utc_now(), args.window_days, args.lag_days, args.abandon_days)
     except StoreError as exc:
-        sys.stderr.write(f"vs routing propose: INCONCLUSIVE: {routing.STORE_RELPATH.as_posix()} {exc} (no proposals emitted)\n")
+        sys.stderr.write(f"vr routing propose: INCONCLUSIVE: {routing.STORE_RELPATH.as_posix()} {exc} (no proposals emitted)\n")
         return EXIT_BROKEN
     except (routing.RoutingError, jsonschema_lite.SchemaError) as exc:
-        sys.stderr.write(f"vs routing propose: INCONCLUSIVE: {exc}\n")
+        sys.stderr.write(f"vr routing propose: INCONCLUSIVE: {exc}\n")
         return EXIT_BROKEN
     rendered = json.dumps(doc, indent=2, sort_keys=True) + "\n" if args.json else render_markdown(doc)
     sys.stdout.write(rendered)

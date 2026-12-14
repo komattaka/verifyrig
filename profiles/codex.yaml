@@ -12,13 +12,13 @@ tiers:  # ordered low -> high; names fixed by the kit
   standard: {model: gpt-6.2-sol, effort: medium}
   high: {model: gpt-6.2-astra, effort: high}
 
-# Verifier strength (design v0.7 §6). `vs verdict check` maps the verifier's actual model/effort
+# Verifier strength (design v0.7 §6). `vr verdict check` maps the verifier's actual model/effort
 # through verifier_strength to a tier rank (light < standard < high) and refuses a verifier below
 # the required tier; at the `high` tier it also refuses one below the author on model_order and
 # effort_order (R4). A model/effort that is not listed is unknown (INCONCLUSIVE, never a pass).
 # Other families are listed so a cross-family verifier (R5) can be compared. A repository's
-# .verifystack/profile.yaml may only lower a rank here: adding an entry or raising a rank is a
-# verifier change (trace-eval Mode B and a decision) and `vs verdict check` refuses it.
+# .verifyrig/profile.yaml may only lower a rank here: adding an entry or raising a rank is a
+# verifier change (trace-eval Mode B and a decision) and `vr verdict check` refuses it.
 model_order: gpt-6-luna < gpt-6.2-sol < gpt-6.2-astra
 effort_order: low < medium < high < xhigh < max
 verifier_strength:
@@ -60,5 +60,5 @@ parallelism:
 replay_execution:
   mode: exec_cli_worktree_loop
   isolation: "One fresh git worktree + non-interactive exec invocation per trial (no shared thread state)"
-  recommended_command: "python3 .verifystack/scripts/run_replay.py --commit <pinned_commit> --task .verifystack/eval/tasks/<id>.md --grader-dir <dir-outside-the-repo> --verify-cmd \"<grader command>\" --trials <N> --agent-cmd \"codex exec -\""
+  recommended_command: "python3 .verifyrig/scripts/run_replay.py --commit <pinned_commit> --task .verifyrig/eval/tasks/<id>.md --grader-dir <dir-outside-the-repo> --verify-cmd \"<grader command>\" --trials <N> --agent-cmd \"codex exec -\""
   fallback: "Start N = 10-15 new isolated Codex threads on pinned worktrees; give each only the task text and keep graders outside the repository"

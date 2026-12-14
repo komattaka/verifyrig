@@ -1,7 +1,7 @@
 """Escalation ladder state derived from the branch's local verdicts (design v0.5 §3.5, D3, S6).
 
 Nothing is hand-written: the rounds are the FAIL verdicts recorded for the current branch
-since its last PASS (``.verifystack/verdicts/*.json``, local and git-ignored by default).
+since its last PASS (``.verifyrig/verdicts/*.json``, local and git-ignored by default).
 An INCONCLUSIVE verdict is not a failed round (re-running a review or a gate must not
 escalate the implementer); a Layer 1 failure is a FAIL verdict, so it shares the ladder.
 
@@ -41,7 +41,7 @@ ACTIONS = {
     ),
     "stop": (
         "ladder step 3 STOP: write a threat model (15 lines or fewer: trusted, defended, out of scope) and bind it "
-        "with `vs review --prepare --threat-model FILE`; then the lead fixes directly (still separately verified), "
+        "with `vr review --prepare --threat-model FILE`; then the lead fixes directly (still separately verified), "
         "narrows the scope, or redesigns"
     ),
 }
@@ -63,7 +63,7 @@ def history(repo_root: Path, branch: Optional[str], exclude_patch: Optional[str]
     """The schema-valid verdicts recorded for ``branch``, oldest first (empty without a branch)."""
     if not branch:
         return []
-    vdir = Path(repo_root) / ".verifystack" / "verdicts"
+    vdir = Path(repo_root) / ".verifyrig" / "verdicts"
     if not vdir.is_dir():
         return []
     from . import verdict  # late: verdict imports this module's siblings only at use time

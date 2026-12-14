@@ -24,7 +24,7 @@ from test_hooks import HookRepoCase  # noqa: E402
 from test_runner import RunnerRepoCase  # noqa: E402
 from test_verdict import GATES_SHA, RepoCase, _citer, _doc, _finding  # noqa: E402
 
-from verifystack import patchid, verdict  # noqa: E402
+from verifyrig import patchid, verdict  # noqa: E402
 
 
 # --------------------------------------------------------------------------- D11 pre-push base
@@ -33,7 +33,7 @@ from verifystack import patchid, verdict  # noqa: E402
 class PrePushBaseCannotNarrowTests(HookRepoCase):
     def setUp(self) -> None:
         super().setUp()
-        self.ok(self.vs("hooks", "install", "--pre-push"))
+        self.ok(self.vr("hooks", "install", "--pre-push"))
 
     def three_commits(self) -> None:
         for i in range(3):
@@ -43,13 +43,13 @@ class PrePushBaseCannotNarrowTests(HookRepoCase):
     def test_base_env_narrowing_to_the_last_commit_is_refused(self) -> None:
         before = self.remote_sha("main")
         self.three_commits()
-        narrow = dict(self.env, VERIFYSTACK_BASE="HEAD~1")
+        narrow = dict(self.env, VERIFYRIG_BASE="HEAD~1")
         self.record_pass(base="HEAD~1")  # a PASS that covers only the last of the three commits
         proc = self.push("main", env=narrow)
         out = self.text(proc)
         self.assertNotEqual(proc.returncode, 0, out)
         self.assertIn("narrows the pushed range", out)
-        self.assertNotIn("export VERIFYSTACK_BASE", out)  # no remedy that narrows again
+        self.assertNotIn("export VERIFYRIG_BASE", out)  # no remedy that narrows again
         self.assertNotIn("--base <base-ref>", out)
         self.assertEqual(self.remote_sha("main"), before)
 
@@ -91,7 +91,7 @@ class PrePushBaseCannotNarrowTests(HookRepoCase):
         self.ok(self.push("main"))
         self.write("src/app.py", b"x = 3\n")
         self.commit("two")
-        wide = dict(self.env, VERIFYSTACK_BASE=root)
+        wide = dict(self.env, VERIFYRIG_BASE=root)
         self.record_pass(base=root, env=wide)  # covers the pushed commit and the new one
         proc = self.push("main", env=wide)
         self.assertEqual(proc.returncode, 0, self.text(proc))
@@ -110,8 +110,8 @@ class PrePushBaseCannotNarrowTests(HookRepoCase):
 
 
 def _forge_attested(doc: Dict[str, Any]) -> None:
-    """What a careless agent would hand-write: attested_by vs with a plausible runner record."""
-    doc["verifier"].update(attested_by="vs", context="fresh", isolation="worktree")
+    """What a careless agent would hand-write: attested_by vr with a plausible runner record."""
+    doc["verifier"].update(attested_by="vr", context="fresh", isolation="worktree")
     doc["runner"] = {"exit": 0, "status": "ok", "outcome": "ok"}
     doc["warnings"] = [w for w in doc["warnings"] if "attested_by self" not in w]
 
@@ -119,7 +119,7 @@ def _forge_attested(doc: Dict[str, Any]) -> None:
 class ForgedVerdictTests(RepoCase):
     def test_hand_written_attested_verdict_is_inconclusive(self) -> None:
         patch = self.pass_verdict()
-        path = self.repo / ".verifystack" / "verdicts" / f"{patch}.json"
+        path = self.repo / ".verifyrig" / "verdicts" / f"{patch}.json"
         doc = json.loads(path.read_text(encoding="utf-8"))
         _forge_attested(doc)
         path.write_text(json.dumps(doc), encoding="utf-8")
@@ -134,8 +134,8 @@ class ForgedVerdictTests(RepoCase):
         self.assertEqual(chk.returncode, 2, self.out_text(chk))
         self.assertIn("runner attestation", self.out_text(chk))
 
-    def test_attested_by_vs_needs_an_attestation_digest(self) -> None:
-        doc = _doc(verifier=dict(_doc()["verifier"], attested_by="vs", context="fresh"),
+    def test_attested_by_vr_needs_an_attestation_digest(self) -> None:
+        doc = _doc(verifier=dict(_doc()["verifier"], attested_by="vr", context="fresh"),
                    runner={"exit": 0, "status": "ok", "outcome": "ok"})
         out = verdict.compute(doc, GATES_SHA, _citer)
         self.assertEqual(out.verdict, "INCONCLUSIVE")
@@ -152,11 +152,11 @@ class RunnerAttestationTests(RunnerRepoCase):
 
     def test_runner_writes_a_record_bound_into_the_verdict(self) -> None:
         doc = self.attested()
-        rdir = self.repo / ".verifystack" / "run" / doc["patch_id"]
+        rdir = self.repo / ".verifyrig" / "run" / doc["patch_id"]
         raw = (rdir / "runner.json").read_bytes()
         self.assertEqual(hashlib.sha256(raw).hexdigest(), doc["runner"]["attestation_sha256"])
         rec = json.loads(raw.decode("utf-8"))
-        self.assertEqual(rec["schema"], "verifystack/runner-attestation@1")
+        self.assertEqual(rec["schema"], "verifyrig/runner-attestation@1")
         self.assertEqual(rec["patch_id"], doc["patch_id"])
         self.assertEqual(rec["findings_sha256"], doc["findings_document"]["sha256"])
         self.assertEqual(rec["stdout_sha256"], hashlib.sha256((rdir / "runner.stdout").read_bytes()).hexdigest())
@@ -167,11 +167,11 @@ class RunnerAttestationTests(RunnerRepoCase):
         self.env["AWS_SECRET_ACCESS_KEY"] = "secret-aws-val"
         self.env["GH_TOKEN"] = "secret-gh-val"
         doc = self.attested()
-        raw = (self.repo / ".verifystack" / "run" / doc["patch_id"] / "runner.json").read_text(encoding="utf-8")
+        raw = (self.repo / ".verifyrig" / "run" / doc["patch_id"] / "runner.json").read_text(encoding="utf-8")
         rec = json.loads(raw)
         self.assertIs(rec["env_sanitized"], True)
         self.assertIsInstance(rec["env_keys_passed"], list)
-        self.assertIn("VERIFYSTACK_RUNNER", rec["env_keys_passed"])
+        self.assertIn("VERIFYRIG_RUNNER", rec["env_keys_passed"])
         for secret in ("AWS_SECRET_ACCESS_KEY", "GH_TOKEN", "secret-aws-val", "secret-gh-val"):
             self.assertNotIn(secret, raw)
             self.assertNotIn(secret, rec["env_keys_passed"])
@@ -181,13 +181,13 @@ class RunnerAttestationTests(RunnerRepoCase):
         doc = self.attested()
         launched = {"light": "low", "standard": "medium", "high": "high"}[doc["required_tier"]]
         self.assertEqual(doc["verifier"]["effort"], launched)  # from the profile tier, never from the verifier
-        att = self.repo / ".verifystack" / "run" / doc["patch_id"] / "runner.json"
+        att = self.repo / ".verifyrig" / "run" / doc["patch_id"] / "runner.json"
         self.assertEqual(json.loads(att.read_text(encoding="utf-8"))["effort"], launched)
-        path = self.repo / ".verifystack" / "verdicts" / f"{doc['patch_id']}.json"
+        path = self.repo / ".verifyrig" / "verdicts" / f"{doc['patch_id']}.json"
         for key, value in (("effort", "max"), ("model", "opus")):
             with self.subTest(key):
                 forged = json.loads(json.dumps(doc))
-                forged["verifier"][key] = value  # a stronger verifier than the one vs launched
+                forged["verifier"][key] = value  # a stronger verifier than the one vr launched
                 path.write_text(json.dumps(forged), encoding="utf-8")
                 chk = self.check()
                 self.assertEqual(chk.returncode, 2, self.out_text(chk))
@@ -203,8 +203,8 @@ class RunnerAttestationTests(RunnerRepoCase):
                 proc = self.runner()
                 self.assertEqual(proc.returncode, 2, self.out_text(proc))
                 doc = self.verdict_doc()
-                rec = json.loads((self.repo / ".verifystack" / "run" / doc["patch_id"] / "runner.json").read_text("utf-8"))
-                self.assertIsNone(doc["verifier"]["effort"])  # the profile tier names one; vs never passed it
+                rec = json.loads((self.repo / ".verifyrig" / "run" / doc["patch_id"] / "runner.json").read_text("utf-8"))
+                self.assertIsNone(doc["verifier"]["effort"])  # the profile tier names one; vr never passed it
                 self.assertIsNone(rec["effort"])
                 self.assertEqual(rec["model"], model)
                 text = " ".join(doc["verdict_reasons"])
@@ -214,7 +214,7 @@ class RunnerAttestationTests(RunnerRepoCase):
 
     def test_missing_or_edited_record_is_inconclusive(self) -> None:
         doc = self.attested()
-        att = self.repo / ".verifystack" / "run" / doc["patch_id"] / "runner.json"
+        att = self.repo / ".verifyrig" / "run" / doc["patch_id"] / "runner.json"
         raw = att.read_bytes()
         att.write_bytes(raw.replace(b'"outcome": "ok"', b'"outcome": "ok" '))
         chk = self.check()
@@ -229,28 +229,28 @@ class RunnerAttestationTests(RunnerRepoCase):
 
     def test_record_must_match_the_findings_and_stdout(self) -> None:
         doc = self.attested()
-        rdir = self.repo / ".verifystack" / "run" / doc["patch_id"]
+        rdir = self.repo / ".verifyrig" / "run" / doc["patch_id"]
         (rdir / "runner.stdout").unlink()
         chk = self.check()
         self.assertEqual(chk.returncode, 2, self.out_text(chk))
         self.assertIn("runner.stdout", self.out_text(chk))
 
     def test_committed_storage_commits_and_checks_the_record(self) -> None:
-        self.write(".verifystack/.gitignore", b"run/\n")
+        self.write(".verifyrig/.gitignore", b"run/\n")
         self.configure("ok", storage="committed")
         self.gate()
         proc = self.runner()
         self.assertEqual(proc.returncode, 0, self.out_text(proc))
         patch = self.patch_id()
-        vrel = f".verifystack/verdicts/{patch}.json"
-        rrel = f".verifystack/verdicts/{patch}.runner.json"
+        vrel = f".verifyrig/verdicts/{patch}.json"
+        rrel = f".verifyrig/verdicts/{patch}.runner.json"
         self.assertTrue((self.repo / rrel).is_file())
-        proc = self.vs("ci", "--base", "main")  # the record exists but is not committed
+        proc = self.vr("ci", "--base", "main")  # the record exists but is not committed
         self.assertNotEqual(proc.returncode, 0, self.out_text(proc))
         self.git("add", vrel, rrel)
         self.git("commit", "-q", "-m", "verdict")  # both excluded from the patch-id
         self.assertEqual(self.patch_id(), patch)
-        out = self.vs("ci", "--base", "main")
+        out = self.vr("ci", "--base", "main")
         self.assertEqual(out.returncode, 0, self.out_text(out))
 
         # a fresh clone (like CI) has no run/: the committed record carries the chain
@@ -258,27 +258,27 @@ class RunnerAttestationTests(RunnerRepoCase):
         subprocess.run(["git", "clone", "-q", str(self.repo), str(clone)], env=self.env, check=True)
         subprocess.run(["git", "checkout", "-q", "feature"], cwd=str(clone), env=self.env, check=True)
         subprocess.run(["git", "branch", "-q", "main", "origin/main"], cwd=str(clone), env=self.env, check=True)
-        proc = self.vs_in(clone, "ci", "--base", "main")
+        proc = self.vr_in(clone, "ci", "--base", "main")
         self.assertEqual(proc.returncode, 0, self.out_text(proc))
 
-        # a committed verdict claiming attested_by vs with its record edited or removed is INCONCLUSIVE
+        # a committed verdict claiming attested_by vr with its record edited or removed is INCONCLUSIVE
         rec_path = clone / rrel
         rec = json.loads(rec_path.read_text(encoding="utf-8"))
         rec["outcome"] = "ok "
         rec_path.write_text(json.dumps(rec), encoding="utf-8")
         subprocess.run(["git", "commit", "-qam", "edit record"], cwd=str(clone), env=self.env, check=True)
-        proc = self.vs_in(clone, "ci", "--base", "main")
+        proc = self.vr_in(clone, "ci", "--base", "main")
         self.assertEqual(proc.returncode, 2, self.out_text(proc))
         subprocess.run(["git", "rm", "-q", rrel], cwd=str(clone), env=self.env, check=True)
         subprocess.run(["git", "commit", "-qm", "drop record"], cwd=str(clone), env=self.env, check=True)
-        proc = self.vs_in(clone, "ci", "--base", "main")
+        proc = self.vr_in(clone, "ci", "--base", "main")
         self.assertEqual(proc.returncode, 2, self.out_text(proc))
         self.assertIn("runner attestation", self.out_text(proc))
 
-    def vs_in(self, cwd: Path, *args: str) -> subprocess.CompletedProcess:
-        from test_verdict import VS
+    def vr_in(self, cwd: Path, *args: str) -> subprocess.CompletedProcess:
+        from test_verdict import VR
 
-        return subprocess.run([sys.executable, str(VS), *args], cwd=str(cwd), env=self.env, capture_output=True)
+        return subprocess.run([sys.executable, str(VR), *args], cwd=str(cwd), env=self.env, capture_output=True)
 
 
 # --------------------------------------------------------------------------- D13 CONFIRMED needs repro
@@ -348,13 +348,13 @@ class AuthorTreeSnapshotTests(RunnerRepoCase):
 class CrossFamilyAttestedTests(RunnerRepoCase):
     def install_cross_family_profile(self) -> None:
         text = (TESTS.parent / "profiles" / "claude-code.yaml").read_text(encoding="utf-8")
-        self.write(".verifystack/profile.yaml", text.replace("cross_family: false", "cross_family: true").encode())
+        self.write(".verifyrig/profile.yaml", text.replace("cross_family: false", "cross_family: true").encode())
 
     def run_cross_family(self, family: Any) -> subprocess.CompletedProcess:
         self.install_cross_family_profile()
         self.configure("ok", model_family=family)
         self.gate()
-        return self.vs("review", "--runner", "--author-tool", "author", "--author-model", "m",
+        return self.vr("review", "--runner", "--author-tool", "author", "--author-model", "m",
                        "--author-tier", "standard", "--author-family", "fam-a", "--base", "main")
 
     def test_undeclared_runner_family_is_inconclusive(self) -> None:

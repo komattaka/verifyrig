@@ -1,6 +1,6 @@
 """Harness profiles read by the core (design v0.5 §3.5, S6).
 
-A profile (``profiles/<name>.yaml`` in the kit, ``.verifystack/profile.yaml`` once installed)
+A profile (``profiles/<name>.yaml`` in the kit, ``.verifyrig/profile.yaml`` once installed)
 is the only place where concrete models and efforts live. The core reads two things from
 it: the ordered ``tiers`` table (light < standard < high -> model, effort) and
 ``roles.verifier.cross_family``. It parses with ``miniyaml`` and validates strictly: a
@@ -8,7 +8,7 @@ profile it cannot understand is a configuration error (exit 3), never a default.
 
 Verifier strength (design v0.7 §6): a kit default profile also carries ``model_order`` and
 ``effort_order`` (``a < b < c``) and a ``verifier_strength`` map (model -> effort -> tier rank, any
-family). ``vs verdict check`` maps the verifier's actual model/effort through it. A repository
+family). ``vr verdict check`` maps the verifier's actual model/effort through it. A repository
 profile is not trusted to change it: ``override_problems`` lists every added entry and raised rank
 against the kit default (``profiles/<harness>.yaml`` next to the core), and ``effective_strength``
 applies only the lowered ranks.
@@ -28,7 +28,7 @@ from typing import Any, Dict, List, Optional
 
 from . import findings, miniyaml, profile_hashes
 
-PROFILE_RELPATH = Path(".verifystack") / "profile.yaml"
+PROFILE_RELPATH = Path(".verifyrig") / "profile.yaml"
 TIERS = ("light", "standard", "high")  # ordered low -> high; names fixed by the kit
 ROLES = ("reasoning", "execution", "researcher", "verifier")
 VERIFIER_TIER = "required"  # computed per diff (R4), never a fixed tier
@@ -238,7 +238,7 @@ def load_kit_default(harness: str) -> Profile:
         raise ProfileError(
             f"the installed kit default profile {path.name} differs from the one this core ships (sha256 "
             f"{profile_digest(raw)[:12]}..., expected {expected[:12]}...): reinstall the kit "
-            "(templates/install_into_repo.py) to restore .verifystack/profiles/",
+            "(templates/install_into_repo.py) to restore .verifyrig/profiles/",
             "an edited copy of the kit default would let a change raise verifier strength, so it is not trusted",
         )
     try:
@@ -280,8 +280,8 @@ def override_problems(repo: Profile, kit: Profile) -> List[str]:
         shown = "; ".join(problems[:3]) + (f"; and {len(problems) - 3} more" if len(problems) > 3 else "")
         return [
             f"the repository profile {shown}: a verifier-strength change needs trace-eval Mode B and a recorded "
-            "decision, which `vs verdict check` cannot link yet, so it is refused (remove it from "
-            ".verifystack/profile.yaml, or lower the rank)"
+            "decision, which `vr verdict check` cannot link yet, so it is refused (remove it from "
+            ".verifyrig/profile.yaml, or lower the rank)"
         ]
     return []
 

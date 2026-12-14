@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""verifystack core CLI (stdlib only, Python 3.12+).
+"""verifyrig core CLI (stdlib only, Python 3.12+).
 
-Usage: python3 .verifystack/scripts/vs.py <command> ...   (Windows: py -3 ...)
+Usage: python3 .verifyrig/scripts/vr.py <command> ...   (Windows: py -3 ...)
 
 Exit codes: 0 PASS, 1 FAIL, 2 INCONCLUSIVE, 3 configuration error.
 Every non-zero exit blocks. Usage errors and unknown commands exit 3.
@@ -20,7 +20,7 @@ from typing import List, Mapping, Optional, Sequence
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from verifystack import patchid  # noqa: E402
+from verifyrig import patchid  # noqa: E402
 
 
 class _Parser(argparse.ArgumentParser):
@@ -68,7 +68,7 @@ def _author(args: argparse.Namespace) -> dict:
 
 
 def _cost(args: argparse.Namespace) -> Optional[dict]:
-    from verifystack import routing
+    from verifyrig import routing
 
     try:
         return routing.cost_from_args(args.cost_usd, args.cost_source)
@@ -78,7 +78,7 @@ def _cost(args: argparse.Namespace) -> Optional[dict]:
 
 
 def _build_parser() -> argparse.ArgumentParser:
-    parser = _Parser(prog="vs", description="verifystack core: bind verdicts to the exact code state")
+    parser = _Parser(prog="vr", description="verifyrig core: bind verdicts to the exact code state")
     sub = parser.add_subparsers(dest="command", metavar="<command>", parser_class=_Parser)
     sub.required = True
 
@@ -95,9 +95,9 @@ def _build_parser() -> argparse.ArgumentParser:
     tier.add_argument("--full", dest="tier", action="store_const", const="full")
     _add_scope(p_gate)
 
-    p_review = sub.add_parser("review", help="--prepare: write the brief; --runner: launch the headless verifier (attested_by vs)")
+    p_review = sub.add_parser("review", help="--prepare: write the brief; --runner: launch the headless verifier (attested_by vr)")
     mode = p_review.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--prepare", action="store_true", help="write .verifystack/run/<patch-id>/brief.md")
+    mode.add_argument("--prepare", action="store_true", help="write .verifyrig/run/<patch-id>/brief.md")
     mode.add_argument("--runner", action="store_true", help="run gates.json verdict.runner in a disposable worktree (or clone), then record")
     p_review.add_argument("--threat-model", default=None, metavar="FILE", help="bind a threat model (sha256 in the verdict)")
     p_review.add_argument("--tier", default=None, choices=("light", "standard", "high"), help="--runner: verifier tier (default: required)")
@@ -142,7 +142,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_hook.add_argument("name", choices=("pre-commit", "pre-push"))
     p_hook.add_argument("hook_args", nargs=argparse.REMAINDER)
 
-    p_ci = sub.add_parser("ci", help="CI: vs gate --full, plus vs verdict check when verdict.storage is committed")
+    p_ci = sub.add_parser("ci", help="CI: vr gate --full, plus vr verdict check when verdict.storage is committed")
     p_ci.add_argument("--base", default=None, help="base ref (default resolution in design §3.2)")
 
     p_rt = sub.add_parser("routing", help="measured-routing telemetry: assign|link|escape|check|report|propose (design v0.7)")
@@ -152,10 +152,10 @@ def _build_parser() -> argparse.ArgumentParser:
     p_asg.add_argument("--brief", required=True, metavar="FILE")
     p_asg.add_argument("--role", required=True, choices=("execution", "reasoning", "researcher"))
     p_asg.add_argument("--task-class", default=None, help="bugfix|feature|refactor|test|docs|infra (default: the brief's task_class field, else unknown)")
-    p_asg.add_argument("--base", default=None, help="base ref (default resolution as for vs patch-id)")
+    p_asg.add_argument("--base", default=None, help="base ref (default resolution as for vr patch-id)")
     p_asg.add_argument("--json", action="store_true")
     p_lnk = rsub.add_parser("link", help="record a merge line for each PASS whose content reached the base branch (idempotent)")
-    p_lnk.add_argument("--base", default=None, help="base branch ref (default resolution as for vs patch-id)")
+    p_lnk.add_argument("--base", default=None, help="base branch ref (default resolution as for vr patch-id)")
     p_esc = rsub.add_parser("escape", help="record that a defect escaped a change")
     p_esc.add_argument("--change-id", required=True)
     p_esc.add_argument("--source", required=True, choices=("promote-feedback", "revert", "audit"))
@@ -209,9 +209,9 @@ def _build_parser() -> argparse.ArgumentParser:
 def _fail(exc: patchid.PatchIdError, as_json: bool) -> int:
     if as_json:
         print(json.dumps({"status": exc.status, "error": exc.message, "hint": exc.hint}, indent=2))
-    sys.stderr.write(f"vs: {exc.status}: {exc.message}\n")
+    sys.stderr.write(f"vr: {exc.status}: {exc.message}\n")
     if exc.hint:
-        sys.stderr.write(f"vs: hint: {exc.hint}\n")
+        sys.stderr.write(f"vr: hint: {exc.hint}\n")
     return exc.exit_code
 
 
@@ -229,7 +229,7 @@ def _default_scope(args: argparse.Namespace) -> None:
         args.staged = True
         if args.command not in ("diff", "patch-id"):
             sys.stderr.write(
-                f"vs {args.command}: scope staged (gates.json verdict.enforce_at is commit; "
+                f"vr {args.command}: scope staged (gates.json verdict.enforce_at is commit; "
                 "--range or --base <ref> for a range)\n"
             )
 
@@ -267,10 +267,10 @@ def _find_python312(
     env: Optional[Mapping[str, str]] = None,
     search_dirs: Optional[Sequence[Path]] = None,
 ) -> Optional[str]:
-    """Locate a Python 3.12+ interpreter via VERIFYSTACK_PYTHON, PATH, or standard install dirs."""
+    """Locate a Python 3.12+ interpreter via VERIFYRIG_PYTHON, PATH, or standard install dirs."""
     env_map = os.environ if env is None else env
     candidates: List[str] = []
-    explicit = env_map.get("VERIFYSTACK_PYTHON")
+    explicit = env_map.get("VERIFYRIG_PYTHON")
     if explicit:
         candidates.append(explicit)
     path_env = env_map.get("PATH")
@@ -300,13 +300,13 @@ def _find_python312(
 
 def _maybe_reexec_python312() -> Optional[int]:
     """Re-exec under Python 3.12+ when invoked by an older system python3 (e.g. macOS /usr/bin/python3)."""
-    if tuple(sys.version_info[:2]) >= MIN_PYTHON or os.environ.get("_VERIFYSTACK_REEXEC") == "1":
+    if tuple(sys.version_info[:2]) >= MIN_PYTHON or os.environ.get("_VERIFYRIG_REEXEC") == "1":
         return None
     cand = _find_python312()
     if not cand:
         return None
     child_env = dict(os.environ)
-    child_env["_VERIFYSTACK_REEXEC"] = "1"
+    child_env["_VERIFYRIG_REEXEC"] = "1"
     argv = [cand, str(Path(__file__).resolve()), *sys.argv[1:]]
     if os.name == "nt":
         return subprocess.call(argv, env=child_env)
@@ -318,7 +318,7 @@ def _check_python_version(version_info: Optional[tuple] = None) -> Optional[int]
     ver = sys.version_info if version_info is None else version_info
     if tuple(ver[:2]) < MIN_PYTHON:
         sys.stderr.write(
-            f"vs: config error: Python {MIN_PYTHON[0]}.{MIN_PYTHON[1]}+ is required "
+            f"vr: config error: Python {MIN_PYTHON[0]}.{MIN_PYTHON[1]}+ is required "
             f"(running {ver[0]}.{ver[1]})\n"
         )
         return patchid.EXIT_CONFIG
@@ -339,41 +339,41 @@ def main(argv: Optional[List[str]] = None) -> int:
     except patchid.PatchIdError as exc:
         return _fail(exc, bool(getattr(args, "json", False)))
     if args.command == "gate":
-        from verifystack import gates
+        from verifyrig import gates
 
         return gates.run_gate(Path.cwd(), args.tier, staged=args.staged, base=args.base)
     if args.command == "review":
         if args.runner:
             if not (args.author_tool and args.author_model and args.author_tier):
                 _build_parser().error("--runner needs --author-tool, --author-model and --author-tier")
-            from verifystack import runner
+            from verifyrig import runner
 
             return runner.run(Path.cwd(), _author(args), staged=args.staged, base=args.base, tier=args.tier,
                               threat_model=args.threat_model, cost=_cost(args))
         if args.tier:
             _build_parser().error("--tier applies to --runner only")
-        from verifystack import review
+        from verifyrig import review
 
         return review.prepare(Path.cwd(), staged=args.staged, base=args.base, threat_model=args.threat_model)
     if args.command == "routing":
-        from verifystack import routing
+        from verifyrig import routing
 
         return routing.run(Path.cwd(), args)
     if args.command == "decision":
-        from verifystack import decisions
+        from verifyrig import decisions
 
         return decisions.run(Path.cwd(), args)
     if args.command == "revert-check":
-        from verifystack import revertcheck
+        from verifyrig import revertcheck
 
         return revertcheck.run(Path.cwd(), args.test_cmd, base=args.base, tests=args.tests, timeout=args.timeout)
     if args.command == "status":
-        from verifystack import status
+        from verifyrig import status
 
         return status.run(Path.cwd(), short=args.short, as_json=args.json, staged=args.staged, base=args.base,
                           range_scope=args.range_scope)
     if args.command in ("hooks", "hook", "ci"):
-        from verifystack import hooks
+        from verifyrig import hooks
 
         if args.command == "ci":
             return hooks.ci(Path.cwd(), base=args.base)
@@ -385,7 +385,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             return hooks.uninstall(Path.cwd(), args.pre_commit, args.pre_push)
         return hooks.install(Path.cwd(), args.pre_commit, args.pre_push, args.chain)
     if args.command == "verdict":
-        from verifystack import verdict
+        from verifyrig import verdict
 
         if args.verdict_command == "record":
             effort = args.verifier_effort.strip() if args.verifier_effort is not None else None

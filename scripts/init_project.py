@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
-Harness-agnostic project initializer for verifystack (Python stdlib only).
+Harness-agnostic project initializer for verifyrig (Python stdlib only).
 
-Installs the generic `.verifystack/` layer non-destructively, auto-detects the
+Installs the generic `.verifyrig/` layer non-destructively, auto-detects the
 target repository's tech stack, candidate Layer 1 verification commands, shared
-hub files, and existing governance files, and writes `.verifystack/onboarding-brief.md`
+hub files, and existing governance files, and writes `.verifyrig/onboarding-brief.md`
 containing a tailored copy-paste prompt usable in any AI coding agent (Antigravity,
 Claude Code, Codex, Grok Build, etc.) without locking into any vendor CLI.
 """
@@ -30,7 +30,7 @@ from install_into_repo import HOOKS_HINT, install_into_repo, resolve_profile  # 
 
 SKIP_DIRS = {
     ".git",
-    ".verifystack",
+    ".verifyrig",
     "node_modules",
     ".next",
     ".venv",
@@ -130,7 +130,7 @@ def _detect_python(target_repo: Path, notes: list[str]) -> tuple[bool, list[list
             notes.append(
                 "pytest was chosen but the interpreter running init cannot import it; install the project's "
                 "test dependencies (prefer `uv sync` or `uv pip install`) into the interpreter that runs the gate "
-                "(`python3 .verifystack/scripts/vs.py gate --full`; Windows: `py -3 ...`)."
+                "(`python3 .verifyrig/scripts/vr.py gate --full`; Windows: `py -3 ...`)."
             )
     elif _has_test_files(target_repo, "test_*.py"):
         if (target_repo / "tests").is_dir() and _has_test_files(target_repo / "tests", "test_*.py"):
@@ -456,7 +456,7 @@ def detect_git_remote(target_repo: Path) -> bool | None:
 
 
 def starter_gates(detected: dict[str, Any]) -> dict[str, Any]:
-    """Starter `.verifystack/gates.json`. A repo with no remote has no base ref to diff
+    """Starter `.verifyrig/gates.json`. A repo with no remote has no base ref to diff
     against, so verdicts bind to the staged scope at commit time (never a guessed base)."""
     gates: dict[str, Any] = {"quality_gate_commands": detected["candidate_commands"]}
     if detected.get("git_remote") is False:
@@ -466,7 +466,7 @@ def starter_gates(detected: dict[str, Any]) -> dict[str, Any]:
 
 NO_REMOTE_NOTE = (
     "No git remote: there is no base ref, so the starter gates.json sets verdict.enforce_at to "
-    "\"commit\": vs commands then default to the staged scope (stage the change and verify it "
+    "\"commit\": vr commands then default to the staged scope (stage the change and verify it "
     "before committing). After adding a remote, switch back to "
     "\"push\" or set verdict.base."
 )
@@ -524,7 +524,7 @@ def detect_repository_profile(target_repo: Path) -> dict[str, Any]:
             "CLAUDE.md",
             ".cursorrules",
             "docs/decisions/decision-ledger.md",
-            ".verifystack/gates.json",
+            ".verifyrig/gates.json",
         )
         if (target_repo / rel).exists()
     ]
@@ -618,8 +618,8 @@ Illustrative only: replace the commands with this repository's real ones. Nothin
 {example}
 ```
 
-- `tier: "fast"` runs on every commit over the staged scope (`vs gate --fast`); an entry with `changed_glob` runs only when a staged path matches, and `{{changed}}` expands to the matching paths. Keep fast entries to seconds.
-- `tier: "full"` (the default for a plain entry) runs once on the final patch in `vs gate --full`, which runs every entry; put heavy checks here.
+- `tier: "fast"` runs on every commit over the staged scope (`vr gate --fast`); an entry with `changed_glob` runs only when a staged path matches, and `{{changed}}` expands to the matching paths. Keep fast entries to seconds.
+- `tier: "full"` (the default for a plain entry) runs once on the final patch in `vr gate --full`, which runs every entry; put heavy checks here.
 - `kind` is an optional label: `test`, `e2e`, `quality_gate` or `check` (anything else is a FAIL). It does NOT switch the zero-test guard off: a recognised runner (`pytest`, `python -m unittest`) that executes 0 tests always fails, whatever `kind` says; only `allow_zero_tests` opts out. For a custom command (for example a headless browser script) `kind` just says what it is and the zero-test guard is not applied to it: a shell wrapper that runs pytest inside can pass with 0 tests, so put a pytest or unittest check directly in the argv (for example `["python", "-m", "pytest", "tests/e2e"]`).
 - Day 1 must not force heavy checks that would run with nothing to test: add a domain check only after the user approves ONE minimal check (or skips it).
 """
@@ -628,10 +628,10 @@ Illustrative only: replace the commands with this repository's real ones. Nothin
 def _render_run_section() -> str:
     return """## 5. Run the Gates
 ```text
-python3 .verifystack/scripts/vs.py gate --fast    # staged changes: secret/bypass/test-weakening scans + fast entries
-python3 .verifystack/scripts/vs.py gate --full    # clean tree: static scans + every entry; writes .verifystack/run/<patch-id>/layer1.json
+python3 .verifyrig/scripts/vr.py gate --fast    # staged changes: secret/bypass/test-weakening scans + fast entries
+python3 .verifyrig/scripts/vr.py gate --full    # clean tree: static scans + every entry; writes .verifyrig/run/<patch-id>/layer1.json
 ```
-(Windows: `py -3 .verifystack\\scripts\\vs.py gate --fast` / `--full`.) With no scope flag, `.verifystack/gates.json` decides the scope; add `--base <ref>` or `--staged` when it cannot be resolved (exit 3). Exit codes: 0 PASS, 1 FAIL, 2 INCONCLUSIVE, 3 configuration error. On exit 2 for a dirty tree, stage the missing files (staged scope) or commit with the user's approval or stash (range scope); never commit on your own.
+(Windows: `py -3 .verifyrig\\scripts\\vr.py gate --fast` / `--full`.) With no scope flag, `.verifyrig/gates.json` decides the scope; add `--base <ref>` or `--staged` when it cannot be resolved (exit 3). Exit codes: 0 PASS, 1 FAIL, 2 INCONCLUSIVE, 3 configuration error. On exit 2 for a dirty tree, stage the missing files (staged scope) or commit with the user's approval or stash (range scope); never commit on your own.
 """
 
 
@@ -643,7 +643,7 @@ def render_onboarding_brief(
     tier: str = "full",
     replay_execution: dict[str, str] | None = None,
 ) -> str:
-    """Render `.verifystack/onboarding-brief.md` with factual pre-scan signals and AI-driven onboarding."""
+    """Render `.verifyrig/onboarding-brief.md` with factual pre-scan signals and AI-driven onboarding."""
     cmds_md = (
         "\n".join(f"- `{' '.join(cmd)}`" for cmd in detected["candidate_commands"])
         or "- *(None auto-detected — confirm exact test/build commands during interview)*"
@@ -663,52 +663,52 @@ def render_onboarding_brief(
     replay = replay_execution or {}
     replay_mode = replay.get("mode", "tool_agnostic_worktree_loop")
     replay_isolation = replay.get("isolation", "Separate git worktree + fresh context per trial")
-    replay_cmd = replay.get("recommended_command", "See replay_execution in .verifystack/profile.yaml")
-    replay_fallback = replay.get("fallback", "Open fresh agent sessions per pinned worktree and log in .verifystack/eval-benchmark.md")
+    replay_cmd = replay.get("recommended_command", "See replay_execution in .verifyrig/profile.yaml")
+    replay_fallback = replay.get("fallback", "Open fresh agent sessions per pinned worktree and log in .verifyrig/eval-benchmark.md")
 
     if tier == "light":
         section_2_md = f"""## 2. Adoption Tier: `light` (Quick-Start Escape Hatch)
-- **Active Now**: Thin root `AGENTS.md` (`<= 90` lines), `D-001` hard invariants in `docs/decisions/decision-ledger.md`, and deterministic Layer 1 checks in `.verifystack/gates.json`.
+- **Active Now**: Thin root `AGENTS.md` (`<= 90` lines), `D-001` hard invariants in `docs/decisions/decision-ledger.md`, and deterministic Layer 1 checks in `.verifyrig/gates.json`.
 - **Deferred Until Needed**: Mandatory independent-verifier runs and `trace-eval` Mode B (`N = 10–15` trials).
 - **Selected Harness Replay Hint (when ready to graduate, from `{profile}` profile)**:
   - Isolation: {replay_isolation}
   - Command pattern (`{replay_mode}`): `{replay_cmd}`
   - Fallback: {replay_fallback}
-- **AI Action During Onboarding**: Inspect this repo factually, propose candidate `D-001` invariants + starter Layer 1 checks, and initialize `.verifystack/eval-benchmark.md` from `.verifystack/templates/eval-benchmark.template.md` with `Status: Deferred (Light Tier)` and clear graduation triggers."""
+- **AI Action During Onboarding**: Inspect this repo factually, propose candidate `D-001` invariants + starter Layer 1 checks, and initialize `.verifyrig/eval-benchmark.md` from `.verifyrig/templates/eval-benchmark.template.md` with `Status: Deferred (Light Tier)` and clear graduation triggers."""
         prompt_tail = (
             "Confirm Light Mode (or switch to Full Mode if requested), propose top domain failure modes and initial rules "
             "from this codebase, design a fast/full Layer 1 split with at most one approved minimal domain check (or an explicit skip), "
             "then configure root `AGENTS.md` (<= 90 lines), `docs/decisions/decision-ledger.md`, "
-            "`.verifystack/gates.json`, and a Deferred `.verifystack/eval-benchmark.md` without overwriting my existing work, "
-            "and verify with `python3 .verifystack/scripts/vs.py gate --fast` and `python3 .verifystack/scripts/vs.py gate --full` "
-            "(Windows: `py -3 .verifystack\\scripts\\vs.py ...`)."
+            "`.verifyrig/gates.json`, and a Deferred `.verifyrig/eval-benchmark.md` without overwriting my existing work, "
+            "and verify with `python3 .verifyrig/scripts/vr.py gate --fast` and `python3 .verifyrig/scripts/vr.py gate --full` "
+            "(Windows: `py -3 .verifyrig\\scripts\\vr.py ...`)."
         )
     else:
         section_2_md = f"""## 2. AI-Proposed Offline Replay Benchmark (`trace-eval` Mode B, N = 10–15 Trials)
 - **Why AI-Proposed**: Product risks vary across domains (legal tech, fintech, HR tech, physical AI, security, web, ML/DSP, etc.). Do NOT force a fixed industry checklist — inspect the factual signals above plus core source modules, then **proactively propose 2–3 mechanically scorable `N = 10–15` scenarios** tailored to this repository's highest-cost failure modes.
-- **Selected Harness Execution (`{profile}` via `.verifystack/profile.yaml`)**:
+- **Selected Harness Execution (`{profile}` via `.verifyrig/profile.yaml`)**:
   - Mode: `{replay_mode}`
   - Isolation: {replay_isolation}
   - Command pattern: `{replay_cmd}`
   - Fallback: {replay_fallback}
-- **Output Artifact**: Save the user-approved benchmark plan to `.verifystack/eval-benchmark.md` using `.verifystack/templates/eval-benchmark.template.md` (agent-visible tasks only; scoring commands and thresholds go to a grader directory OUTSIDE the repository, passed as `--grader-dir`)."""
+- **Output Artifact**: Save the user-approved benchmark plan to `.verifyrig/eval-benchmark.md` using `.verifyrig/templates/eval-benchmark.template.md` (agent-visible tasks only; scoring commands and thresholds go to a grader directory OUTSIDE the repository, passed as `--grader-dir`)."""
         prompt_tail = (
             "Interview me briefly (4 questions: Light vs Full tier, your AI-drafted domain failure modes and initial rules, "
             "a fast/full Layer 1 split with at most one approved minimal domain check (or an explicit skip), "
             "and `N = 10–15` replay scenarios), then tailor root `AGENTS.md` (<= 90 lines), `docs/decisions/decision-ledger.md`, "
-            "`.verifystack/gates.json`, and `.verifystack/eval-benchmark.md` without overwriting my existing work, "
-            "and verify everything with `python3 .verifystack/scripts/vs.py gate --fast` and `python3 .verifystack/scripts/vs.py gate --full` "
-            "(Windows: `py -3 .verifystack\\scripts\\vs.py ...`)."
+            "`.verifyrig/gates.json`, and `.verifyrig/eval-benchmark.md` without overwriting my existing work, "
+            "and verify everything with `python3 .verifyrig/scripts/vr.py gate --fast` and `python3 .verifyrig/scripts/vr.py gate --full` "
+            "(Windows: `py -3 .verifyrig\\scripts\\vr.py ...`)."
         )
 
-    return f"""# verifystack Onboarding Brief (`{detected["repo_name"]}`)
+    return f"""# verifyrig Onboarding Brief (`{detected["repo_name"]}`)
 
 > Auto-generated by `scripts/init_project.py` (harness-agnostic; works cleanly with your chosen AI coding agent without locking into any vendor CLI).
 
 ## 1. Pre-Scanned Repository Snapshot (Observed Facts)
 - **Target Path**: `{target_repo.as_posix()}`
 - **Adoption Tier**: `{tier}` (`full` | `light`)
-- **Selected Harness Profile**: `{profile}` (mapped in `.verifystack/profile.yaml`)
+- **Selected Harness Profile**: `{profile}` (mapped in `.verifyrig/profile.yaml`)
 - **Detected Stack(s)**: {", ".join(detected["stacks"])}
 - **Top-Level Directories**: {dirs_md}
 - **README Title**: {readme_title}
@@ -733,7 +733,7 @@ def render_onboarding_brief(
 
 {section_2_md}
 
-## 3. Proposed Starter `.verifystack/gates.json`
+## 3. Proposed Starter `.verifyrig/gates.json`
 ```json
 {gates_json_preview}
 ```
@@ -744,7 +744,7 @@ def render_onboarding_brief(
 Open your preferred AI coding agent in `{target_repo.name}` and send:
 
 ```text
-Read `.verifystack/onboarding-brief.md` and follow `.verifystack/templates/onboarding-prompt.md` step by step.
+Read `.verifyrig/onboarding-brief.md` and follow `.verifyrig/templates/onboarding-prompt.md` step by step.
 {prompt_tail}
 ```
 """
@@ -760,7 +760,7 @@ def init_project(
     tier: str = "full",
     skip_starter_gate: bool = False,
 ) -> dict[str, Any]:
-    """Install `.verifystack/`, inspect target repository, and write `.verifystack/onboarding-brief.md`."""
+    """Install `.verifyrig/`, inspect target repository, and write `.verifyrig/onboarding-brief.md`."""
     if tier not in VALID_TIERS:
         raise ValueError(f"Unsupported tier '{tier}'. Expected one of: {', '.join(VALID_TIERS)}")
 
@@ -784,13 +784,13 @@ def init_project(
         replay_execution=replay_execution,
     )
 
-    vs_dir = target_repo / ".verifystack"
-    brief_path = vs_dir / "onboarding-brief.md"
-    gates_path = vs_dir / "gates.json"
+    vr_dir = target_repo / ".verifyrig"
+    brief_path = vr_dir / "onboarding-brief.md"
+    gates_path = vr_dir / "gates.json"
     written_files: list[str] = []
 
     if not dry_run:
-        vs_dir.mkdir(parents=True, exist_ok=True)
+        vr_dir.mkdir(parents=True, exist_ok=True)
         brief_path.write_text(brief_text, encoding="utf-8")
         written_files.append(brief_path.relative_to(target_repo).as_posix())
         if write_gates:
@@ -813,7 +813,7 @@ def init_project(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Initialize verifystack in any repository with harness-agnostic stack detection"
+        description="Initialize verifyrig in any repository with harness-agnostic stack detection"
     )
     parser.add_argument("--target", type=Path, required=True, help="Target repository directory")
     parser.add_argument(
@@ -835,12 +835,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--write-gates",
         action="store_true",
-        help="Write starter .verifystack/gates.json from detected test/lint commands if not present",
+        help="Write starter .verifyrig/gates.json from detected test/lint commands if not present",
     )
     parser.add_argument(
         "--skip-starter-gate",
         action="store_true",
-        help="Skip creating starter .verifystack/quality_gate.py",
+        help="Skip creating starter .verifyrig/quality_gate.py",
     )
     parser.add_argument("--dry-run", action="store_true", help="Inspect and print plan without writing files")
     args = parser.parse_args(argv)
@@ -857,7 +857,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     mode = "DRY-RUN" if args.dry_run else "INITIALIZED"
     det = result["detected"]
-    print(f"[verifystack:{mode}] profile={args.profile} tier={args.tier} target={args.target.resolve()}")
+    print(f"[verifyrig:{mode}] profile={args.profile} tier={args.tier} target={args.target.resolve()}")
     print(f"  Detected stacks:     {', '.join(det['stacks'])}")
     print(f"  Top-level dirs:      {det['top_level_dirs']}")
     print(f"  README title:        {det['readme_title'] or '(none)'}")
@@ -866,10 +866,10 @@ def main(argv: list[str] | None = None) -> int:
     if det.get("git_remote") is False:
         print(f"  Note: {NO_REMOTE_NOTE}")
     if args.dry_run:
-        print("  Next (dry-run): run without --dry-run, then inspect .verifystack/onboarding-brief.md")
+        print("  Next (dry-run): run without --dry-run, then inspect .verifyrig/onboarding-brief.md")
     else:
         print(f"  Generated files:     {result['written_files']}")
-        print("  Next: paste the prompt from .verifystack/onboarding-brief.md into your AI coding agent.")
+        print("  Next: paste the prompt from .verifyrig/onboarding-brief.md into your AI coding agent.")
         print(HOOKS_HINT)
     return 0
 

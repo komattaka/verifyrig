@@ -9,8 +9,8 @@ mechanically via `--verify-cmd`, and computes `pass@1` and `pass^k`.
 Grader isolation (design v0.5 §3.8): with `--grader-dir` and `--task`, the agent under
 test receives ONLY the task text on stdin. The grader (verify command, expected outputs,
 thresholds) lives outside the repository, runs after the agent exits with
-`cwd=<grader-dir>`, and finds the trial checkout in `VERIFYSTACK_TRIAL_WORKTREE` (also set:
-`VERIFYSTACK_TRIAL`, `VERIFYSTACK_COMMIT`, `VERIFYSTACK_TASK_ID`, and `VERIFYSTACK_ARM` = the arm
+`cwd=<grader-dir>`, and finds the trial checkout in `VERIFYRIG_TRIAL_WORKTREE` (also set:
+`VERIFYRIG_TRIAL`, `VERIFYRIG_COMMIT`, `VERIFYRIG_TASK_ID`, and `VERIFYRIG_ARM` = the arm
 name; the arm's own env is not passed to the grader). The run
 is refused (fail closed) when the grader directory is inside the repository or shares its
 git directory, or when any grader file's blob already exists in the repository's object
@@ -53,7 +53,7 @@ _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
-from verifystack import KIT_VERSION, routing, runner  # noqa: E402
+from verifyrig import KIT_VERSION, routing, runner  # noqa: E402
 
 
 _GIT_ENV_STRIP = (
@@ -229,7 +229,7 @@ def trial_checkout(
 
     The command template may use `{dest}` (required; a path that does not exist yet) and `{task_id}`.
     """
-    parent = Path(tempfile.mkdtemp(prefix=f"verifystack_replay_{idx}_"))
+    parent = Path(tempfile.mkdtemp(prefix=f"verifyrig_replay_{idx}_"))
     dest = parent / "worktree"
     try:
         if materialize_cmd:
@@ -321,8 +321,8 @@ def run_replay(
                 check_grader_isolation(wt_dir, grader, task)  # per materialized trial repo; raises before the agent runs
 
             trial_env = os.environ.copy()
-            trial_env["VERIFYSTACK_TRIAL"] = str(idx)
-            trial_env["VERIFYSTACK_COMMIT"] = resolved_sha
+            trial_env["VERIFYRIG_TRIAL"] = str(idx)
+            trial_env["VERIFYRIG_COMMIT"] = resolved_sha
 
             if agent_cmd and agent_cmd.strip():
                 a_proc = subprocess.run(
@@ -346,7 +346,7 @@ def run_replay(
                 verify_env = dict(trial_env)
                 verify_cwd = wt_dir
                 if grader is not None:
-                    verify_env["VERIFYSTACK_TRIAL_WORKTREE"] = str(wt_dir)
+                    verify_env["VERIFYRIG_TRIAL_WORKTREE"] = str(wt_dir)
                     verify_cwd = grader
                 v_proc = subprocess.run(
                     verify_cmd,
@@ -402,7 +402,7 @@ def run_replay(
 # Multi-arm benchmark mode (design v0.6): vanilla isolation, usage and done-claim capture.
 # --------------------------------------------------------------------------------------
 
-RECORD_SCHEMA = "verifystack.replay.trial/1"
+RECORD_SCHEMA = "verifyrig.replay.trial/1"
 FINAL_MESSAGE_LIMIT = 4096
 SETUP_TIMEOUT_SEC = 600
 NEW_ENTRY_LIMIT = 200
@@ -476,7 +476,7 @@ def validate_arms(data: Any) -> list[dict[str, Any]]:
         if profile is not None and (not isinstance(profile, str) or not profile.strip()):
             raise ValueError(f"arm '{name}': profile must be a non-empty string")
         for var in list(env) + list(passthrough):
-            if var.upper().startswith("VERIFYSTACK_"):
+            if var.upper().startswith("VERIFYRIG_"):
                 raise ValueError(f"arm '{name}': {var} is reserved for the harness")
             if isolate and var.upper() in RESERVED_ENV:
                 raise ValueError(f"arm '{name}': {var} would defeat vanilla isolation (use isolate=false to opt out)")
@@ -550,18 +550,18 @@ def _arm_env(arm: dict[str, Any], env_map: dict[str, str], trial: int, sha: str)
     else:
         env = os.environ.copy()
     env.update(arm["env"])
-    env["VERIFYSTACK_TRIAL"] = str(trial)
-    env["VERIFYSTACK_COMMIT"] = sha
+    env["VERIFYRIG_TRIAL"] = str(trial)
+    env["VERIFYRIG_COMMIT"] = sha
     return env
 
 
 def _trial_harness_state(repo: Path) -> tuple[bool, str | None]:
-    """Whether verifystack harness markdown exists in ``repo``, and its deterministic sha256 digest."""
-    vs_agents = repo / ".verifystack" / "AGENTS.md"
+    """Whether verifyrig harness markdown exists in ``repo``, and its deterministic sha256 digest."""
+    vr_agents = repo / ".verifyrig" / "AGENTS.md"
     has_root_kit = (repo / "AGENTS.md").is_file() and any(
         (repo / sub).is_dir() for sub in ("principles", "playbooks", "skills")
     )
-    if vs_agents.is_file() or has_root_kit:
+    if vr_agents.is_file() or has_root_kit:
         return True, routing.harness_digest(repo)
     return False, None
 
@@ -570,7 +570,7 @@ def _collect_verdict_summary(
     repo: Path, expected_harness_sha256: str | None
 ) -> tuple[dict[str, Any] | None, int | None, bool]:
     """Read-only extraction of verdicts, rework rounds, KEEP_BASE signal, and routing harness_sha256 consistency."""
-    vdir = repo / ".verifystack" / "verdicts"
+    vdir = repo / ".verifyrig" / "verdicts"
     verdict_docs: list[tuple[str, str, dict[str, Any]]] = []
     if vdir.is_dir():
         for path in sorted(vdir.glob("*.json")):
@@ -586,7 +586,7 @@ def _collect_verdict_summary(
 
     assign_lines: list[dict[str, Any]] = []
     round_lines: list[dict[str, Any]] = []
-    tpath = repo / ".verifystack" / "telemetry" / "routing.jsonl"
+    tpath = repo / ".verifyrig" / "telemetry" / "routing.jsonl"
     if tpath.is_file():
         try:
             for line in tpath.read_text(encoding="utf-8").splitlines():
@@ -874,7 +874,7 @@ def _diff_tree(repo: Path) -> str | None:
     real_idx = Path(idx_proc.stdout.strip())
     if not real_idx.is_absolute():
         real_idx = (repo / real_idx).resolve()
-    with tempfile.TemporaryDirectory(prefix="verifystack_idx_") as tmp_dir:
+    with tempfile.TemporaryDirectory(prefix="verifyrig_idx_") as tmp_dir:
         tmp_idx = Path(tmp_dir) / "index"
         if real_idx.is_file():
             shutil.copy2(real_idx, tmp_idx)
@@ -976,7 +976,7 @@ def _run_arm_trial(
             "config_new_entries_truncated": False,
         },
     }
-    cfg_base = Path(tempfile.mkdtemp(prefix="verifystack_cfg_"))
+    cfg_base = Path(tempfile.mkdtemp(prefix="verifyrig_cfg_"))
     try:
         with trial_checkout(repo_root, sha, trial, materialize_cmd, task_id) as repo:
             if materialize_cmd and grader_dir_arg is not None:
@@ -1037,11 +1037,11 @@ def _run_arm_trial(
                 record["isolation"]["config_new_entries"] = dict(items[:NEW_ENTRY_LIMIT])
                 record["isolation"]["config_new_entries_truncated"] = len(items) > NEW_ENTRY_LIMIT
                 g_env = _clean_git_env()
-                g_env["VERIFYSTACK_TRIAL"] = str(trial)
-                g_env["VERIFYSTACK_COMMIT"] = record["commit"] or ""
-                g_env["VERIFYSTACK_TRIAL_WORKTREE"] = str(repo)
-                g_env["VERIFYSTACK_TASK_ID"] = task_id
-                g_env["VERIFYSTACK_ARM"] = str(arm["name"])
+                g_env["VERIFYRIG_TRIAL"] = str(trial)
+                g_env["VERIFYRIG_COMMIT"] = record["commit"] or ""
+                g_env["VERIFYRIG_TRIAL_WORKTREE"] = str(repo)
+                g_env["VERIFYRIG_TASK_ID"] = task_id
+                g_env["VERIFYRIG_ARM"] = str(arm["name"])
                 g_rc, g_out, g_err, g_to = _run_shell(verify_cmd, grader, g_env, timeout=eff_timeout)
                 tail = (g_err or g_out).strip().splitlines()
                 record["grader"] = {
@@ -1154,7 +1154,7 @@ def run_arms(
 
 def format_markdown(summary: dict[str, Any]) -> str:
     lines = [
-        "# verifystack Mode B Replay Report",
+        "# verifyrig Mode B Replay Report",
         f"- **Pinned Commit**: `{summary['commit'][:12]}`",
         f"- **Trials**: `{summary['trials']}` (`dry_run={summary['dry_run']}`)",
         f"- **Verify Command**: `{summary['verify_cmd']}`",
@@ -1203,7 +1203,7 @@ def main(argv: list[str] | None = None) -> int:
     ver_rc = _check_python_version()
     if ver_rc is not None:
         return ver_rc
-    parser = argparse.ArgumentParser(description="verifystack Mode B isolated git worktree replay runner")
+    parser = argparse.ArgumentParser(description="verifyrig Mode B isolated git worktree replay runner")
     parser.add_argument("--repo-root", type=Path, default=Path.cwd(), help="Target git repository root")
     parser.add_argument("--manifest", type=Path, default=None, help="Optional JSON manifest for commit/trials/cmds")
     parser.add_argument("--commit", default=None, help="Pinned git commit SHA or ref (default: HEAD or manifest)")

@@ -1,4 +1,4 @@
-name: verifystack Integrity & Tests
+name: verifyrig Integrity & Tests
 
 on:
   push:

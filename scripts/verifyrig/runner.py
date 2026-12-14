@@ -1,9 +1,9 @@
-"""`vs review --runner`: the independent headless verifier (design v0.5 §2, §3.3 R1-R3, S5).
+"""`vr review --runner`: the independent headless verifier (design v0.5 §2, §3.3 R1-R3, S5).
 
 The core launches the configured verifier process itself, in a disposable detached
 checkout (a linked worktree, or with ``"isolation": "clone"`` a standalone clone) at the bound code state, hands it the brief (never diff text, never an author
 summary), and reads its output with a fail-closed extractor. Only this path may record
-``attested_by: vs``: the author context never relays the findings.
+``attested_by: vr``: the author context never relays the findings.
 
 ``gates.json`` ``verdict.runner`` (examples in ``adapters/<tool>/runner.json``)::
 
@@ -11,7 +11,7 @@ summary), and reads its output with a fail-closed extractor. Only this path may 
      "extract": "claude-json", "stdin": "brief", "model_family": "claude",
      "timeout_seconds": 1800, "isolation": "worktree+tools-allowlist"}
 
-The model and effort per tier come from the profile (``.verifystack/profile.yaml`` ``tiers``).
+The model and effort per tier come from the profile (``.verifyrig/profile.yaml`` ``tiers``).
 A legacy ``tiers`` object in ``verdict.runner`` is honoured only without an installed profile;
 when both define a tier differently it is a configuration error.
 
@@ -100,7 +100,7 @@ _TOOL_ENV_ALLOW = {
     "antigravity": ("GEMINI_API_KEY", "GOOGLE_API_KEY", "AGY_ACCOUNT", "AGY_CONFIG_DIR"),
     "grok-build": ("XAI_API_KEY", "GROK_API_KEY"),
 }
-VS_RELPATH = Path(".verifystack") / "scripts" / "vs.py"
+VR_RELPATH = Path(".verifyrig") / "scripts" / "vr.py"
 
 
 # --------------------------------------------------------------------------- configuration
@@ -144,7 +144,7 @@ def parse_runner(raw: object) -> RunnerConfig:
     if raw is None:
         raise verdict.ConfigError(
             "gates.json verdict.runner is not configured",
-            "copy the object from adapters/<tool>/runner.json into .verifystack/gates.json verdict.runner",
+            "copy the object from adapters/<tool>/runner.json into .verifyrig/gates.json verdict.runner",
         )
     if not isinstance(raw, dict):
         raise _err("must be an object")
@@ -230,7 +230,7 @@ _EFFORT_CONFIG = re.compile(r"[A-Za-z_][A-Za-z0-9_.]*effort=[\"']?\{effort\}[\"'
 
 
 def passed_placeholders(argv: List[str]) -> set:
-    """Which of ``model`` and ``effort`` the argv really hands to the tool (a launch fact vs may record).
+    """Which of ``model`` and ``effort`` the argv really hands to the tool (a launch fact vr may record).
 
     ``{model}`` counts only as the value of a model flag (``--model``/``-m``, as the next token or
     ``--model={model}``); ``{effort}`` only as the value of an effort flag (``--effort``,
@@ -260,7 +260,7 @@ def render_argv(template: List[str], values: Dict[str, Optional[str]]) -> List[s
             name = match.group(1)
             value = values.get(name)
             if value is None:
-                raise _err(f"argv uses {{{name}}} but no value is configured (set tiers in the profile, .verifystack/profile.yaml)")
+                raise _err(f"argv uses {{{name}}} but no value is configured (set tiers in the profile, .verifyrig/profile.yaml)")
             return value
 
         out.append(_PLACEHOLDER.sub(sub, token))
@@ -435,13 +435,13 @@ def verifier_settings(read_dirs: Sequence[Path] = (), write_dirs: Sequence[Path]
 
     Threat note: without an enforced sandbox, ``python3`` lets the verifier run arbitrary code as the user,
     the same as the other adapters' verifiers. Writes to the author repository are detected and void the
-    review; writes elsewhere on disk are not prevented by vs.
+    review; writes elsewhere on disk are not prevented by vr.
 
     ``read_dirs`` are directories outside the agy workspace that the verifier must read (the runner temp
     dir): each becomes ``read_file(<dir>)``, a prefix rule (owner run 2026-12-07: ``<dir>/**`` does not
     match, a bare ``read_file`` allows everything and is never used). Reads inside the cwd need no rule.
 
-    ``write_dirs`` are the only places the verifier may write (the clone's ``.verifystack-probe/``): each becomes
+    ``write_dirs`` are the only places the verifier may write (the clone's ``.verifyrig-probe/``): each becomes
     ``write_file(<dir>)``, a prefix rule (owner run 2026-12-07: headless agy denies a write without a rule even
     inside the workspace). There is never a bare ``write_file`` and never a rule that covers the clone root.
     """
@@ -512,7 +512,7 @@ def extract(kind: str, exit_code: Optional[int], stdout: bytes, stderr: bytes, l
       ``structured_output`` an object. A denial on a ``SUCCESS`` run with a structured
       object is ``recovered`` (D9).
     - ``grok-json``: the output contract is undocumented, so only a top-level object that
-      is itself a findings document (``schema: verifystack/findings@1``) is accepted.
+      is itself a findings document (``schema: verifyrig/findings@1``) is accepted.
     """
     if exit_code != 0:
         return Extraction(None, None, "error", f"runner exit {exit_code} (only 0 is accepted)")
@@ -613,7 +613,7 @@ def _file_digest(path: Path) -> bytes:
 
 
 def _evidence_digest(root: Path) -> List[bytes]:
-    """Every file under verifystack's own outputs (run/, verdicts/), ignored or not (D14)."""
+    """Every file under verifyrig's own outputs (run/, verdicts/), ignored or not (D14)."""
     parts: List[bytes] = []
     for rel_dir in (verdict.RUN_DIR, verdict.VERDICTS_DIR):
         base = root / rel_dir
@@ -653,7 +653,7 @@ def tree_snapshot(root: Path) -> str:
     """A digest of the author tree and of what can change its verdicts or enforcement (R3, D14).
 
     Covered: HEAD, the index, the content of every changed or untracked (non-ignored) path,
-    every file under ``.verifystack/run/`` and ``.verifystack/verdicts/`` (ignored or not), the
+    every file under ``.verifyrig/run/`` and ``.verifyrig/verdicts/`` (ignored or not), the
     local branches, the shared git config and the hooks directory. Not covered, by design: other
     ignored files (build outputs, caches, ``.env``, IDE state): they are in no commit, so they
     cannot change the patch-id-bound code, and covering them would let any IDE or dev server
@@ -706,7 +706,7 @@ class DisposableWorktree:
 
     def __init__(self, root: Path, commit: str, tree: str) -> None:
         self.root = root
-        self.tmp = Path(tempfile.mkdtemp(prefix="verifystack-runner-"))
+        self.tmp = Path(tempfile.mkdtemp(prefix="verifyrig-runner-"))
         self.path = self.tmp / "wt"
         self.nohooks = self.tmp / "nohooks"
         self.nohooks.mkdir()
@@ -746,7 +746,7 @@ class DisposableWorktree:
 
     def __exit__(self, *exc: object) -> None:
         for w in self.close():
-            sys.stderr.write(f"vs review --runner: warning: {w}\n")
+            sys.stderr.write(f"vr review --runner: warning: {w}\n")
 
 
 class DisposableClone:
@@ -764,7 +764,7 @@ class DisposableClone:
 
     def __init__(self, root: Path, commit: str, tree: str) -> None:
         self.root = root
-        self.tmp = Path(tempfile.mkdtemp(prefix="verifystack-runner-"))
+        self.tmp = Path(tempfile.mkdtemp(prefix="verifyrig-runner-"))
         self.path = self.tmp / "wt"
         self.nohooks = self.tmp / "nohooks"
         self.nohooks.mkdir()
@@ -818,7 +818,7 @@ class DisposableClone:
 
     def __exit__(self, *exc: object) -> None:
         for w in self.close():
-            sys.stderr.write(f"vs review --runner: warning: {w}\n")
+            sys.stderr.write(f"vr review --runner: warning: {w}\n")
 
 
 def open_isolated(kind: str, root: Path, commit: str, tree: str) -> "DisposableWorktree | DisposableClone":
@@ -864,9 +864,9 @@ def sanitize_env(
         if upper in strip_upper or upper not in allowed_upper:
             continue
         env[key] = value
-    env["VERIFYSTACK_RUNNER"] = "1"
+    env["VERIFYRIG_RUNNER"] = "1"
     if sys.executable:
-        env["VERIFYSTACK_PYTHON"] = sys.executable
+        env["VERIFYRIG_PYTHON"] = sys.executable
     return env, sorted(env.keys())
 
 
@@ -903,14 +903,14 @@ def launch(
     return Launch(proc.returncode, out or b"", err or b"", env_keys_passed=passed_keys)
 
 
-# --------------------------------------------------------------------------- vs review --runner
+# --------------------------------------------------------------------------- vr review --runner
 
 
-def _vs_command(wt: Path) -> str:
-    """The vs command the verifier is told to run: the worktree's installed copy, else the kit's."""
+def _vr_command(wt: Path) -> str:
+    """The vr command the verifier is told to run: the worktree's installed copy, else the kit's."""
     kit = findings.kit_dir()
-    vs_path = wt / VS_RELPATH
-    return "python3 " + (VS_RELPATH.as_posix() if vs_path.is_file() else (kit / "scripts" / "vs.py").resolve().as_posix())
+    vr_path = wt / VR_RELPATH
+    return "python3 " + (VR_RELPATH.as_posix() if vr_path.is_file() else (kit / "scripts" / "vr.py").resolve().as_posix())
 
 
 def _brief_text(
@@ -919,26 +919,26 @@ def _brief_text(
 ) -> Tuple[str, Dict[str, Any]]:
     """The brief plus the kit's verifier procedure, so the verifier needs no file outside its tree."""
     kit = findings.kit_dir()
-    vs_cmd = _vs_command(wt)
+    vr_cmd = _vr_command(wt)
     evidence = review.evidence_paths(cfg, binding)
     text = review.render_brief(
-        binding, evidence, tier, reasons, vs_cmd,
+        binding, evidence, tier, reasons, vr_cmd,
         "the section below", "the findings schema the runner passed (or the contract below)",
         tm_text, tm_sha,
     )
     procedure = (kit / "templates" / "verifier-brief.md").read_text(encoding="utf-8")
     text += "\n---\n\n" + procedure.strip() + "\n"
     text += (
-        f"\nYou run in a disposable {kind} launched by `vs review --runner`: run the project's tests and"
+        f"\nYou run in a disposable {kind} launched by `vr review --runner`: run the project's tests and"
         " your probes here (nothing reaches the author's tree). Write probe files only under"
-        " `.verifystack-probe/` and run each with one plain command (step 4); run `vs gate --full` (a valid gate needs `--fast` or `--full`; add the scope flags of the `vs diff`"
+        " `.verifyrig-probe/` and run each with one plain command (step 4); run `vr gate --full` (a valid gate needs `--fast` or `--full`; add the scope flags of the `vr diff`"
         " command) before you write any, since they make the tree dirty. Never edit the changed files.\n"
     )
     return text, review.brief_meta(binding, tier, reasons, evidence, tm_sha)
 
 
 def _apply_launch_facts(raw: bytes, rcfg: RunnerConfig, tier: Optional[str], model: Optional[str]) -> bytes:
-    """Replace self-declared verifier facts with what vs launched (tool, family, tier/model)."""
+    """Replace self-declared verifier facts with what vr launched (tool, family, tier/model)."""
     obj = _json_object(raw)
     if obj is None or not isinstance(obj.get("verifier"), dict):
         return raw
@@ -960,7 +960,7 @@ def write_attestation(
 ) -> str:
     """Write ``run/<patch-id>/runner.json`` (plus the committed copy) and return its sha256 (D12).
 
-    Only this path writes the record; ``vs verdict check`` requires it for ``attested_by: vs``.
+    Only this path writes the record; ``vr verdict check`` requires it for ``attested_by: vr``.
     It is tamper-evidence against careless or agent edits, not a signature.
     """
     att: Dict[str, Any] = {
@@ -973,7 +973,7 @@ def write_attestation(
         "model_family": rcfg.model_family,
         "tier": tier,
         "model": model,
-        "effort": effort,  # the effort vs launched with (None: the profile tier names none)
+        "effort": effort,  # the effort vr launched with (None: the profile tier names none)
         "exit": record["exit"],
         "status": record["status"],
         "outcome": record["outcome"],
@@ -1009,12 +1009,12 @@ def run(
     threat_model: Optional[str] = None,
     cost: Optional[Dict[str, Any]] = None,
 ) -> int:
-    """`vs review --runner`: launch the verifier, extract, compute and write the verdict."""
+    """`vr review --runner`: launch the verifier, extract, compute and write the verdict."""
     try:
         root = patchid.repo_toplevel(cwd)
         binding, _ = patchid.compute(root, staged=staged, base=base)
         if binding.patch_id == patchid.EMPTY:
-            print(f"vs review --runner: empty patch-id against {binding.base_ref}; nothing to verify")
+            print(f"vr review --runner: empty patch-id against {binding.base_ref}; nothing to verify")
             return verdict.EXIT_PASS
         cfg = verdict.load_config(root)
         rcfg = load_runner(root)
@@ -1024,7 +1024,7 @@ def run(
         required, reasons = verdict.required_tier(stats, cfg)
         tiers = launch_tiers(root, rcfg)
         if tier is not None and not tiers:
-            raise verdict.ConfigError("--tier needs tiers (a model per tier) in the profile, .verifystack/profile.yaml")
+            raise verdict.ConfigError("--tier needs tiers (a model per tier) in the profile, .verifyrig/profile.yaml")
         launch_tier = tier or required
         spec = tiers.get(launch_tier) if tiers else None
         if tiers and spec is None:
@@ -1033,7 +1033,7 @@ def run(
         launch_effort = spec.get("effort") if spec else None
         if rcfg.effort_from_slug and launch_model:
             launch_effort = reconcile_effort(launch_model, launch_effort)  # never a conflicting model/effort pair
-        # Record only what vs actually passes to the tool: a profile tier names a model and effort, but the
+        # Record only what vr actually passes to the tool: a profile tier names a model and effort, but the
         # launched tool uses them only as the value of its model/effort flag (or an effort carried by the slug).
         used = passed_placeholders(rcfg.argv)
         rec_model = launch_model if spec and "model" in used else None
@@ -1048,10 +1048,10 @@ def run(
                 "make an initial commit first",
             )
     except (patchid.PatchIdError, verdict.ConfigError, jsonschema_lite.SchemaError) as exc:
-        sys.stderr.write(f"vs review --runner: config error: {getattr(exc, 'message', exc)}\n")
+        sys.stderr.write(f"vr review --runner: config error: {getattr(exc, 'message', exc)}\n")
         hint = getattr(exc, "hint", "")
         if hint:
-            sys.stderr.write(f"vs review --runner: hint: {hint}\n")
+            sys.stderr.write(f"vr review --runner: hint: {hint}\n")
         return verdict.EXIT_CONFIG
 
     rdir = verdict.run_dir(root, binding.patch_id)
@@ -1063,7 +1063,7 @@ def run(
             review.write_brief(root, binding, brief, meta)
             transport = gemini_schema(fschema) if rcfg.schema_dialect == "gemini" else runner_schema(fschema)
             schema_json = json.dumps(transport, separators=(",", ":"))
-            probe_dir = wt.path / ".verifystack-probe"
+            probe_dir = wt.path / ".verifyrig-probe"
             probe_dir.mkdir(exist_ok=True)  # the one place the verifier may write
             schema_copy = wt.tmp / "findings.runner.schema.json"  # outside both trees
             schema_copy.write_text(schema_json + "\n", encoding="utf-8")
@@ -1080,7 +1080,7 @@ def run(
             }
             argv = render_argv(rcfg.argv, values)
             before = tree_snapshot(root)
-            print(f"vs review --runner: launching {rcfg.tool} ({rcfg.extract}) in a disposable "
+            print(f"vr review --runner: launching {rcfg.tool} ({rcfg.extract}) in a disposable "
                   f"{isolation_kind(rcfg.isolation)}, tier {launch_tier}")
             result = launch(
                 argv,
@@ -1096,9 +1096,9 @@ def run(
             except OSError:
                 last_bytes = None
     except verdict.ConfigError as exc:
-        sys.stderr.write(f"vs review --runner: config error: {exc.message}\n")
+        sys.stderr.write(f"vr review --runner: config error: {exc.message}\n")
         if exc.hint:
-            sys.stderr.write(f"vs review --runner: hint: {exc.hint}\n")
+            sys.stderr.write(f"vr review --runner: hint: {exc.hint}\n")
         return verdict.EXIT_CONFIG
 
     if result.start_error:
@@ -1143,8 +1143,8 @@ def run(
             rec_tier, rec_model, rec_effort,
         )
         doc, outcome = verdict.build_document(
-            root, binding, cfg, fdoc, author, vschema, runner=record, attested_by="vs", isolation=rcfg.isolation,
-            verifier_effort=rec_effort,  # what vs passed to the tool, never what the verifier says (v0.7 §6)
+            root, binding, cfg, fdoc, author, vschema, runner=record, attested_by="vr", isolation=rcfg.isolation,
+            verifier_effort=rec_effort,  # what vr passed to the tool, never what the verifier says (v0.7 §6)
             launched={"model": rec_model, "effort": rec_effort},
         )
         problems = jsonschema_lite.validate(doc, vschema)
@@ -1155,10 +1155,10 @@ def run(
     except (patchid.PatchIdError, verdict.ConfigError, jsonschema_lite.SchemaError) as exc:
         return verdict._config_exit(exc, "review --runner")
     if ext.outcome != "ok":
-        print(f"vs review --runner: runner {ext.outcome}: {ext.detail}")
+        print(f"vr review --runner: runner {ext.outcome}: {ext.detail}")
         if ext.outcome == "recovered":
             print("  the verdict below still requires complete, schema-valid findings (D9)")
-    verdict._print_outcome(f"patch-id {binding.patch_id}, attested_by vs", outcome)
+    verdict._print_outcome(f"patch-id {binding.patch_id}, attested_by vr", outcome)
     print(f"  written: {out.relative_to(root).as_posix()}")
     verdict.record_telemetry(root, doc, cost)
     return {"PASS": verdict.EXIT_PASS, "FAIL": verdict.EXIT_FAIL}.get(outcome.verdict, verdict.EXIT_INCONCLUSIVE)

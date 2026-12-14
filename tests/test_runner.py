@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""S5 independent runner and adapters: `vs review --runner`, extractors, `vs status`, stop hook.
+"""S5 independent runner and adapters: `vr review --runner`, extractors, `vr status`, stop hook.
 
 Only fake runners (Python scripts) are used; no vendor CLI is ever installed or called.
 """
@@ -21,12 +21,12 @@ from unittest import mock
 TESTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TESTS))
 
-from test_verdict import CATS, KIT_ROOT, VS, RepoCase, _finding  # noqa: E402
+from test_verdict import CATS, KIT_ROOT, VR, RepoCase, _finding  # noqa: E402
 
 sys.path.insert(0, str(KIT_ROOT / "scripts"))
 sys.path.insert(0, str(KIT_ROOT / "adapters"))
 
-from verifystack import hooks, patchid, profiles, runner, verdict  # noqa: E402
+from verifyrig import hooks, patchid, profiles, runner, verdict  # noqa: E402
 import stop_hook  # noqa: E402
 
 FAKE = r'''
@@ -43,7 +43,7 @@ if mode == "schema-args":  # {schema_json} and {schema}: the sanitized runner co
         sys.exit(8)
     mode = "ok"
 
-def vs_cmd(kind):
+def vr_cmd(kind):
     m = re.search(r"`(python3 [^`]*? " + kind + r" [^`]*)`", brief)
     argv = m.group(1).split()
     argv[0] = sys.executable
@@ -52,8 +52,8 @@ def vs_cmd(kind):
 def run(argv):
     return subprocess.run(argv, capture_output=True, check=True).stdout.decode("utf-8")
 
-pid = json.loads(run(vs_cmd("patch-id") + ["--json"]))["patch_id"]
-diff = run(vs_cmd("diff"))
+pid = json.loads(run(vr_cmd("patch-id") + ["--json"]))["patch_id"]
+diff = run(vr_cmd("diff"))
 paths = sorted({l[6:] for l in diff.splitlines() if l.startswith(("+++ b/", "--- a/"))})
 items = []
 if mode == "confirmed":
@@ -61,7 +61,7 @@ if mode == "confirmed":
               "path": "src/rate.py", "line": 2, "scenario": "rate(0.125) returns 0.12; expected 0.13 (half up)",
               "repro": {"command": "python -c 'from src.rate import rate; print(rate(0.125))'", "exit": 0,
                         "output_excerpt": "0.12"}}]
-doc = {"schema": "verifystack/findings@1", "patch_id": pid,
+doc = {"schema": "verifyrig/findings@1", "patch_id": pid,
        "verifier": {"tool": "self-claimed", "model": "self-claimed", "model_family": "self", "tier": "light"},
        "coverage": {"paths_reviewed": paths, "categories_checked": %(cats)s},
        "findings": items, "summary": "fake review"}
@@ -76,11 +76,11 @@ if mode == "tamper":  # the verifier escapes and writes the author tree
 if mode == "tamper-ignored":  # an ignored build output in the author tree (outside the snapshot, D14)
     Path(sys.argv[2], "build").mkdir(exist_ok=True)
     Path(sys.argv[2], "build", "cache.txt").write_text("written by the verifier")
-if mode == "tamper-evidence":  # vs's own ignored evidence in the author tree
-    Path(sys.argv[2], ".verifystack", "run", pid, "layer1.json").write_text("{}")
+if mode == "tamper-evidence":  # vr's own ignored evidence in the author tree
+    Path(sys.argv[2], ".verifyrig", "run", pid, "layer1.json").write_text("{}")
 if mode == "tamper-verdicts":
-    Path(sys.argv[2], ".verifystack", "verdicts").mkdir(parents=True, exist_ok=True)
-    Path(sys.argv[2], ".verifystack", "verdicts", "planted.json").write_text("{}")
+    Path(sys.argv[2], ".verifyrig", "verdicts").mkdir(parents=True, exist_ok=True)
+    Path(sys.argv[2], ".verifyrig", "verdicts", "planted.json").write_text("{}")
 if mode == "tamper-ref":  # a local branch in the author repository, not the checked-out one
     subprocess.run(["git", "-C", sys.argv[2], "branch", "verifier-was-here"], check=True, capture_output=True)
 if mode == "tamper-hookspath":  # the shared config: would switch off the author's git hooks
@@ -117,18 +117,18 @@ if mode == "codex":
 if mode == "grok-envelope":
     out = json.dumps({"text": out})
 print(out)
-if os.environ.get("VERIFYSTACK_RUNNER") != "1":
+if os.environ.get("VERIFYRIG_RUNNER") != "1":
     sys.exit(9)
 sys.exit(7 if mode == "exit7" else 0)
 ''' % {"cats": repr(CATS)}
 
 
 def _tree_digest(root: Path) -> Dict[str, str]:
-    """Every working-tree file (vs outputs excluded) plus the index, by content hash."""
+    """Every working-tree file (vr outputs excluded) plus the index, by content hash."""
     out: Dict[str, str] = {}
     for path in sorted(root.rglob("*")):
         rel = path.relative_to(root).as_posix()
-        if rel == ".git" or rel.startswith((".git/", ".verifystack/run/", ".verifystack/verdicts/", ".verifystack/telemetry/")):
+        if rel == ".git" or rel.startswith((".git/", ".verifyrig/run/", ".verifyrig/verdicts/", ".verifyrig/telemetry/")):
             continue
         if path.is_file():
             out[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -142,8 +142,8 @@ class RunnerRepoCase(RepoCase):
         super().setUp()
         self.fake = self.out / "fake_verifier.py"
         self.fake.write_text(FAKE, encoding="utf-8")
-        self.write(".verifystack/.gitignore", b"run/\nverdicts/\ntelemetry/\n")  # as the installer writes it (D1)
-        self.commit("ignore vs outputs")
+        self.write(".verifyrig/.gitignore", b"run/\nverdicts/\ntelemetry/\n")  # as the installer writes it (D1)
+        self.commit("ignore vr outputs")
 
     def configure(self, mode: str, extract: str = "raw", extra_argv: Optional[List[str]] = None,
                   stdin: str = "brief", tiers: bool = True, timeout: int = 600, commit: bool = True,
@@ -167,13 +167,13 @@ class RunnerRepoCase(RepoCase):
             gates["verdict"]["enforce_at"] = enforce_at
         if storage:
             gates["verdict"]["storage"] = storage
-        self.write(".verifystack/gates.json", (json.dumps(gates, indent=2) + "\n").encode("utf-8"))
+        self.write(".verifyrig/gates.json", (json.dumps(gates, indent=2) + "\n").encode("utf-8"))
         if commit:
             self.commit("configure runner")
 
     def runner(self, *scope: str, tier: Optional[str] = None) -> subprocess.CompletedProcess:
         extra = ["--tier", tier] if tier else []
-        return self.vs("review", "--runner", "--author-tool", "author", "--author-model", "m",
+        return self.vr("review", "--runner", "--author-tool", "author", "--author-model", "m",
                        "--author-tier", "standard", *extra, *(scope or ("--base", "main")))
 
     def worktrees(self) -> List[str]:
@@ -181,14 +181,14 @@ class RunnerRepoCase(RepoCase):
 
 
 class RunnerAcceptanceTests(RunnerRepoCase):
-    def test_fake_runner_gives_attested_by_vs(self) -> None:
+    def test_fake_runner_gives_attested_by_vr(self) -> None:
         self.configure("ok")
         self.gate()
         proc = self.runner()
         self.assertEqual(proc.returncode, 0, self.out_text(proc))
         doc = self.verdict_doc()
         self.assertEqual(doc["verdict"], "PASS", doc["verdict_reasons"])
-        self.assertEqual(doc["verifier"]["attested_by"], "vs")
+        self.assertEqual(doc["verifier"]["attested_by"], "vr")
         self.assertEqual(doc["verifier"]["context"], "fresh")
         # launch facts replace the verifier's self-claims
         self.assertEqual(doc["verifier"]["tool"], "claude-code")
@@ -202,7 +202,7 @@ class RunnerAcceptanceTests(RunnerRepoCase):
         chk = self.check()
         self.assertEqual(chk.returncode, 0, self.out_text(chk))
         self.assertEqual(len(self.worktrees()), 1, "the disposable worktree must be removed")
-        brief = (self.repo / ".verifystack" / "run" / doc["patch_id"] / "brief.md").read_text(encoding="utf-8")
+        brief = (self.repo / ".verifyrig" / "run" / doc["patch_id"] / "brief.md").read_text(encoding="utf-8")
         self.assertNotIn("diff --git", brief)  # R1: no diff text
 
     def test_confirmed_finding_from_runner_is_fail(self) -> None:
@@ -210,7 +210,7 @@ class RunnerAcceptanceTests(RunnerRepoCase):
         self.gate()
         proc = self.runner()
         self.assertEqual(proc.returncode, 1, self.out_text(proc))
-        self.assertEqual(self.verdict_doc()["verifier"]["attested_by"], "vs")
+        self.assertEqual(self.verdict_doc()["verifier"]["attested_by"], "vr")
 
     def test_exit_zero_with_status_denied_is_inconclusive(self) -> None:
         self.configure("agy-denied", extract="agy-json")
@@ -244,7 +244,7 @@ class RunnerAcceptanceTests(RunnerRepoCase):
         self.assertEqual(doc["verdict"], "PASS", doc["verdict_reasons"])
         self.assertEqual(doc["runner"]["outcome"], "recovered")
         self.assertEqual(doc["runner"]["denials"], 1)
-        self.assertEqual(doc["verifier"]["attested_by"], "vs")
+        self.assertEqual(doc["verifier"]["attested_by"], "vr")
         self.assertTrue(any("recovered from 1 denied" in w for w in doc["warnings"]), doc["warnings"])
         self.assertEqual(self.check().returncode, 0)
 
@@ -296,7 +296,7 @@ class RunnerAcceptanceTests(RunnerRepoCase):
         doc = self.verdict_doc()
         self.assertEqual(doc["runner"]["outcome"], "unparseable")
         self.assertFalse(doc["findings_document"]["valid"])
-        self.assertFalse((self.repo / ".verifystack" / "run" / doc["patch_id"] / "findings.json").exists())
+        self.assertFalse((self.repo / ".verifyrig" / "run" / doc["patch_id"] / "findings.json").exists())
 
     def test_unknown_runner_exit_code_is_inconclusive(self) -> None:
         self.configure("exit7")  # valid findings on stdout, but an undocumented exit code
@@ -316,9 +316,9 @@ class RunnerAcceptanceTests(RunnerRepoCase):
 
     def test_missing_executable_is_inconclusive(self) -> None:
         self.configure("ok")
-        gates = json.loads((self.repo / ".verifystack" / "gates.json").read_text(encoding="utf-8"))
+        gates = json.loads((self.repo / ".verifyrig" / "gates.json").read_text(encoding="utf-8"))
         gates["verdict"]["runner"]["argv"][0] = str(self.out / "no-such-verifier")
-        self.write(".verifystack/gates.json", json.dumps(gates).encode("utf-8"))
+        self.write(".verifyrig/gates.json", json.dumps(gates).encode("utf-8"))
         self.commit("broken runner")
         self.gate()
         proc = self.runner()
@@ -360,30 +360,30 @@ class RunnerAcceptanceTests(RunnerRepoCase):
         self.write("src/rate.py", b"def rate(x):\n    return round(x, 4)\n")
         self.git("add", "src/rate.py")
         staged_id = self.patch_id("--staged")
-        proc = self.vs("patch-id", "--json")
+        proc = self.vr("patch-id", "--json")
         self.assertEqual(proc.returncode, 0, self.out_text(proc))
         self.assertEqual(json.loads(proc.stdout)["patch_id"], staged_id)
-        proc = self.vs("gate", "--full")
+        proc = self.vr("gate", "--full")
         self.assertEqual(proc.returncode, 0, self.out_text(proc))
         self.assertIn("scope staged", self.out_text(proc))
-        proc = self.vs("review", "--runner", "--author-tool", "author", "--author-model", "m", "--author-tier", "standard")
+        proc = self.vr("review", "--runner", "--author-tool", "author", "--author-model", "m", "--author-tier", "standard")
         self.assertEqual(proc.returncode, 0, self.out_text(proc))
         doc = self.verdict_doc(staged_id)
         self.assertEqual(doc["scope"], "staged")
         self.assertEqual(doc["verdict"], "PASS", doc["verdict_reasons"])
-        self.assertEqual(self.vs("verdict", "check").returncode, 0)
-        self.assertEqual(json.loads(self.vs("status", "--json").stdout)["scope"], "staged")
+        self.assertEqual(self.vr("verdict", "check").returncode, 0)
+        self.assertEqual(json.loads(self.vr("status", "--json").stdout)["scope"], "staged")
         # an explicit range request still wins, and fails closed with no base ref
-        self.assertEqual(self.vs("patch-id", "--range").returncode, 3)
-        self.assertEqual(self.vs("gate", "--full", "--range").returncode, 3)
-        proc = self.vs("patch-id", "--json", "--base", "main")
+        self.assertEqual(self.vr("patch-id", "--range").returncode, 3)
+        self.assertEqual(self.vr("gate", "--full", "--range").returncode, 3)
+        proc = self.vr("patch-id", "--json", "--base", "main")
         self.assertEqual(json.loads(proc.stdout)["scope"], "range")
 
     def test_enforce_at_push_keeps_the_range_scope(self) -> None:
         self.configure("ok")  # enforce_at defaults to push
         self.write("src/rate.py", b"def rate(x):\n    return round(x, 4)\n")
         self.git("add", "src/rate.py")
-        proc = self.vs("gate", "--full")
+        proc = self.vr("gate", "--full")
         self.assertEqual(proc.returncode, 3, self.out_text(proc))  # no base ref: never a guessed scope
         self.assertIn("no base ref", self.out_text(proc))
 
@@ -391,7 +391,7 @@ class RunnerAcceptanceTests(RunnerRepoCase):
         self.configure("ok", enforce_at="later")
         for args in (("patch-id",), ("gate", "--full"), ("verdict", "check")):
             with self.subTest(args):
-                proc = self.vs(*args)
+                proc = self.vr(*args)
                 self.assertEqual(proc.returncode, 3, self.out_text(proc))
                 self.assertIn("enforce_at", self.out_text(proc))
 
@@ -410,7 +410,7 @@ class RunnerAcceptanceTests(RunnerRepoCase):
         self.gate()
         self.assertEqual(self.runner().returncode, 0)
         patch = self.patch_id()
-        (self.repo / ".verifystack" / "run" / patch / "runner.stdout").write_bytes(b"{}")
+        (self.repo / ".verifyrig" / "run" / patch / "runner.stdout").write_bytes(b"{}")
         chk = self.check()
         self.assertEqual(chk.returncode, 2)
         self.assertIn("runner.stdout", self.out_text(chk))
@@ -506,13 +506,13 @@ class CloneIsolationTests(RunnerRepoCase):
         b = self.binding(staged=True)
         author_range = self.patch_id("--base", b.base_sha)
         with runner.DisposableClone(self.repo, b.base_sha, b.head_tree) as wt:
-            proc = subprocess.run([sys.executable, str(VS), "patch-id", "--json", "--staged"], cwd=str(wt.path),
+            proc = subprocess.run([sys.executable, str(VR), "patch-id", "--json", "--staged"], cwd=str(wt.path),
                                   env=self.env, capture_output=True)
             self.assertEqual(proc.returncode, 0, self.out_text(proc))
             self.assertEqual(json.loads(proc.stdout)["patch_id"], author_staged)
         rb = self.binding(staged=False)
         with runner.DisposableClone(self.repo, rb.head, rb.head_tree) as wt:
-            proc = subprocess.run([sys.executable, str(VS), "patch-id", "--json", "--base", rb.base_sha],
+            proc = subprocess.run([sys.executable, str(VR), "patch-id", "--json", "--base", rb.base_sha],
                                   cwd=str(wt.path), env=self.env, capture_output=True)
             self.assertEqual(proc.returncode, 0, self.out_text(proc))
             self.assertEqual(json.loads(proc.stdout)["patch_id"], self.patch_id("--base", rb.base_sha))
@@ -555,7 +555,7 @@ class CloneIsolationTests(RunnerRepoCase):
         self.assertIn("disposable clone", self.out_text(proc))
         doc = self.verdict_doc()
         self.assertEqual(doc["verdict"], "PASS", doc["verdict_reasons"])
-        self.assertEqual(doc["verifier"]["attested_by"], "vs")
+        self.assertEqual(doc["verifier"]["attested_by"], "vr")
         self.assertEqual(doc["verifier"]["isolation"], "clone")
         self.assertEqual(self.check().returncode, 0)
         after = _repo_state(self.git)
@@ -603,7 +603,7 @@ class RunnerConfigTests(RunnerRepoCase):
         self.assertIn("verdict.runner is not configured", self.out_text(proc))
 
     def test_author_is_required(self) -> None:
-        proc = self.vs("review", "--runner", "--base", "main")
+        proc = self.vr("review", "--runner", "--base", "main")
         self.assertEqual(proc.returncode, 3)
 
     def test_invalid_configs(self) -> None:
@@ -664,7 +664,7 @@ class RunnerSchemaTests(RunnerRepoCase):
     """The runner gets a sanitized schema copy; the canonical schema and its validation stay."""
 
     def test_runner_copy_drops_annotations_only(self) -> None:
-        from verifystack import findings, jsonschema_lite
+        from verifyrig import findings, jsonschema_lite
 
         canonical_path = KIT_ROOT / "schemas" / "findings.schema.json"
         before = canonical_path.read_bytes()
@@ -678,7 +678,7 @@ class RunnerSchemaTests(RunnerRepoCase):
             self.assertNotIn(key, json.dumps(copy))
         stripped = {k: v for k, v in canonical.items() if k not in ("$schema", "$id")}
         self.assertEqual(copy, stripped)
-        good = {"schema": "verifystack/findings@1", "patch_id": "a" * 40,
+        good = {"schema": "verifyrig/findings@1", "patch_id": "a" * 40,
                 "verifier": {"tool": "t", "model": "m", "model_family": "f", "tier": "light"},
                 "coverage": {"paths_reviewed": ["a.py"], "categories_checked": CATS},
                 "findings": [], "summary": "s"}
@@ -721,30 +721,30 @@ class AdapterPermissionTests(unittest.TestCase):
         allowed = argv[argv.index("--allowedTools") + 1].split(",")
         for rule in ("Bash(cat *)", "Bash(ls *)", "Bash(head *)", "Bash(tail *)", "Bash(wc *)",
                      "Bash(git diff *)", "Bash(git log *)", "Bash(git show *)",
-                     "Bash(python3 .verifystack/scripts/vs.py diff *)",
-                     "Bash(python3 .verifystack/scripts/vs.py patch-id *)",
-                     "Bash(python3 .verifystack/scripts/vs.py gate *)", "Bash(python3 *)"):
+                     "Bash(python3 .verifyrig/scripts/vr.py diff *)",
+                     "Bash(python3 .verifyrig/scripts/vr.py patch-id *)",
+                     "Bash(python3 .verifyrig/scripts/vr.py gate *)", "Bash(python3 *)"):
             self.assertIn(rule, allowed)
         self.assertNotIn("Bash", allowed)  # never an unrestricted shell
         # writes: only probe files inside the disposable worktree (Write is checked against Edit rules)
         writes = [r for r in allowed if r.startswith(("Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch"))]
-        self.assertEqual(writes, ["Edit(/.verifystack-probe/**)"])
+        self.assertEqual(writes, ["Edit(/.verifyrig-probe/**)"])
         self.assertEqual(argv[argv.index("--tools") + 1], "Read,Grep,Glob,Bash,Write")
         self.assertEqual(argv[argv.index("--permission-mode") + 1], "dontAsk")
 
     def test_brief_recommends_only_probe_forms_the_allowlist_permits(self) -> None:
         brief = (KIT_ROOT / "templates" / "verifier-brief.md").read_text("utf-8")
-        self.assertIn(".verifystack-probe/", brief)
+        self.assertIn(".verifyrig-probe/", brief)
         self.assertIn("no heredoc", brief)
         self.assertNotIn("python3 - <<", brief)
-        for path in sorted((KIT_ROOT / "adapters").glob("*/agents/verifystack-verifier.*")):
+        for path in sorted((KIT_ROOT / "adapters").glob("*/agents/verifyrig-verifier.*")):
             text = path.read_text("utf-8")
             with self.subTest(path.name):
                 self.assertNotIn("a heredoc)", text)  # no longer recommended
                 self.assertIn("no heredoc", text)
         argv = self._argv("claude-code")
         allowed = argv[argv.index("--allowedTools") + 1].split(",")
-        self.assertIn("Bash(python3 *)", allowed)  # `python3 .verifystack-probe/probe_1.py` and `python3 -c`
+        self.assertIn("Bash(python3 *)", allowed)  # `python3 .verifyrig-probe/probe_1.py` and `python3 -c`
 
     def test_codex_writes_only_in_the_worktree(self) -> None:
         argv = self._argv("codex")
@@ -764,7 +764,7 @@ class AdapterPermissionTests(unittest.TestCase):
 
 
 class ExtractorTests(unittest.TestCase):
-    DOC = {"schema": "verifystack/findings@1", "patch_id": "a" * 40}
+    DOC = {"schema": "verifyrig/findings@1", "patch_id": "a" * 40}
 
     def _x(self, kind: str, exit_code: Optional[int], stdout: Any, stderr: bytes = b"",
            last: Optional[bytes] = None) -> runner.Extraction:
@@ -902,12 +902,12 @@ class ExtractorTests(unittest.TestCase):
         self.assertEqual(argv[argv.index("--settings") + 1], "{settings}")  # the verifier's narrow allow-list
         self.assertIn("--disable-slash-commands", argv)  # a brief is never expanded as a slash command
         for forbidden in ("--dangerously-skip-permissions", "--print-timeout"):
-            self.assertNotIn(forbidden, argv)  # vs owns the timeout and never auto-approves
+            self.assertNotIn(forbidden, argv)  # vr owns the timeout and never auto-approves
         self.assertEqual(cfg["stdin"], "none")
         hooks_cfg = json.loads((adir / "hooks.json").read_text("utf-8"))
         # a hook runs with the directory of hooks.json (.agents/) as its cwd
-        handler = hooks_cfg["verifystack"]["Stop"][0]
-        self.assertTrue(handler["command"].startswith("python3 ../.verifystack/adapters/stop_hook.py "), handler)
+        handler = hooks_cfg["verifyrig"]["Stop"][0]
+        self.assertTrue(handler["command"].startswith("python3 ../.verifyrig/adapters/stop_hook.py "), handler)
 
     def test_recovered_carries_the_document_and_the_count(self) -> None:
         env = {"type": "result", "subtype": "success", "is_error": False, "structured_output": self.DOC,
@@ -942,24 +942,24 @@ class ExtractorTests(unittest.TestCase):
 
 class StatusAndHookTests(RunnerRepoCase):
     def status(self, *args: str) -> Dict[str, Any]:
-        proc = self.vs("status", "--json", *args)
+        proc = self.vr("status", "--json", *args)
         self.assertEqual(proc.returncode, 0, self.out_text(proc))
         return json.loads(proc.stdout)
 
     def test_status_states_and_always_exit_zero(self) -> None:
         self.assertEqual(self.status("--base", "main")["state"], "none")
-        short = self.vs("status", "--short", "--base", "main")
+        short = self.vr("status", "--short", "--base", "main")
         self.assertEqual(short.returncode, 0)
         self.assertIn("review --runner", short.stdout.decode("utf-8"))
         self.configure("ok")
         self.gate()
         self.assertEqual(self.runner().returncode, 0)
         st = self.status("--base", "main")
-        self.assertEqual((st["state"], st["attested_by"]), ("pass", "vs"))
+        self.assertEqual((st["state"], st["attested_by"]), ("pass", "vr"))
         self.write("src/rate.py", b"changed\n")
         self.commit("change")
         self.assertEqual(self.status("--base", "main")["state"], "none")
-        self.assertEqual(self.vs("status", "--base", "no-such-ref").returncode, 0)
+        self.assertEqual(self.vr("status", "--base", "no-such-ref").returncode, 0)
         self.assertEqual(self.status("--base", "no-such-ref")["state"], "unknown")
         self.git("checkout", "-q", "main")
         self.assertEqual(self.status("--base", "main")["state"], "empty")
@@ -979,7 +979,7 @@ class StatusAndHookTests(RunnerRepoCase):
 
 
 class StopHookRenderTests(unittest.TestCase):
-    NONE = {"state": "none", "patch_id": "a" * 40, "problems": ["no verdict"], "next": ["vs gate --full", "vs review --runner"]}
+    NONE = {"state": "none", "patch_id": "a" * 40, "problems": ["no verdict"], "next": ["vr gate --full", "vr review --runner"]}
     PASS = {"state": "pass", "patch_id": "a" * 40}
 
     def test_render_per_tool(self) -> None:
@@ -1054,19 +1054,19 @@ class NextCommandsTests(unittest.TestCase):
             self.assertEqual(res.exit_code, 0)
             self.assertEqual(res.stdout.decode("utf-8").strip(), "ok:hello")
 
-    def test_launch_exports_verifystack_python(self) -> None:
+    def test_launch_exports_verifyrig_python(self) -> None:
         import tempfile
 
         with tempfile.TemporaryDirectory() as tmp:
             bindir = Path(tmp)
             if os.name == "nt":
                 py_target = bindir / "env_target.py"
-                py_target.write_text("import os, sys; sys.stdout.write(os.environ.get('VERIFYSTACK_PYTHON', ''))\n", encoding="utf-8")
+                py_target.write_text("import os, sys; sys.stdout.write(os.environ.get('VERIFYRIG_PYTHON', ''))\n", encoding="utf-8")
                 shim = bindir / "envcli.cmd"
                 shim.write_text(f'@"{sys.executable}" "%~dp0env_target.py"\r\n', encoding="utf-8")
             else:
                 shim = bindir / "envcli"
-                shim.write_text(f"#!{sys.executable}\nimport os, sys\nsys.stdout.write(os.environ.get('VERIFYSTACK_PYTHON', ''))\n", encoding="utf-8")
+                shim.write_text(f"#!{sys.executable}\nimport os, sys\nsys.stdout.write(os.environ.get('VERIFYRIG_PYTHON', ''))\n", encoding="utf-8")
                 shim.chmod(0o755)
             with mock.patch.dict(os.environ, {"PATH": str(bindir) + os.pathsep + os.environ.get("PATH", "")}):
                 res = runner.launch(["envcli"], bindir, None, 30)
@@ -1111,7 +1111,7 @@ class NextCommandsTests(unittest.TestCase):
             "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
             "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "SSL_CERT_FILE",
             "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_GIT_BASH_PATH",
-            "CUSTOM_ALLOW", "VERIFYSTACK_RUNNER",
+            "CUSTOM_ALLOW", "VERIFYRIG_RUNNER",
         ):
             self.assertIn(required, env)
             self.assertIn(required, keys)
@@ -1188,10 +1188,10 @@ class NextCommandsTests(unittest.TestCase):
                 self.assertNotIn(secret, res.env_keys_passed)
             self.assertIn("MY_OPTIN_VAR", seen)
             self.assertIn("MY_OPTIN_VAR", res.env_keys_passed)
-            self.assertIn("VERIFYSTACK_RUNNER", seen)
+            self.assertIn("VERIFYRIG_RUNNER", seen)
 
     def test_runner_attestation_logs_env_keys_only_and_stays_backcompat(self) -> None:
-        from verifystack import findings, jsonschema_lite
+        from verifyrig import findings, jsonschema_lite
 
         schema = findings.load_schema(findings.ATTESTATION_SCHEMA_FILE)
         legacy = {
@@ -1215,7 +1215,7 @@ class NextCommandsTests(unittest.TestCase):
         }
         self.assertEqual(jsonschema_lite.validate(legacy, schema), [])
 
-        with_env = dict(legacy, env_sanitized=True, env_keys_passed=["PATH", "VERIFYSTACK_RUNNER"])
+        with_env = dict(legacy, env_sanitized=True, env_keys_passed=["PATH", "VERIFYRIG_RUNNER"])
         self.assertEqual(jsonschema_lite.validate(with_env, schema), [])
 
     def test_indirect_prompt_injection_guard_in_verifiers_and_brief(self) -> None:
@@ -1223,10 +1223,10 @@ class NextCommandsTests(unittest.TestCase):
         targets = [
             KIT_ROOT / "skills" / "verify" / "SKILL.md",
             KIT_ROOT / "templates" / "verifier-brief.md",
-            KIT_ROOT / "adapters" / "antigravity" / "agents" / "verifystack-verifier.md",
-            KIT_ROOT / "adapters" / "claude-code" / "agents" / "verifystack-verifier.md",
-            KIT_ROOT / "adapters" / "codex" / "agents" / "verifystack-verifier.toml",
-            KIT_ROOT / "adapters" / "grok-build" / "agents" / "verifystack-verifier.md",
+            KIT_ROOT / "adapters" / "antigravity" / "agents" / "verifyrig-verifier.md",
+            KIT_ROOT / "adapters" / "claude-code" / "agents" / "verifyrig-verifier.md",
+            KIT_ROOT / "adapters" / "codex" / "agents" / "verifyrig-verifier.toml",
+            KIT_ROOT / "adapters" / "grok-build" / "agents" / "verifyrig-verifier.md",
         ]
         for path in targets:
             self.assertIn(phrase, path.read_text(encoding="utf-8"), str(path))

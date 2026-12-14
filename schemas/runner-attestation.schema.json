@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "verifystack/runner-attestation@1",
-  "title": "verifystack runner attestation",
-  "description": "Written by `vs review --runner` only, to .verifystack/run/<patch-id>/runner.json (and, with storage committed, .verifystack/verdicts/<patch-id>.runner.json). Its sha256 is runner.attestation_sha256 in the verdict. Tamper-evidence against careless or agent edits, not a signature (design v0.5 §9 D12).",
+  "$id": "verifyrig/runner-attestation@1",
+  "title": "verifyrig runner attestation",
+  "description": "Written by `vr review --runner` only, to .verifyrig/run/<patch-id>/runner.json (and, with storage committed, .verifyrig/verdicts/<patch-id>.runner.json). Its sha256 is runner.attestation_sha256 in the verdict. Tamper-evidence against careless or agent edits, not a signature (design v0.5 §9 D12).",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -11,7 +11,7 @@
     "created_at"
   ],
   "properties": {
-    "schema": {"const": "verifystack/runner-attestation@1"},
+    "schema": {"const": "verifyrig/runner-attestation@1"},
     "kit_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"},
     "patch_id": {"type": "string", "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"},
     "head_tree": {"type": "string", "pattern": "^[0-9a-f]{40,64}$"},

@@ -1,4 +1,4 @@
-"""`vs status [--short | --json]`: the verdict state of the current code state (design v0.5 §5).
+"""`vr status [--short | --json]`: the verdict state of the current code state (design v0.5 §5).
 
 Read-only and always exit 0: it is a reminder, not a gate (tool end-of-turn hooks call it,
 D7). It never writes a verdict. It also derives the escalation ladder (``ladder.py``): the
@@ -18,15 +18,15 @@ from typing import Any, Dict, List, Optional
 
 from . import jsonschema_lite, ladder, patchid, verdict
 
-VS = "python3 .verifystack/scripts/vs.py"
+VR = "python3 .verifyrig/scripts/vr.py"
 
 
 def _next(scope: List[str]) -> List[str]:
     s = (" " + " ".join(scope)) if scope else ""
     return [
-        f"{VS} gate --full{s}",
-        f"{VS} review --runner{s} --author-tool <tool> --author-model <model> --author-tier <tier> --author-effort <effort>",
-        f"{VS} verdict check{s}",
+        f"{VR} gate --full{s}",
+        f"{VR} review --runner{s} --author-tool <tool> --author-model <model> --author-tier <tier> --author-effort <effort>",
+        f"{VR} verdict check{s}",
     ]
 
 
@@ -92,23 +92,23 @@ def short_line(state: Dict[str, Any]) -> str:
     pid = (state.get("patch_id") or "?")[:12]
     word = state["state"]
     if word == "empty":
-        return "verifystack: nothing to verify (empty patch-id)"
+        return "verifyrig: nothing to verify (empty patch-id)"
     if word == "unknown":
         why = (state.get("problems") or ["state could not be bound"])[0]
-        return f"verifystack: verdict state unknown: {why}"
+        return f"verifyrig: verdict state unknown: {why}"
     if word == "pass":
-        return f"verifystack: verdict PASS for patch-id {pid} (attested_by {state.get('attested_by')})"
+        return f"verifyrig: verdict PASS for patch-id {pid} (attested_by {state.get('attested_by')})"
     label = {"none": "no verdict", "stale": "stale verdict", "fail": "verdict FAIL", "inconclusive": "verdict INCONCLUSIVE"}
     lad = state.get("ladder") or {}
     if lad.get("step") == "stop":
         return (
-            f"verifystack: STOP after {state.get('failed_rounds')} failed round(s) ({label.get(word, word)}, patch-id {pid}); "
-            "write a threat model and bind it with `vs review --prepare --threat-model FILE`, then the lead intervenes "
+            f"verifyrig: STOP after {state.get('failed_rounds')} failed round(s) ({label.get(word, word)}, patch-id {pid}); "
+            "write a threat model and bind it with `vr review --prepare --threat-model FILE`, then the lead intervenes "
             "(principles/escalation-ladder.md)"
         )
     first = state["next"][1] if len(state.get("next", [])) > 1 else ""
     extra = f" [{state['failed_rounds']} failed round(s); next is round {state['round']}]" if state.get("failed_rounds") else ""
-    return f"verifystack: {label.get(word, word)} for patch-id {pid}{extra}; next: {first}"
+    return f"verifyrig: {label.get(word, word)} for patch-id {pid}{extra}; next: {first}"
 
 
 def run(

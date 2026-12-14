@@ -2,8 +2,8 @@
 
 | File | Install to |
 |---|---|
-| `runner.json` | `.verifystack/gates.json` → `verdict.runner` |
-| `agents/verifystack-verifier.toml` | `.codex/agents/` |
+| `runner.json` | `.verifyrig/gates.json` → `verdict.runner` |
+| `agents/verifyrig-verifier.toml` | `.codex/agents/` |
 | `hooks.json` | `.codex/hooks.json` (trust it with `/hooks`) |
 | `trial_repo.py` | not installed: builds a throwaway trial repo with all of the above in place |
 
@@ -15,7 +15,7 @@ probes in the disposable worktree and the temp dir, with no network and no write
 `[workdir, /tmp, $TMPDIR]`; the author-repository snapshot is what detects an escape (design §9
 D14). Use `--sandbox read-only` if the repository's tests are not trusted to run. `{schema}` is the
 findings schema without `$schema`/`$id`; the output is validated against the canonical schema by
-the kit. The model slugs in `.verifystack/profile.yaml` must be ones `codex debug models` lists
+the kit. The model slugs in `.verifyrig/profile.yaml` must be ones `codex debug models` lists
 for your account (and the effort one the model offers): anything else exits 1, which is
 INCONCLUSIVE.
 
@@ -46,12 +46,12 @@ approximation of `--sandbox workspace-write`).
 | Model slugs come from `codex debug models` (this account: `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.1-terra`, `gpt-6.1-sol`, `gpt-6-sol`, `gpt-6-luna`, `gpt-5.6-luna` listed; efforts `low medium high xhigh max`, `ultra` on some) | verified | `codex debug models` |
 | Profile tiers `light gpt-6-luna/low`, `standard gpt-6.2-sol/medium`, `high gpt-6.2-astra/high` | slugs and efforts are in the model list; `gpt-6.2-sol` with `low` ran; light and high not run | real run, `codex debug models` |
 | An unknown model slug exits 1, stdout empty, no last-message file (`ERROR: The 'x' model is not supported when using Codex with a ChatGPT account`) | verified | real run |
-| A workspace spend cap exits 1, stdout empty, no last-message file (`ERROR: You hit your spend cap set by the owner of your workspace`); through `vs review --runner` this is INCONCLUSIVE (`runner exit 1`) | verified | real run |
+| A workspace spend cap exits 1, stdout empty, no last-message file (`ERROR: You hit your spend cap set by the owner of your workspace`); through `vr review --runner` this is INCONCLUSIVE (`runner exit 1`) | verified | real run |
 | `--output-last-message` holds the final message as bare JSON text with `--output-schema` (single line, no code fence, no trailing newline); the same text is printed on stdout | verified | real run, docs |
 | A command denied by the sandbox does **not** change the exit code: it is a failed command the model sees (`operation not permitted`, exit 0 for the run). It is visible only in `--json` events (`command_execution`, `status: failed`), which the runner does not use, so a lost probe is not counted as `recovered` | verified (observed); not surfaced by the extractor | real run |
 | Network is denied under `workspace-write` (`Could not resolve host`); a write outside `[workdir, /tmp, $TMPDIR]` is denied; a write in the worktree and Python test runs work | verified | real run, sandbox run |
-| Inside the sandbox `git write-tree` cannot create `index.lock` in the disposable worktree's git directory (`<repo>/.git/worktrees/<n>/`, outside the writable roots), so `vs patch-id --staged` and `vs diff --staged` failed (INCONCLUSIVE) before the core retried `write-tree` on a copy of the index (`patchid._write_tree`); with it the sandboxed `vs patch-id` returns the author's patch-id | fixed, verified | sandbox run |
-| Inside the sandbox `vs gate` exits 3 (`cannot open <git-dir>/verifystack-gate.lock`): the brief's "run `vs gate` first" cannot be followed, and the verifier runs the tests directly | open (fails closed, no workaround) | sandbox run |
+| Inside the sandbox `git write-tree` cannot create `index.lock` in the disposable worktree's git directory (`<repo>/.git/worktrees/<n>/`, outside the writable roots), so `vr patch-id --staged` and `vr diff --staged` failed (INCONCLUSIVE) before the core retried `write-tree` on a copy of the index (`patchid._write_tree`); with it the sandboxed `vr patch-id` returns the author's patch-id | fixed, verified | sandbox run |
+| Inside the sandbox `vr gate` exits 3 (`cannot open <git-dir>/verifyrig-gate.lock`): the brief's "run `vr gate` first" cannot be followed, and the verifier runs the tests directly | open (fails closed, no workaround) | sandbox run |
 | `--output-schema` strict structured output may reject the findings schema (optional properties) | **unknown**: the only run that sent the findings schema hit the spend cap first | - |
 | A full clean run and a seeded-defect run (PASS / FAIL with a repro) | **not run**: the workspace spend cap was reached after the first runner call (see the status above) | - |
 | `.codex/agents/<name>.toml`: required `name`, `description`, `developer_instructions`; optional `model`, `model_reasoning_effort`, ...; project scope `.codex/agents/`; subagents inherit the parent sandbox | verified (docs) | docs |
@@ -66,18 +66,18 @@ Everything below calls `codex` and spends quota: run it yourself, not in an auto
 Windows: use `py -3` for `python3`.
 
 ```sh
-python3 adapters/codex/trial_repo.py /tmp/vs-codex-clean
-cd /tmp/vs-codex-clean
-python3 .verifystack/scripts/vs.py gate --full
-python3 .verifystack/scripts/vs.py review --runner --author-tool claude-code --author-model sonnet --author-tier standard --author-effort medium
-python3 .verifystack/scripts/vs.py verdict check          # a clean fix should end PASS (exit 0)
+python3 adapters/codex/trial_repo.py /tmp/vr-codex-clean
+cd /tmp/vr-codex-clean
+python3 .verifyrig/scripts/vr.py gate --full
+python3 .verifyrig/scripts/vr.py review --runner --author-tool claude-code --author-model sonnet --author-tier standard --author-effort medium
+python3 .verifyrig/scripts/vr.py verdict check          # a clean fix should end PASS (exit 0)
 
-python3 adapters/codex/trial_repo.py /tmp/vs-codex-seeded --seeded-defect   # from the kit checkout
-cd /tmp/vs-codex-seeded
-python3 .verifystack/scripts/vs.py gate --full
-python3 .verifystack/scripts/vs.py review --runner --author-tool claude-code --author-model sonnet --author-tier standard --author-effort medium
-python3 .verifystack/scripts/vs.py verdict check          # FAIL (exit 1) with a CONFIRMED finding and its repro
+python3 adapters/codex/trial_repo.py /tmp/vr-codex-seeded --seeded-defect   # from the kit checkout
+cd /tmp/vr-codex-seeded
+python3 .verifyrig/scripts/vr.py gate --full
+python3 .verifyrig/scripts/vr.py review --runner --author-tool claude-code --author-model sonnet --author-tier standard --author-effort medium
+python3 .verifyrig/scripts/vr.py verdict check          # FAIL (exit 1) with a CONFIRMED finding and its repro
 ```
 
 `--model SLUG` on `trial_repo.py` pins every tier to one model. If the review ends INCONCLUSIVE,
-read `.verifystack/run/<patch-id>/runner.stderr` and `runner.json`.
+read `.verifyrig/run/<patch-id>/runner.stderr` and `runner.json`.

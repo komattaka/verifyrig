@@ -1,11 +1,11 @@
-# verifystack CI gate (design v0.5 §3.4, D1, D2). Copy to .github/workflows/verifystack.yml.
-# Any CI can call the same command: python .verifystack/scripts/vs.py ci --base <ref>
-# - Re-runs the full Layer 1 gate (`vs gate --full`) on the exact PR head commit.
+# verifyrig CI gate (design v0.5 §3.4, D1, D2). Copy to .github/workflows/verifyrig.yml.
+# Any CI can call the same command: python .verifyrig/scripts/vr.py ci --base <ref>
+# - Re-runs the full Layer 1 gate (`vr gate --full`) on the exact PR head commit.
 # - With gates.json verdict.storage "committed", also requires a committed, valid PASS
 #   verdict for the head's patch-id. With "local" (the default) the verdict is not checked
 #   and CI never reports the change as verified.
-# - No LLM runs in CI (D2). Install your project's test dependencies before `vs ci`.
-name: verifystack
+# - No LLM runs in CI (D2). Install your project's test dependencies before `vr ci`.
+name: verifyrig
 
 on:
   pull_request:
@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 jobs:
-  vs-ci:
+  vr-ci:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -32,7 +32,7 @@ jobs:
 
       # - run: python -m pip install -r requirements.txt   # your test dependencies
 
-      - name: vs ci
+      - name: vr ci
         env:
           BASE: ${{ github.event.pull_request.base.ref && format('origin/{0}', github.event.pull_request.base.ref) || github.event.before }}
-        run: python .verifystack/scripts/vs.py ci --base "$BASE"
+        run: python .verifyrig/scripts/vr.py ci --base "$BASE"

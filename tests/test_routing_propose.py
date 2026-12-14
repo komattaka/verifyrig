@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""v0.7 measured routing, rollout step 3: `vs routing propose` raise-only proposals and safety guards."""
+"""v0.7 measured routing, rollout step 3: `vr routing propose` raise-only proposals and safety guards."""
 
 from __future__ import annotations
 
@@ -17,8 +17,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_routing import RoutingCase, STORE  # noqa: E402
 from test_routing_report import NOW, OPUS_HIGH, SONNET, Fixture, cost  # noqa: E402
-from verifystack import findings, jsonschema_lite, profiles, routing, routing_propose as rp, routing_report as rr  # noqa: E402
-from verifystack.decisions import StoreError  # noqa: E402
+from verifyrig import findings, jsonschema_lite, profiles, routing, routing_propose as rp, routing_report as rr  # noqa: E402
+from verifyrig.decisions import StoreError  # noqa: E402
 
 H1 = "1" * 64
 H2 = "2" * 64
@@ -58,7 +58,7 @@ class ProposeFixture(Fixture):
             assign_fields["harness_sha256"] = harness_sha256
         self.put(routing._base("assign", **assign_fields), days_ago)
         last_patch = None
-        vdir = self.root / ".verifystack" / "verdicts"
+        vdir = self.root / ".verifyrig" / "verdicts"
         vdir.mkdir(parents=True, exist_ok=True)
         for number, spec in enumerate(rounds, start=1):
             confirmed, author, cst = spec[:3]
@@ -80,7 +80,7 @@ class ProposeFixture(Fixture):
                     verdict_sha256=hashlib.sha256(raw).hexdigest(),
                     verdict="PASS",
                     author={"model": author[0], "effort": author[1]},
-                    attested_by="vs",
+                    attested_by="vr",
                     confirmed=confirmed,
                     plausible=0,
                     cost=cst,
@@ -150,7 +150,7 @@ class RaiseRuleAndBoundaryTests(ProposeFixture):
         self.assertEqual(prop["proposed"], {"model": "sonnet", "effort": "high"})
         self.assertIn("confirmed_rate_worse", prop["rules_triggered"])
         self.assertGreaterEqual(prop["evidence"]["confirmed_rate"]["prob_worse"], 0.90)
-        self.assertEqual(prop["decision_draft"]["scope"], [".verifystack/profile.yaml"])
+        self.assertEqual(prop["decision_draft"]["scope"], [".verifyrig/profile.yaml"])
         self.assertTrue(prop["decision_draft"]["expires_at"].endswith("Z"))
         self.assertEqual(jsonschema_lite.validate(doc, findings.load_schema(rp.SCHEMA_FILE)), [])
 
@@ -296,7 +296,7 @@ class SafetyAndConfoundingGuardTests(ProposeFixture):
         self.assertEqual(doc["skipped"][0]["reason"], "insufficient")
 
         # Generic profile uses single-element model_order -> unordered/ceiling -> no proposal.
-        (self.root / ".verifystack" / "profile.yaml").write_bytes((KIT_ROOT / "profiles" / "generic.yaml").read_bytes())
+        (self.root / ".verifyrig" / "profile.yaml").write_bytes((KIT_ROOT / "profiles" / "generic.yaml").read_bytes())
         self.vchange("n20", 20, rounds=[(1, SONNET, cost(1.0)), (1, SONNET, cost(1.0))], areas=("small",))
         doc_gen = self.propose()
         self.assertEqual(doc_gen["action"], "KEEP_BASE")
@@ -306,7 +306,7 @@ class SafetyAndConfoundingGuardTests(ProposeFixture):
 
 class ProposeCliAndNonDestructiveTests(RoutingCase):
     def propose(self, *args: str) -> Any:
-        return self.vs("routing", "propose", *args)
+        return self.vr("routing", "propose", *args)
 
     @staticmethod
     def _tree_bytes(root: Path) -> Dict[str, bytes]:
@@ -348,7 +348,7 @@ class ProposeCliAndNonDestructiveTests(RoutingCase):
         self.assertEqual(p_js.returncode, 0, self.out_text(p_js))
         self.assertEqual(self._tree_bytes(self.repo), before)
         self.assertEqual((KIT_ROOT / "profiles" / "claude-code.yaml").read_bytes(), kit_profile_before)
-        self.assertFalse((self.repo / ".verifystack" / "routing").exists())
+        self.assertFalse((self.repo / ".verifyrig" / "routing").exists())
 
         with tempfile.TemporaryDirectory() as tmp:
             out_file = Path(tmp) / "proposal.json"

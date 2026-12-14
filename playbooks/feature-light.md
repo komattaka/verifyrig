@@ -19,7 +19,7 @@ UI polish, isolated component additions, or bounded single-module features that 
 - Auto-declare 2-line `Write Scope` and `Frozen Contracts` ([parallel-scope-lease.md](../principles/parallel-scope-lease.md)).
 - Concurrent sessions MUST run in `git worktree` / isolated workspace (`share`/`branch`).
 - **Hub Escalation Trigger**: If [blast-radius](../skills/blast-radius/SKILL.md) detects edits to shared types, DB/API schemas, router entries, or dependency manifests -> immediately escalate to [feature-planned.md](feature-planned.md).
-- Optional routing telemetry: save the brief (with its `Scope` and, if known, `task_class`) and run `vs routing assign --brief FILE --role execution` to get the model, effort and `change_id` to dispatch with (see [verify](../skills/verify/SKILL.md)). It never blocks.
+- Optional routing telemetry: save the brief (with its `Scope` and, if known, `task_class`) and run `vr routing assign --brief FILE --role execution` to get the model, effort and `change_id` to dispatch with (see [verify](../skills/verify/SKILL.md)). It never blocks.
 
 ## Steps
 1. Confirm compatibility with `docs/decisions/decision-ledger.md`.

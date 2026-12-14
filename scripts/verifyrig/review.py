@@ -1,10 +1,10 @@
-"""`vs review`: the verifier brief (design v0.5 §3.3 R1) and the headless runner (S5).
+"""`vr review`: the verifier brief (design v0.5 §3.3 R1) and the headless runner (S5).
 
-The brief holds only base, head, scope, the `vs diff` command, the evidence paths, the
+The brief holds only base, head, scope, the `vr diff` command, the evidence paths, the
 required tier, the output schema and, when bound, the threat model. It never holds diff
 text or an author summary: the verifier derives the diff itself and echoes the patch-id
-it computed. `vs review --runner` (``runner.py``) launches the configured headless
-verifier with the same brief and records the verdict with ``attested_by: vs``.
+it computed. `vr review --runner` (``runner.py``) launches the configured headless
+verifier with the same brief and records the verdict with ``attested_by: vr``.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from . import findings, jsonschema_lite, patchid, verdict
 
-BRIEF_SCHEMA = "verifystack/brief@1"
+BRIEF_SCHEMA = "verifyrig/brief@1"
 
 
 def _display(path: Path, root: Path) -> str:
@@ -51,7 +51,7 @@ def render_brief(
     evidence: List[str],
     tier: str,
     tier_reasons: List[str],
-    vs_cmd: str,
+    vr_cmd: str,
     procedure_ref: str,
     schema_ref: str,
     tm_text: Optional[str],
@@ -59,7 +59,7 @@ def render_brief(
 ) -> str:
     scope = scope_arg(binding)
     lines = [
-        "# verifystack verifier brief",
+        "# verifyrig verifier brief",
         "",
         f"Procedure and output contract: {procedure_ref}.",
         f"Output: one JSON document valid against {schema_ref}.",
@@ -67,12 +67,12 @@ def render_brief(
         f"- scope: {binding.scope}",
         f"- base: {binding.base_ref} {binding.base_sha or '(empty tree)'}",
         f"- head: {binding.head or 'index tree ' + binding.head_tree}",
-        f"- derive the diff yourself: `{vs_cmd} diff {scope}`",
-        f"- echo the patch-id you compute: `{vs_cmd} patch-id {scope}`",
+        f"- derive the diff yourself: `{vr_cmd} diff {scope}`",
+        f"- echo the patch-id you compute: `{vr_cmd} patch-id {scope}`",
         f"- evidence paths (citable besides the diff): {', '.join(evidence)}",
         f"- required verifier tier: {tier}" + (f" ({'; '.join(tier_reasons)})" if tier_reasons else ""),
-        f"- active human decisions (judge the `decision` category against them): `{vs_cmd} decision active`;"
-        f" one record: `{vs_cmd} decision show <id>`",
+        f"- active human decisions (judge the `decision` category against them): `{vr_cmd} decision active`;"
+        f" one record: `{vr_cmd} decision show <id>`",
         "- Windows: use `py -3` instead of `python3`.",
     ]
     if tm_text is not None:
@@ -131,21 +131,21 @@ def prepare(cwd: Path, staged: bool = False, base: Optional[str] = None, threat_
         tier, tier_reasons = verdict.required_tier(stats, cfg)
         tm_text, tm_sha = read_threat_model(cwd, threat_model)
     except (patchid.PatchIdError, verdict.ConfigError, jsonschema_lite.SchemaError) as exc:
-        sys.stderr.write(f"vs review: config error: {getattr(exc, 'message', exc)}\n")
+        sys.stderr.write(f"vr review: config error: {getattr(exc, 'message', exc)}\n")
         hint = getattr(exc, "hint", "")
         if hint:
-            sys.stderr.write(f"vs review: hint: {hint}\n")
+            sys.stderr.write(f"vr review: hint: {hint}\n")
         return verdict.EXIT_CONFIG
 
     kit = findings.kit_dir()
-    vs_cmd = "python3 " + _display(kit / "scripts" / "vs.py", root)
+    vr_cmd = "python3 " + _display(kit / "scripts" / "vr.py", root)
     evidence = evidence_paths(cfg, binding)
     text = render_brief(
         binding,
         evidence,
         tier,
         tier_reasons,
-        vs_cmd,
+        vr_cmd,
         f"`{_display(kit / 'templates' / 'verifier-brief.md', root)}`",
         f"`{_display(findings.schema_path(findings.SCHEMA_FILE), root)}`",
         tm_text,

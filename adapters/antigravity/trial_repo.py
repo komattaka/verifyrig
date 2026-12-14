@@ -3,16 +3,16 @@
 
     python3 adapters/antigravity/trial_repo.py TARGET [--seeded-defect] [--model SLUG]
 
-Run it from a verifystack checkout (Windows: `py -3`). It never touches an existing
+Run it from a verifyrig checkout (Windows: `py -3`). It never touches an existing
 directory: TARGET must not exist or must be empty. It creates a small Python project with
-unit tests, commits a baseline that already has verifystack installed (profile antigravity,
+unit tests, commits a baseline that already has verifyrig installed (profile antigravity,
 skills in `.agents/skills`, the verifier subagent in `.agents/agents/`, the Stop hook in
 `.agents/hooks.json`, `verdict.runner` from `adapters/antigravity/runner.json`), then stages
 one bug-fix change so there is a diff to verify. With `--seeded-defect` the staged fix also
 carries a real defect that no test covers (it sorts the caller's list in place, though the
 docstring promises not to), so a good verifier should report a CONFIRMED finding.
 
-`--model SLUG` sets the model of every tier in the trial's `.verifystack/profile.yaml`
+`--model SLUG` sets the model of every tier in the trial's `.verifyrig/profile.yaml`
 (slugs: `agy models`); without it the profile's own slugs are used. Nothing here calls `agy`.
 """
 
@@ -124,7 +124,7 @@ def build(target: Path, seeded_defect: bool, model: str = "") -> Dict[str, str]:
         raise SystemExit(f"trial_repo: {target} exists and is not empty; choose a new path")
     init = KIT / "scripts" / "init_project.py"
     if not init.is_file():
-        raise SystemExit(f"trial_repo: {init} not found; run this script from a verifystack checkout")
+        raise SystemExit(f"trial_repo: {init} not found; run this script from a verifyrig checkout")
     target.mkdir(parents=True, exist_ok=True)
     py = sys.executable
 
@@ -134,25 +134,25 @@ def build(target: Path, seeded_defect: bool, model: str = "") -> Dict[str, str]:
     write(target, "tests/test_stats.py", TESTS_BASE)
     write(target, ".gitignore", "__pycache__/\n*.pyc\n")
     run(["git", "init", "-q", "-b", "main"], target)
-    run(["git", "config", "user.name", "verifystack-trial"], target)
+    run(["git", "config", "user.name", "verifyrig-trial"], target)
     run(["git", "config", "user.email", "trial@example.invalid"], target)
 
     run([py, str(init), "--target", str(target), "--profile", "antigravity",
          "--skills-dir", ".agents/skills", "--write-gates"], KIT)
-    vs = target / ".verifystack"
+    vr = target / ".verifyrig"
     if model:
-        set_models(vs / "profile.yaml", model)
-    adapter = vs / "adapters" / "antigravity"
+        set_models(vr / "profile.yaml", model)
+    adapter = vr / "adapters" / "antigravity"
     (target / ".agents" / "agents").mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(adapter / "agents" / "verifystack-verifier.md", target / ".agents" / "agents" / "verifystack-verifier.md")
+    shutil.copyfile(adapter / "agents" / "verifyrig-verifier.md", target / ".agents" / "agents" / "verifyrig-verifier.md")
     shutil.copyfile(adapter / "hooks.json", target / ".agents" / "hooks.json")
-    gates_path = vs / "gates.json"
+    gates_path = vr / "gates.json"
     gates = json.loads(gates_path.read_text(encoding="utf-8-sig"))
     gates.setdefault("verdict", {})["runner"] = json.loads((adapter / "runner.json").read_text(encoding="utf-8"))
     put(gates_path, json.dumps(gates, indent=2) + "\n")
 
     run(["git", "add", "-A"], target)
-    run(["git", "commit", "-q", "-m", "baseline: stats helpers with verifystack installed"], target)
+    run(["git", "commit", "-q", "-m", "baseline: stats helpers with verifyrig installed"], target)
 
     write(target, "calc/stats.py", STATS_SEEDED if seeded_defect else STATS_FIXED)
     write(target, "tests/test_stats.py", TESTS_FIXED)
@@ -170,10 +170,10 @@ def main(argv: List[str] | None = None) -> int:
     py = info["py"]
     print(f"trial repo ready: {info['target']} ({'seeded defect' if args.seeded_defect else 'clean fix'} staged)")
     print("next, from that directory:")
-    print(f"  {py} .verifystack/scripts/vs.py gate --full")
-    print(f"  {py} .verifystack/scripts/vs.py review --runner --author-tool antigravity "
+    print(f"  {py} .verifyrig/scripts/vr.py gate --full")
+    print(f"  {py} .verifyrig/scripts/vr.py review --runner --author-tool antigravity "
           "--author-model <the model you used> --author-tier standard --author-effort <its effort>")
-    print(f"  {py} .verifystack/scripts/vs.py verdict check")
+    print(f"  {py} .verifyrig/scripts/vr.py verdict check")
     return 0
 
 

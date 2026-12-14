@@ -67,7 +67,7 @@ def _is_inconclusive(rec: dict[str, Any]) -> bool:
 def assess_arm_harness(recs: list[dict[str, Any]]) -> dict[str, Any]:
     """Check within-arm harness consistency (v0.7 §5 confounding guard applied per benchmark arm).
 
-    Between-arm harness differences (e.g. vanilla vs verifystack) are intentional treatments and NOT
+    Between-arm harness differences (e.g. vanilla vs verifyrig) are intentional treatments and NOT
     confounded; only variation or mixed missing/present digests *within* an arm marks it confounded.
     """
     non_void = [r for r in recs if not r.get("void")]
@@ -359,7 +359,7 @@ def _harness_label(harness: dict[str, Any]) -> str:
 
 def format_markdown(summary: dict[str, Any], comparison: dict[str, Any] | None = None) -> str:
     lines = [
-        "# verifystack replay report",
+        "# verifyrig replay report",
         "",
         f"Status: **{summary.get('status', 'OK')}** (`confounded={str(bool(summary.get('confounded'))).lower()}`). "
         "Success = hidden-test grader exit 0. Void and inconclusive trials are excluded from every rate. Done-claim is "

@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "verifystack/routing-proposal@1",
-  "title": "verifystack routing proposal",
-  "description": "Output of `vs routing propose` (design v0.7 §6, §9, Step 3). Read-only raise-only proposals for author roles; NG1 forbids lowering consequence tier floors or verifier strength.",
+  "$id": "verifyrig/routing-proposal@1",
+  "title": "verifyrig routing proposal",
+  "description": "Output of `vr routing propose` (design v0.7 §6, §9, Step 3). Read-only raise-only proposals for author roles; NG1 forbids lowering consequence tier floors or verifier strength.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -10,7 +10,7 @@
     "data_sha256", "confounding", "reason", "proposals", "skipped"
   ],
   "properties": {
-    "schema": {"const": "verifystack/routing-proposal@1"},
+    "schema": {"const": "verifyrig/routing-proposal@1"},
     "generated_at": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"},
     "action": {"enum": ["PROPOSE", "KEEP_BASE", "NO_ENTRY"]},
     "parameters": {

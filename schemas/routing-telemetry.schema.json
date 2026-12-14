@@ -1,13 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "verifystack/routing-telemetry@1",
-  "title": "verifystack routing telemetry line",
-  "description": "One line of .verifystack/telemetry/routing.jsonl (design v0.7 §4). Ids and counts only: never code, prompts or finding text. The fields each kind needs are checked by the core (the schema subset has no oneOf): assign needs change_id, role, task_class, area, brief_sha256, base_sha, assigned, harness, exploration; round needs change_id (or null), round, patch_id, verdict_sha256, verdict, author, attested_by, confirmed, plausible, cost, and may carry reviewed; merge needs change_id (or null), patch_id, merged_sha, escape_detection; escape needs change_id, source, ref.",
+  "$id": "verifyrig/routing-telemetry@1",
+  "title": "verifyrig routing telemetry line",
+  "description": "One line of .verifyrig/telemetry/routing.jsonl (design v0.7 §4). Ids and counts only: never code, prompts or finding text. The fields each kind needs are checked by the core (the schema subset has no oneOf): assign needs change_id, role, task_class, area, brief_sha256, base_sha, assigned, harness, exploration; round needs change_id (or null), round, patch_id, verdict_sha256, verdict, author, attested_by, confirmed, plausible, cost, and may carry reviewed; merge needs change_id (or null), patch_id, merged_sha, escape_detection; escape needs change_id, source, ref.",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema", "kind", "created_at", "prev_sha256"],
   "properties": {
-    "schema": {"const": "verifystack/routing-telemetry@1"},
+    "schema": {"const": "verifyrig/routing-telemetry@1"},
     "kind": {"enum": ["assign", "round", "merge", "escape"]},
     "created_at": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"},
     "prev_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
@@ -43,7 +43,7 @@
         "effort": {"type": ["string", "null"]}
       }
     },
-    "attested_by": {"enum": ["vs", "self"]},
+    "attested_by": {"enum": ["vr", "self"]},
     "confirmed": {"type": "integer", "minimum": 0},
     "plausible": {"type": "integer", "minimum": 0},
     "cost": {

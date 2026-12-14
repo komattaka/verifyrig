@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "verifystack/verdict@1",
-  "title": "verifystack verdict",
-  "description": "Code output of `vs verdict record`, bound to one patch-id. `vs verdict check` recomputes it (design v0.5 §3.2, §4).",
+  "$id": "verifyrig/verdict@1",
+  "title": "verifyrig verdict",
+  "description": "Code output of `vr verdict record`, bound to one patch-id. `vr verdict check` recomputes it (design v0.5 §3.2, §4).",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -12,7 +12,7 @@
     "findings", "summary", "verdict", "verdict_reasons", "warnings", "created_at"
   ],
   "properties": {
-    "schema": {"const": "verifystack/verdict@1"},
+    "schema": {"const": "verifyrig/verdict@1"},
     "kit_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"},
     "patch_id": {"type": "string", "pattern": "^([0-9a-f]{40}|[0-9a-f]{64}|empty)$"},
     "scope": {"enum": ["range", "staged"]},
@@ -81,7 +81,7 @@
         "effort": {"type": ["string", "null"]},
         "context": {"enum": ["fresh", "unattested"]},
         "isolation": {"type": "string", "minLength": 1},
-        "attested_by": {"enum": ["vs", "self"]}
+        "attested_by": {"enum": ["vr", "self"]}
       }
     },
     "runner": {
@@ -107,7 +107,7 @@
       "additionalProperties": false,
       "required": ["schema", "patch_id", "scope", "tier", "gates_sha256", "clean_tree", "passed", "results", "static"],
       "properties": {
-        "schema": {"const": "verifystack/layer1@1"},
+        "schema": {"const": "verifyrig/layer1@1"},
         "patch_id": {"type": "string"},
         "scope": {"enum": ["range", "staged"]},
         "tier": {"enum": ["fast", "full"]},

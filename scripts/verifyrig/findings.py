@@ -1,4 +1,4 @@
-"""Verifier findings: parse and validate ``verifystack/findings@1`` (design v0.5 §3.1, §4).
+"""Verifier findings: parse and validate ``verifyrig/findings@1`` (design v0.5 §3.1, §4).
 
 A findings document is the only thing a verifier produces. It never carries a verdict;
 ``verdict.py`` computes one from it. Anything that cannot be parsed or validated is
@@ -16,11 +16,11 @@ from typing import Any, Dict, List, Optional
 
 from . import jsonschema_lite
 
-SCHEMA_ID = "verifystack/findings@1"
+SCHEMA_ID = "verifyrig/findings@1"
 SCHEMA_FILE = "findings.schema.json"
 VERDICT_SCHEMA_FILE = "verdict.schema.json"
 ATTESTATION_SCHEMA_FILE = "runner-attestation.schema.json"
-ATTESTATION_SCHEMA_ID = "verifystack/runner-attestation@1"
+ATTESTATION_SCHEMA_ID = "verifyrig/runner-attestation@1"
 CATEGORIES = ("correctness", "contract", "decision", "test_integrity", "hygiene_security")
 MIN_SCENARIO_CHARS = 20
 MAX_EXCERPT_LINES = 20
@@ -29,7 +29,7 @@ _DRIVE = re.compile(r"^[A-Za-z]:")
 
 
 def kit_dir() -> Path:
-    """The kit root (``<kit>/`` or an installed ``.verifystack/``): parent of ``scripts/``."""
+    """The kit root (``<kit>/`` or an installed ``.verifyrig/``): parent of ``scripts/``."""
     return Path(__file__).resolve().parent.parent.parent
 
 

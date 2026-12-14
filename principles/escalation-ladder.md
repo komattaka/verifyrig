@@ -11,7 +11,7 @@ audience: [reasoning, execution, verifier]
 
 Retrying the same approach burns quota and hides design mismatches. Rounds count failed
 reviews (a FAIL verdict) and Layer 1 failures that reach a verdict, per branch, since its
-last PASS. `vs status` derives the round and the repeated root causes from the local
+last PASS. `vr status` derives the round and the repeated root causes from the local
 verdicts; nothing is hand-written.
 
 1. **Round 1 failed**: fix in a **fresh implementer context** that gets only the CONFIRMED
@@ -21,7 +21,7 @@ verdicts; nothing is hand-written.
    there is nothing to raise: stop here (go to step 3).
 3. **Round 3 failed (or step 2 had no higher tier): STOP.** The lead or the human writes a
    threat model (15 lines or fewer: trusted, defended, out of scope) and binds it with
-   `vs review --prepare --threat-model FILE` (its sha256 goes into the verdict); a finding
+   `vr review --prepare --threat-model FILE` (its sha256 goes into the verdict); a finding
    outside it counts as PLAUSIBLE at most. Then the lead fixes directly (still separately
    verified), narrows the scope, or redesigns. Report the failing command, the exact logs,
    the assumption that proved false, and two or more concrete options.

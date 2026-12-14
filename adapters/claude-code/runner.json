@@ -7,7 +7,7 @@
     "--model", "{model}",
     "--effort", "{effort}",
     "--tools", "Read,Grep,Glob,Bash,Write",
-    "--allowedTools", "Read,Grep,Glob,Edit(/.verifystack-probe/**),Bash(cat *),Bash(ls),Bash(ls *),Bash(head *),Bash(tail *),Bash(wc *),Bash(grep *),Bash(pwd),Bash(git diff *),Bash(git log *),Bash(git show *),Bash(git status *),Bash(git blame *),Bash(git ls-files *),Bash(git ls-tree *),Bash(git rev-parse *),Bash(git cat-file *),Bash(git grep *),Bash(git merge-base *),Bash(git status),Bash(python3 .verifystack/scripts/vs.py diff *),Bash(python3 .verifystack/scripts/vs.py patch-id *),Bash(python3 .verifystack/scripts/vs.py gate *),Bash(python3 *),Bash(python *),Bash(pytest *),Bash(node *),Bash(npm test *),Bash(npm test),Bash(go test *),Bash(cargo test *)",
+    "--allowedTools", "Read,Grep,Glob,Edit(/.verifyrig-probe/**),Bash(cat *),Bash(ls),Bash(ls *),Bash(head *),Bash(tail *),Bash(wc *),Bash(grep *),Bash(pwd),Bash(git diff *),Bash(git log *),Bash(git show *),Bash(git status *),Bash(git blame *),Bash(git ls-files *),Bash(git ls-tree *),Bash(git rev-parse *),Bash(git cat-file *),Bash(git grep *),Bash(git merge-base *),Bash(git status),Bash(python3 .verifyrig/scripts/vr.py diff *),Bash(python3 .verifyrig/scripts/vr.py patch-id *),Bash(python3 .verifyrig/scripts/vr.py gate *),Bash(python3 *),Bash(python *),Bash(pytest *),Bash(node *),Bash(npm test *),Bash(npm test),Bash(go test *),Bash(cargo test *)",
     "--disallowedTools", "mcp__*",
     "--permission-mode", "dontAsk",
     "--no-session-persistence"

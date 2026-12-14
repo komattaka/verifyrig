@@ -11,7 +11,7 @@ audience: [reasoning, execution, verifier]
 
 ## Roles
 - Competing Builders: 2+ `execution` workers in isolated workspaces (`git worktree` / `share` / `branch`) with complementary scopes (e.g., process/safety/test-integrity focus vs domain-spec/edge-case focus)
-- Arbiter: `reasoning` (the `verifier` role only produces findings; the verdict is computed by `vs`)
+- Arbiter: `reasoning` (the `verifier` role only produces findings; the verdict is computed by `vr`)
 
 ## When to Use
 - 2+ fundamentally distinct designs exist and speculation cannot settle correctness, ergonomics, or accuracy cleanly.

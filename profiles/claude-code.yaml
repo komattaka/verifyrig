@@ -9,13 +9,13 @@ tiers:  # ordered low -> high; names fixed by the kit
   standard: {model: sonnet, effort: medium}
   high: {model: opus, effort: high}
 
-# Verifier strength (design v0.7 §6). `vs verdict check` maps the verifier's actual model/effort
+# Verifier strength (design v0.7 §6). `vr verdict check` maps the verifier's actual model/effort
 # through verifier_strength to a tier rank (light < standard < high) and refuses a verifier below
 # the required tier; at the `high` tier it also refuses one below the author on model_order and
 # effort_order (R4). A model/effort that is not listed is unknown (INCONCLUSIVE, never a pass).
 # Other families are listed so a cross-family verifier (R5) can be compared. A repository's
-# .verifystack/profile.yaml may only lower a rank here: adding an entry or raising a rank is a
-# verifier change (trace-eval Mode B and a decision) and `vs verdict check` refuses it.
+# .verifyrig/profile.yaml may only lower a rank here: adding an entry or raising a rank is a
+# verifier change (trace-eval Mode B and a decision) and `vr verdict check` refuses it.
 model_order: haiku < sonnet < opus
 effort_order: low < medium < high < xhigh < max
 verifier_strength:
@@ -48,7 +48,7 @@ roles:
     preferred_family: claude-opus-or-sonnet
     isolation: fresh_context_read_only
     cross_family: false
-    usage: "Independent review in an isolated verifier (vs review --runner), tier computed per diff"
+    usage: "Independent review in an isolated verifier (vr review --runner), tier computed per diff"
 
 parallelism:
   workspace_mode: git_worktree
@@ -57,5 +57,5 @@ parallelism:
 replay_execution:
   mode: headless_cli_worktree_loop
   isolation: "One fresh git worktree + fresh headless invocation per trial (no session reuse)"
-  recommended_command: "python3 .verifystack/scripts/run_replay.py --commit <pinned_commit> --task .verifystack/eval/tasks/<id>.md --grader-dir <dir-outside-the-repo> --verify-cmd \"<grader command>\" --trials <N> --agent-cmd \"claude -p\""
+  recommended_command: "python3 .verifyrig/scripts/run_replay.py --commit <pinned_commit> --task .verifyrig/eval/tasks/<id>.md --grader-dir <dir-outside-the-repo> --verify-cmd \"<grader command>\" --trials <N> --agent-cmd \"claude -p\""
   fallback: "Open fresh isolated Claude Code sessions with /clear or fresh worktrees; give each only the task text and keep graders outside the repository"

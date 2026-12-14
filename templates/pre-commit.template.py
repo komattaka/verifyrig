@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""verifystack Layer 1 fast gate shim (v0.5): the logic lives in scripts/verifystack/gates.py.
+"""verifyrig Layer 1 fast gate shim (v0.5): the logic lives in scripts/verifyrig/gates.py.
 
-Same as `python3 .verifystack/scripts/vs.py gate --fast`. Names below are re-exported for v0.4 callers.
+Same as `python3 .verifyrig/scripts/vr.py gate --fast`. Names below are re-exported for v0.4 callers.
 """
 
 from __future__ import annotations
@@ -11,13 +11,13 @@ from pathlib import Path
 
 _HERE = Path(__file__).resolve().parent
 for _scripts in (_HERE / "scripts", _HERE.parent / "scripts"):  # installed layout, then the kit checkout
-    if (_scripts / "verifystack" / "gates.py").is_file():
+    if (_scripts / "verifyrig" / "gates.py").is_file():
         sys.path.insert(0, str(_scripts))
         break
 else:
-    sys.exit("verifystack: scripts/verifystack/gates.py not found next to this shim; re-run the installer")
+    sys.exit("verifyrig: scripts/verifyrig/gates.py not found next to this shim; re-run the installer")
 
-from verifystack.gates import (  # noqa: E402,F401
+from verifyrig.gates import (  # noqa: E402,F401
     get_staged_files, legacy_fast_main as main, run_pre_commit, scan_staged_bypass_markers, scan_staged_secrets,
 )
 

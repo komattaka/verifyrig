@@ -18,7 +18,7 @@ sys.path.insert(0, str(KIT_ROOT / "templates"))
 import init_project  # noqa: E402
 from init_project import detect_repository_profile, init_project as run_init, starter_gates  # noqa: E402
 from validate_kit import check_markdown_links, validate_kit  # noqa: E402
-from verifystack import gates  # noqa: E402
+from verifyrig import gates  # noqa: E402
 
 PROMPT = KIT_ROOT / "templates" / "onboarding-prompt.md"
 
@@ -322,8 +322,8 @@ class OnboardingBriefTests(DomainCase):
     def test_brief_run_instructions_use_vs_gate_not_the_old_quality_gate_flag(self) -> None:
         for tier in ("full", "light"):
             brief = self.brief(tier)
-            self.assertIn("python3 .verifystack/scripts/vs.py gate --fast", brief, tier)
-            self.assertIn("python3 .verifystack/scripts/vs.py gate --full", brief, tier)
+            self.assertIn("python3 .verifyrig/scripts/vr.py gate --fast", brief, tier)
+            self.assertIn("python3 .verifyrig/scripts/vr.py gate --full", brief, tier)
             self.assertNotIn("--repo-root", brief, tier)
             self.assertNotIn("quality_gate.py", brief, tier)
 
@@ -336,14 +336,14 @@ class OnboardingBriefTests(DomainCase):
         self.assertNotIn("kind", json.dumps(gates_json))
         self.assertNotIn("tier", json.dumps(gates_json))
         result = run_init(KIT_ROOT, self.repo, profile="generic", write_gates=True, dry_run=False)
-        written = json.loads((self.repo / ".verifystack" / "gates.json").read_text(encoding="utf-8"))
+        written = json.loads((self.repo / ".verifyrig" / "gates.json").read_text(encoding="utf-8"))
         self.assertEqual(written["quality_gate_commands"], detected["candidate_commands"])
-        self.assertIn(".verifystack/gates.json", result["written_files"])
+        self.assertIn(".verifyrig/gates.json", result["written_files"])
 
     def test_installed_kit_still_validates_with_the_new_prompt(self) -> None:
         self.touch("README.md", "# P\nA product.\n")
         run_init(KIT_ROOT, self.repo, profile="generic", dry_run=False)
-        ok, errors = validate_kit(self.repo / ".verifystack")
+        ok, errors = validate_kit(self.repo / ".verifyrig")
         self.assertTrue(ok, errors)
         self.assertEqual(check_markdown_links(self.repo), [])
 
@@ -366,10 +366,10 @@ class OnboardingPromptTests(unittest.TestCase):
             self.assertIn(phrase, self.text)
 
     def test_prompt_uses_current_cli_and_d16_flow(self) -> None:
-        for phrase in ("python3 .verifystack/scripts/vs.py gate --fast", "python3 .verifystack/scripts/vs.py gate --full",
-                       "python3 .verifystack/scripts/vs.py decision add --from",
-                       "python3 .verifystack/scripts/vs.py decision check",
-                       ".verifystack/decisions.jsonl", "Only a human at a terminal can confirm"):
+        for phrase in ("python3 .verifyrig/scripts/vr.py gate --fast", "python3 .verifyrig/scripts/vr.py gate --full",
+                       "python3 .verifyrig/scripts/vr.py decision add --from",
+                       "python3 .verifyrig/scripts/vr.py decision check",
+                       ".verifyrig/decisions.jsonl", "Only a human at a terminal can confirm"):
             self.assertIn(phrase, self.text)
         self.assertNotIn("--repo-root", self.text)
         self.assertNotIn("--static-only", self.text)
@@ -384,11 +384,11 @@ class OnboardingPromptTests(unittest.TestCase):
     def test_prompt_phase4_scope_sequence_and_exit2_handling(self) -> None:
         phase4 = self.text[self.text.index("## Phase 4"):]
         self.assertIn("git add -A", phase4)
-        self.assertIn("vs gate --full --staged", phase4)  # verify a range-scope repo before committing
+        self.assertIn("vr gate --full --staged", phase4)  # verify a range-scope repo before committing
         self.assertIn("verdict.enforce_at", phase4)
         self.assertIn("On exit 2", phase4)
         self.assertIn("Never commit on your own", phase4)
-        self.assertIn("AND no `verdict.base` is set AND `VERIFYSTACK_BASE` is not exported", phase4)
+        self.assertIn("AND no `verdict.base` is set AND `VERIFYRIG_BASE` is not exported", phase4)
         self.assertIn("scope staged (gates.json verdict.enforce_at is commit;", phase4)
         self.assertIn("if that notice is absent, the scope is range", phase4)
         self.assertIn("approval", phase4)

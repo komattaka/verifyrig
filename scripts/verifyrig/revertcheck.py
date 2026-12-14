@@ -1,4 +1,4 @@
-"""`vs revert-check`: the new tests must fail on the base code (design v0.5 §3.9).
+"""`vr revert-check`: the new tests must fail on the base code (design v0.5 §3.9).
 
 In a disposable worktree at the base commit, the test files this change adds or modifies
 are copied over from head, the test command runs, and the check passes only when the
@@ -42,9 +42,9 @@ def is_test_path(rel: str) -> bool:
 
 
 def _fail(code: int, label: str, message: str, hint: str = "") -> int:
-    sys.stderr.write(f"vs revert-check: {label}: {message}\n")
+    sys.stderr.write(f"vr revert-check: {label}: {message}\n")
     if hint:
-        sys.stderr.write(f"vs revert-check: hint: {hint}\n")
+        sys.stderr.write(f"vr revert-check: hint: {hint}\n")
     return code
 
 
@@ -129,12 +129,12 @@ def run(
             return _fail(EXIT_INCONCLUSIVE, "INCONCLUSIVE", f"cannot start the test command: {exc}")
     finally:
         for warning in wt.close():
-            sys.stderr.write(f"vs revert-check: warning: {warning}\n")
+            sys.stderr.write(f"vr revert-check: warning: {warning}\n")
     output = proc.stdout.decode("utf-8", "replace") + "\n" + proc.stderr.decode("utf-8", "replace")
     code, reason = evaluate(proc.returncode, output, list(test_cmd))
     label = {EXIT_PASS: "PASS", EXIT_FAIL: "FAIL", EXIT_INCONCLUSIVE: "INCONCLUSIVE"}[code]
-    print(f"vs revert-check: {label}: {reason}")
-    print(f"vs revert-check: test files taken from head: {', '.join(files)}")
+    print(f"vr revert-check: {label}: {reason}")
+    print(f"vr revert-check: test files taken from head: {', '.join(files)}")
     if code != EXIT_PASS:
         tail = output.strip()[-1500:]
         if tail:

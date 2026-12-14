@@ -5,8 +5,8 @@ profile alias `cursor` is accepted.
 
 | File | Install to |
 |---|---|
-| `runner.json` | `.verifystack/gates.json` → `verdict.runner` |
-| `agents/verifystack-verifier.md` | `.grok/agents/` (or `.cursor/agents/`) |
+| `runner.json` | `.verifyrig/gates.json` → `verdict.runner` |
+| `agents/verifyrig-verifier.md` | `.grok/agents/` (or `.cursor/agents/`) |
 | `hooks.json` | `.cursor/hooks.json` |
 
 **Runner** (docs.grok.com headless page, 2026-12-04): `grok -p <prompt>`,
@@ -18,8 +18,8 @@ read-only shell commands and your test commands, so the verifier can run probes;
 disposable worktree is the write isolation. Do not add `--always-approve`.
 
 **Strength check.** The runner passes neither `{model}` nor `{effort}`: the headless page documents `-m`
-but no effort flag, and the profile's `default` model is not a value to hand to `-m`. So vs cannot
-record what the verifier ran at, and `vs verdict check` returns INCONCLUSIVE for an attested
+but no effort flag, and the profile's `default` model is not a value to hand to `-m`. So vr cannot
+record what the verifier ran at, and `vr verdict check` returns INCONCLUSIVE for an attested
 grok-build run, at every tier (it needs a known model and effort; at `high` the verifier must also
 be known to be at least the author). Add `-m {model}` and an effort flag to `runner.json` once the
 CLI documents them and the profile names real models; until then use another adapter for the `high` tier.

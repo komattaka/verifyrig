@@ -18,10 +18,10 @@ KIT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(KIT_ROOT / "scripts"))
 sys.path.insert(0, str(KIT_ROOT / "templates"))
 
-from verifystack import patchid  # noqa: E402
+from verifyrig import patchid  # noqa: E402
 from install_into_repo import install_into_repo  # noqa: E402
 
-VS = KIT_ROOT / "scripts" / "vs.py"
+VR = KIT_ROOT / "scripts" / "vr.py"
 BINARY_A = bytes(range(256)) * 4
 BINARY_B = BINARY_A[:100] + b"\x00\x01" + BINARY_A[102:]
 
@@ -34,7 +34,7 @@ class GitRepoCase(unittest.TestCase):
     """A temp repo whose setup commands never read the developer's git config."""
 
     def setUp(self) -> None:
-        self._tmp = tempfile.mkdtemp(prefix="vs-s1-")
+        self._tmp = tempfile.mkdtemp(prefix="vr-s1-")
         self.addCleanup(shutil.rmtree, self._tmp, True)
         self.root = Path(self._tmp)
         home = self.root / "home"
@@ -84,7 +84,7 @@ class GitRepoCase(unittest.TestCase):
         binding, _ = patchid.compute(cwd or self.repo, **kwargs)  # type: ignore[arg-type]
         return binding.patch_id
 
-    def vs(self, *args: str, cwd: Optional[Path] = None, script: Path = VS) -> subprocess.CompletedProcess:
+    def vr(self, *args: str, cwd: Optional[Path] = None, script: Path = VR) -> subprocess.CompletedProcess:
         return subprocess.run(
             [sys.executable, str(script), *args],
             cwd=str(cwd or self.repo),
@@ -298,7 +298,7 @@ class EmptyAndExcludeTests(GitRepoCase):
         self.seed()
         self.assertEqual(self.pid(base="main"), patchid.EMPTY)
         self.assertEqual(self.pid(staged=True), patchid.EMPTY)
-        proc = self.vs("patch-id", "--base", "main")
+        proc = self.vr("patch-id", "--base", "main")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn(b"patch-id: empty", proc.stdout)
 
@@ -310,20 +310,20 @@ class EmptyAndExcludeTests(GitRepoCase):
         plain = self.pid(base="main")
         self.git("checkout", "-q", "-b", "with-verdict", "main")
         self.write("src/a.txt", _lines(41))
-        self.write(f".verifystack/verdicts/{plain}.json", b'{"verdict": "PASS"}\n')
-        self.write(".verifystack/verdicts/nested/x.json", b"{}\n")
+        self.write(f".verifyrig/verdicts/{plain}.json", b'{"verdict": "PASS"}\n')
+        self.write(".verifyrig/verdicts/nested/x.json", b"{}\n")
         self.commit("change + verdict")
         self.assertEqual(self.pid(base="main"), plain)
         self.git("checkout", "-q", "-b", "verdict-only", "main")
-        self.write(".verifystack/verdicts/only.json", b"{}\n")
+        self.write(".verifyrig/verdicts/only.json", b"{}\n")
         self.commit("verdict only")
         self.assertEqual(self.pid(base="main"), patchid.EMPTY)
 
     def test_exclude_is_limited_to_the_verdicts_directory(self) -> None:
         self.seed()
         self.git("checkout", "-q", "-b", "near-miss")
-        self.write(".verifystack/verdicts-extra/x.json", b"{}\n")
-        self.write(".verifystack/gates.json", b"{}\n")
+        self.write(".verifyrig/verdicts-extra/x.json", b"{}\n")
+        self.write(".verifyrig/gates.json", b"{}\n")
         self.commit("near miss")
         self.assertNotEqual(self.pid(base="main"), patchid.EMPTY)
 
@@ -378,8 +378,8 @@ class HostileConfigTests(GitRepoCase):
             "diff.relative": "true",
             "diff.suppressBlankEmpty": "true",
             "diff.indentHeuristic": "false",
-            "diff.external": "verifystack-hostile-external-diff-must-not-run",
-            "diff.hostile.textconv": "verifystack-hostile-textconv-must-not-run",
+            "diff.external": "verifyrig-hostile-external-diff-must-not-run",
+            "diff.hostile.textconv": "verifyrig-hostile-textconv-must-not-run",
             "diff.hostile.binary": "true",
             "color.ui": "always",
             "color.diff": "always",
@@ -399,7 +399,7 @@ class HostileConfigTests(GitRepoCase):
         self.write(".gitattributes", b"* -diff\n")  # untracked worktree attributes
         (self.repo / "src" / "sub").mkdir(exist_ok=True)
         hostile_env = {
-            "GIT_EXTERNAL_DIFF": "verifystack-hostile-env-diff-must-not-run",
+            "GIT_EXTERNAL_DIFF": "verifyrig-hostile-env-diff-must-not-run",
             "GIT_DIFF_OPTS": "--unified=9",
             "GIT_CONFIG_PARAMETERS": "'diff.context'='7' 'diff.noprefix'='true'",
             "GIT_LITERAL_PATHSPECS": "1",
@@ -420,52 +420,52 @@ class BaseResolutionTests(GitRepoCase):
             patchid.compute(self.repo)
         self.assertEqual(ctx.exception.status, "INCONCLUSIVE")
         self.assertEqual(ctx.exception.exit_code, 3)
-        proc = self.vs("patch-id", "--json")
+        proc = self.vr("patch-id", "--json")
         self.assertEqual(proc.returncode, 3)
         self.assertEqual(json.loads(proc.stdout)["status"], "INCONCLUSIVE")
         self.assertIn(b"INCONCLUSIVE", proc.stderr)
-        self.assertEqual(self.vs("diff").returncode, 3)
-        for remedy in (b"--base <ref>", b"VERIFYSTACK_BASE=<ref>", b'"verdict": {"base": "<ref>"}', b"--staged",
+        self.assertEqual(self.vr("diff").returncode, 3)
+        for remedy in (b"--base <ref>", b"VERIFYRIG_BASE=<ref>", b'"verdict": {"base": "<ref>"}', b"--staged",
                        b'"enforce_at": "commit"'):
             self.assertIn(remedy, proc.stderr)
         # enforce_at commit never picks a base: with no scope flag it selects the staged scope (D10)
-        self.write(".verifystack/gates.json", b'{"verdict": {"enforce_at": "commit"}}\n')
-        proc = self.vs("patch-id", "--json")
+        self.write(".verifyrig/gates.json", b'{"verdict": {"enforce_at": "commit"}}\n')
+        proc = self.vr("patch-id", "--json")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(json.loads(proc.stdout)["scope"], "staged")
-        self.assertEqual(self.vs("patch-id", "--staged").returncode, 0)
-        self.assertEqual(self.vs("patch-id", "--range").returncode, 3)  # an explicit range still needs a base
-        env = dict(self.env, VERIFYSTACK_BASE="no-such-ref")  # an explicit base wins over enforce_at
-        proc = subprocess.run([sys.executable, str(VS), "patch-id"], cwd=str(self.repo), env=env,
+        self.assertEqual(self.vr("patch-id", "--staged").returncode, 0)
+        self.assertEqual(self.vr("patch-id", "--range").returncode, 3)  # an explicit range still needs a base
+        env = dict(self.env, VERIFYRIG_BASE="no-such-ref")  # an explicit base wins over enforce_at
+        proc = subprocess.run([sys.executable, str(VR), "patch-id"], cwd=str(self.repo), env=env,
                               capture_output=True, check=False)
         self.assertEqual(proc.returncode, 3)
-        self.write(".verifystack/gates.json", b'{"verdict": {"enforce_at": "commit", "base": "main"}}\n')
-        self.assertEqual(json.loads(self.vs("patch-id", "--json").stdout)["scope"], "range")
-        self.write(".verifystack/gates.json", b'{"verdict": {"enforce_at": 1}}\n')
-        self.assertEqual(self.vs("patch-id").returncode, 3)
+        self.write(".verifyrig/gates.json", b'{"verdict": {"enforce_at": "commit", "base": "main"}}\n')
+        self.assertEqual(json.loads(self.vr("patch-id", "--json").stdout)["scope"], "range")
+        self.write(".verifyrig/gates.json", b'{"verdict": {"enforce_at": 1}}\n')
+        self.assertEqual(self.vr("patch-id").returncode, 3)
 
     def test_explicit_bad_base_is_exit_3_and_never_falls_through(self) -> None:
         self.seed()
-        self.assertEqual(self.vs("patch-id", "--base", "no-such-ref").returncode, 3)
-        self.assertEqual(self.vs("patch-id", "--base", "--staged").returncode, 3)
-        env = dict(self.env, VERIFYSTACK_BASE="no-such-ref")
+        self.assertEqual(self.vr("patch-id", "--base", "no-such-ref").returncode, 3)
+        self.assertEqual(self.vr("patch-id", "--base", "--staged").returncode, 3)
+        env = dict(self.env, VERIFYRIG_BASE="no-such-ref")
         proc = subprocess.run(
-            [sys.executable, str(VS), "patch-id", "--base", "main"], cwd=str(self.repo), env=env,
+            [sys.executable, str(VR), "patch-id", "--base", "main"], cwd=str(self.repo), env=env,
             capture_output=True, check=False,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)  # --base outranks the env var
         proc = subprocess.run(
-            [sys.executable, str(VS), "patch-id"], cwd=str(self.repo), env=env, capture_output=True, check=False
+            [sys.executable, str(VR), "patch-id"], cwd=str(self.repo), env=env, capture_output=True, check=False
         )
         self.assertEqual(proc.returncode, 3)
-        self.assertIn(b"VERIFYSTACK_BASE", proc.stderr)
+        self.assertIn(b"VERIFYRIG_BASE", proc.stderr)
 
     def test_unrelated_histories_have_no_merge_base(self) -> None:
         self.seed()
         self.git("checkout", "-q", "--orphan", "island")
         self.write("island.txt", b"x\n")
         self.commit("island")
-        proc = self.vs("patch-id", "--base", "main")
+        proc = self.vr("patch-id", "--base", "main")
         self.assertEqual(proc.returncode, 3)
         self.assertIn(b"merge-base", proc.stderr)
 
@@ -475,16 +475,16 @@ class BaseResolutionTests(GitRepoCase):
         self.write("src/a.txt", _lines(41))
         self.commit("change")
         expected = self.pid(base="main")
-        self.write(".verifystack/gates.json", json.dumps({"verdict": {"base": "main"}}).encode())
-        proc = self.vs("patch-id", "--json")
+        self.write(".verifyrig/gates.json", json.dumps({"verdict": {"base": "main"}}).encode())
+        proc = self.vr("patch-id", "--json")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         data = json.loads(proc.stdout)
         self.assertEqual(data["patch_id"], expected)
         self.assertEqual(data["base"]["ref"], "main")
-        self.write(".verifystack/gates.json", b"{not json")
-        self.assertEqual(self.vs("patch-id").returncode, 3)
-        self.write(".verifystack/gates.json", json.dumps({"verdict": {"base": 7}}).encode())
-        self.assertEqual(self.vs("patch-id").returncode, 3)
+        self.write(".verifyrig/gates.json", b"{not json")
+        self.assertEqual(self.vr("patch-id").returncode, 3)
+        self.write(".verifyrig/gates.json", json.dumps({"verdict": {"base": 7}}).encode())
+        self.assertEqual(self.vr("patch-id").returncode, 3)
 
     def test_upstream_fallback_for_trunk_push(self) -> None:
         self.seed()
@@ -494,7 +494,7 @@ class BaseResolutionTests(GitRepoCase):
         self.git("push", "-q", "-u", "origin", "main")
         self.write("src/a.txt", _lines(41))
         self.commit("unpushed on main")
-        proc = self.vs("patch-id", "--json")
+        proc = self.vr("patch-id", "--json")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         data = json.loads(proc.stdout)
         self.assertEqual(data["base"]["ref"], "origin/main")
@@ -540,25 +540,25 @@ class RouterAndInstallerTests(GitRepoCase):
         self.write("assets/blob.bin", BINARY_B)
         self.write("src/a.txt", _lines(41))
         self.commit("change")
-        proc = self.vs("diff", "--base", "main")
+        proc = self.vr("diff", "--base", "main")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(proc.stdout, patchid.compute(self.repo, base="main")[1])
         self.assertIn(b"GIT binary patch", proc.stdout)
 
     def test_unknown_command_and_missing_command_exit_3(self) -> None:
-        self.assertEqual(self.vs("gate", "--full").returncode, 3)
-        self.assertEqual(self.vs().returncode, 3)
-        self.assertEqual(self.vs("patch-id", "--staged", "--base", "main").returncode, 3)
+        self.assertEqual(self.vr("gate", "--full").returncode, 3)
+        self.assertEqual(self.vr().returncode, 3)
+        self.assertEqual(self.vr("patch-id", "--staged", "--base", "main").returncode, 3)
 
     def test_installer_copies_the_core_and_it_runs_from_the_user_repo(self) -> None:
         self.seed()
         result = install_into_repo(KIT_ROOT, self.repo, profile="generic", dry_run=False)
-        self.assertIn(".verifystack/scripts/vs.py", result["copied"])
-        self.assertIn(".verifystack/scripts/verifystack/patchid.py", result["copied"])
-        self.assertIn(".verifystack/scripts/verifystack/__init__.py", result["copied"])
+        self.assertIn(".verifyrig/scripts/vr.py", result["copied"])
+        self.assertIn(".verifyrig/scripts/verifyrig/patchid.py", result["copied"])
+        self.assertIn(".verifyrig/scripts/verifyrig/__init__.py", result["copied"])
         self.git("add", "-A")
         expected = self.pid(staged=True)
-        proc = self.vs("patch-id", "--staged", "--json", script=self.repo / ".verifystack" / "scripts" / "vs.py")
+        proc = self.vr("patch-id", "--staged", "--json", script=self.repo / ".verifyrig" / "scripts" / "vr.py")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(json.loads(proc.stdout)["patch_id"], expected)
 

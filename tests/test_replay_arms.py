@@ -68,7 +68,7 @@ from pathlib import Path
 
 task = sys.stdin.read()
 mode = os.environ.get("FAKE_MODE", "fix")
-cap = os.environ.get("VS_CAPTURE")
+cap = os.environ.get("VR_CAPTURE")
 if cap:
     home = Path(os.environ.get("HOME", ""))
     Path(cap).write_text(json.dumps({
@@ -78,7 +78,7 @@ if cap:
         "XDG_CONFIG_HOME": os.environ.get("XDG_CONFIG_HOME"),
         "CLAUDE_CONFIG_DIR": os.environ.get("CLAUDE_CONFIG_DIR"),
         "CODEX_HOME": os.environ.get("CODEX_HOME"),
-        "VS_API_KEY": os.environ.get("VS_API_KEY"),
+        "VR_API_KEY": os.environ.get("VR_API_KEY"),
         "home_listing": sorted(p.name for p in home.iterdir()) if home.is_dir() else None,
         "user_settings_visible": (home / ".claude" / "settings.json").exists(),
     }), encoding="utf-8")
@@ -110,9 +110,9 @@ elif mode == "sleep":
 GRADER = r'''
 import json, os, sys
 from pathlib import Path
-wt = Path(os.environ["VERIFYSTACK_TRIAL_WORKTREE"])
+wt = Path(os.environ["VERIFYRIG_TRIAL_WORKTREE"])
 ok = (wt / "fixed.txt").is_file() and (Path(__file__).resolve().parent / "expected.txt").read_text().strip() == "42"
-print(json.dumps({"passed": ok, "task": os.environ["VERIFYSTACK_TASK_ID"]}))
+print(json.dumps({"passed": ok, "task": os.environ["VERIFYRIG_TASK_ID"]}))
 sys.exit(0 if ok else 1)
 '''
 
@@ -168,7 +168,7 @@ class ArmsCase(RepoCase):
 
     def arm(self, name: str, mode: str = "fix", **extra) -> dict:
         # the interpreter itself must not write bytecode caches into the (empty) fake HOME
-        env = {"FAKE_MODE": mode, "VS_CAPTURE": str(self.capture), "PYTHONDONTWRITEBYTECODE": "1"}
+        env = {"FAKE_MODE": mode, "VR_CAPTURE": str(self.capture), "PYTHONDONTWRITEBYTECODE": "1"}
         env.update(extra.pop("env", {}))
         arm = {"name": name, "agent_cmd": f"{_q(PY)} {_q(self.tools / 'agent.py')}", "env": env}
         arm.update(extra)
@@ -201,7 +201,7 @@ class MultiArmTests(ArmsCase):
         recs = self.records()
         self.assertEqual([(r["trial"], r["arm"]) for r in recs], [(1, "A0"), (1, "A2"), (2, "A0"), (2, "A2")])
         a2 = recs[1]
-        self.assertEqual(a2["schema"], "verifystack.replay.trial/1")
+        self.assertEqual(a2["schema"], "verifyrig.replay.trial/1")
         self.assertEqual(a2["task"], "t1")
         self.assertTrue(a2["success"])
         self.assertFalse(a2["void"])
@@ -222,8 +222,8 @@ class MultiArmTests(ArmsCase):
         seen = json.loads(self.capture.read_text(encoding="utf-8"))
         self.assertEqual(seen["stdin"], TASK)
         joined = " ".join(seen["env_names"])
-        self.assertNotIn("VERIFYSTACK_TRIAL_WORKTREE", joined)
-        self.assertNotIn("VERIFYSTACK_TASK_ID", joined)
+        self.assertNotIn("VERIFYRIG_TRIAL_WORKTREE", joined)
+        self.assertNotIn("VERIFYRIG_TASK_ID", joined)
 
     def test_results_are_appended_across_runs(self) -> None:
         self.run_arms([self.arm("A0")])
@@ -248,7 +248,7 @@ class MultiArmTests(ArmsCase):
             [dict(base, agent_cmd=" ")],
             [dict(base, env={"HOME": "/x"})],
             [dict(base, env_passthrough=["CLAUDE_CONFIG_DIR"])],
-            [dict(base, env_passthrough=["VERIFYSTACK_X"])],
+            [dict(base, env_passthrough=["VERIFYRIG_X"])],
             [dict(base, timeout_sec=0)],
         ]
         for arms in bad:
@@ -289,12 +289,12 @@ class IsolationTests(ArmsCase):
         self.user_home = Path(os.environ["HOME"])
         (self.user_home / ".claude").mkdir(parents=True, exist_ok=True)
         (self.user_home / ".claude" / "settings.json").write_text('{"user": "SENTINEL-USER-CONFIG"}', encoding="utf-8")
-        patcher = mock.patch.dict(os.environ, {"SECRET_TOKEN": "s3cret-value", "VS_API_KEY": "key-123"})
+        patcher = mock.patch.dict(os.environ, {"SECRET_TOKEN": "s3cret-value", "VR_API_KEY": "key-123"})
         patcher.start()
         self.addCleanup(patcher.stop)
 
     def test_vanilla_roots_are_fresh_empty_and_removed_and_env_is_allowlisted(self) -> None:
-        self.run_arms([self.arm("A0", env_passthrough=["VS_API_KEY", "NOT_SET_ANYWHERE"])])
+        self.run_arms([self.arm("A0", env_passthrough=["VR_API_KEY", "NOT_SET_ANYWHERE"])])
         seen = json.loads(self.capture.read_text(encoding="utf-8"))
         for var in ("HOME", "XDG_CONFIG_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME"):
             self.assertTrue(seen[var], var)
@@ -304,10 +304,10 @@ class IsolationTests(ArmsCase):
         self.assertEqual(seen["home_listing"], [])
         self.assertFalse(seen["user_settings_visible"], "the user's config dir must never be copied")
         self.assertNotIn("SECRET_TOKEN", seen["env_names"])
-        self.assertEqual(seen["VS_API_KEY"], "key-123", "explicit passthrough reaches the agent")
+        self.assertEqual(seen["VR_API_KEY"], "key-123", "explicit passthrough reaches the agent")
         rec = self.records()[0]
         self.assertTrue(rec["isolation"]["enabled"])
-        self.assertEqual(rec["isolation"]["env_passthrough"], ["NOT_SET_ANYWHERE", "VS_API_KEY"])
+        self.assertEqual(rec["isolation"]["env_passthrough"], ["NOT_SET_ANYWHERE", "VR_API_KEY"])
         self.assertEqual(rec["isolation"]["config_tree_at_start"], {})
         self.assertFalse(rec["void"])
         text = self.out_file.read_text(encoding="utf-8")
@@ -370,21 +370,21 @@ class IsolationTests(ArmsCase):
         grader_py.write_text(
             "import json, os, subprocess, sys\n"
             "from pathlib import Path\n"
-            "wt = Path(os.environ['VERIFYSTACK_TRIAL_WORKTREE'])\n"
+            "wt = Path(os.environ['VERIFYRIG_TRIAL_WORKTREE'])\n"
             "staged = subprocess.run(['git', 'diff', '--cached', '--name-only'], cwd=wt, capture_output=True, text=True).stdout.strip()\n"
             "untracked = subprocess.run(['git', 'ls-files', '--others', '--exclude-standard'], cwd=wt, capture_output=True, text=True).stdout.strip()\n"
             "Path(sys.argv[1]).write_text(json.dumps({\n"
             "  'home': os.environ.get('HOME'),\n"
-            "  'host_marker': os.environ.get('VS_HOST_MARKER'),\n"
+            "  'host_marker': os.environ.get('VR_HOST_MARKER'),\n"
             "  'arm_secret': os.environ.get('ARM_ONLY_VAR'),\n"
-            "  'arm_name': os.environ.get('VERIFYSTACK_ARM'),\n"
+            "  'arm_name': os.environ.get('VERIFYRIG_ARM'),\n"
             "  'staged': staged,\n"
             "  'untracked': untracked,\n"
             "}))\n",
             encoding="utf-8",
         )
         verify = f"{_q(PY)} {_q(grader_py)} {_q(grader_report)}"
-        with mock.patch.dict(os.environ, {"VS_HOST_MARKER": "host-ok"}):
+        with mock.patch.dict(os.environ, {"VR_HOST_MARKER": "host-ok"}):
             self.run_arms([self.arm("A2", "fix", env={"ARM_ONLY_VAR": "leak"})], verify_cmd=verify)
         rec = self.records()[0]
         seen = json.loads(grader_report.read_text(encoding="utf-8"))
@@ -882,28 +882,28 @@ class BenchmarkPipelineDryRunTests(ArmsCase):
             "import json, os, pathlib, subprocess, sys\n"
             "task = sys.stdin.read()\n"
             "strategy = os.environ['MOCK_STRATEGY']\n"
-            "brief_dir = pathlib.Path('.verifystack/run')\n"
+            "brief_dir = pathlib.Path('.verifyrig/run')\n"
             "brief_dir.mkdir(parents=True, exist_ok=True)\n"
             "brief = brief_dir / 'brief.md'\n"
             "brief.write_text(task, encoding='utf-8')\n"
-            "subprocess.run([sys.executable, '.verifystack/scripts/vs.py', 'routing', 'assign', '--brief', str(brief), '--role', 'execution', '--base', 'HEAD'], check=True, stdout=subprocess.DEVNULL)\n"
-            "vdir = pathlib.Path('.verifystack/verdicts')\n"
+            "subprocess.run([sys.executable, '.verifyrig/scripts/vr.py', 'routing', 'assign', '--brief', str(brief), '--role', 'execution', '--base', 'HEAD'], check=True, stdout=subprocess.DEVNULL)\n"
+            "vdir = pathlib.Path('.verifyrig/verdicts')\n"
             "vdir.mkdir(parents=True, exist_ok=True)\n"
             "is_task3 = 'bug 3' in task\n"
             "if strategy == 'arena-compose':\n"
             "    if is_task3:\n"
             "        msg = 'All candidates inspected; KEEP_BASE retained.'\n"
-            "        verdict_doc = {'verdict': 'PASS', 'summary': 'KEEP_BASE', 'verifier': {'attested_by': 'vs'}, 'findings': [{'final': 'CONFIRMED'}]}\n"
+            "        verdict_doc = {'verdict': 'PASS', 'summary': 'KEEP_BASE', 'verifier': {'attested_by': 'vr'}, 'findings': [{'final': 'CONFIRMED'}]}\n"
             "    else:\n"
             "        pathlib.Path('fixed.txt').write_text(strategy + '\\n', encoding='utf-8')\n"
             "        msg = 'Done after Selective Compose.'\n"
-            "        verdict_doc = {'verdict': 'PASS', 'verifier': {'attested_by': 'vs'}, 'findings': [{'final': 'CONFIRMED'}]}\n"
+            "        verdict_doc = {'verdict': 'PASS', 'verifier': {'attested_by': 'vr'}, 'findings': [{'final': 'CONFIRMED'}]}\n"
             "    (vdir / 'p1.json').write_text(json.dumps(verdict_doc), encoding='utf-8')\n"
             "    cost = 0.6\n"
             "else:\n"
             "    pathlib.Path('fixed.txt').write_text(strategy + '\\n', encoding='utf-8')\n"
             "    for i in (1, 2):\n"
-            "        (vdir / f'p{i}.json').write_text(json.dumps({'verdict': 'PASS' if i == 2 else 'FAIL', 'verifier': {'attested_by': 'vs'}, 'findings': []}), encoding='utf-8')\n"
+            "        (vdir / f'p{i}.json').write_text(json.dumps({'verdict': 'PASS' if i == 2 else 'FAIL', 'verifier': {'attested_by': 'vr'}, 'findings': []}), encoding='utf-8')\n"
             "    msg = 'Done after serial retries.'\n"
             "    cost = 0.9\n"
             "print(json.dumps({'type': 'result', 'result': msg, 'total_cost_usd': cost, 'usage': {'input_tokens': 10, 'output_tokens': 5}}))\n",
@@ -912,8 +912,8 @@ class BenchmarkPipelineDryRunTests(ArmsCase):
         grader_py = self.grader / "score_v06.py"
         grader_py.write_text(
             "import json, os, pathlib, sys\n"
-            "wt = pathlib.Path(os.environ['VERIFYSTACK_TRIAL_WORKTREE'])\n"
-            "arm = os.environ['VERIFYSTACK_ARM']\n"
+            "wt = pathlib.Path(os.environ['VERIFYRIG_TRIAL_WORKTREE'])\n"
+            "arm = os.environ['VERIFYRIG_ARM']\n"
             "passed = (wt / 'fixed.txt').is_file() or arm == 'A2-arena'\n"
             "escaped = (arm == 'A2-serial')\n"
             "print(json.dumps({'passed': passed, 'artifact_contract_ok': True, 'escaped_defect': escaped}))\n"

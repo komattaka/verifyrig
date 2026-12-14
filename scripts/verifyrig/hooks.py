@@ -1,24 +1,24 @@
 """Enforcement: opt-in git hooks and the CI entry point (design v0.5 §3.4, D1, D2, D4).
 
-Only these block. ``vs hooks install`` writes a ~10-line Python shim per hook into
+Only these block. ``vr hooks install`` writes a ~10-line Python shim per hook into
 ``$(git rev-parse --git-common-dir)/hooks/``. The shim records the interpreter that
-installed it and re-execs ``.verifystack/scripts/vs.py hook <name>`` with it, so the gate
+installed it and re-execs ``.verifyrig/scripts/vr.py hook <name>`` with it, so the gate
 commands run where the project's test dependencies live. No shell is involved, so the
 hooks work on Windows without ``bash`` on ``PATH``.
 
-- ``pre-commit``: ``vs gate --fast``; with ``verdict.enforce_at: "commit"`` also a valid
+- ``pre-commit``: ``vr gate --fast``; with ``verdict.enforce_at: "commit"`` also a valid
   PASS for the staged patch-id.
 - ``pre-push``: for every pushed ref that is not a deletion, a valid PASS for **that
   ref's commit** (never ``HEAD``). When the remote SHA is not all zeros it is the base, and
-  ``--base`` / ``VERIFYSTACK_BASE`` / ``gates.json verdict.base`` may only widen that range;
+  ``--base`` / ``VERIFYRIG_BASE`` / ``gates.json verdict.base`` may only widen that range;
   one that narrows it is refused with exit 3 (D11). A new ref uses the §3.2 order. On
   failure it prints the exact next commands.
-- ``vs ci``: ``vs gate --full``, plus the committed-verdict check when
+- ``vr ci``: ``vr gate --full``, plus the committed-verdict check when
   ``verdict.storage: "committed"``; with local storage the change is never reported as
   verified (D1). There is no LLM in CI (D2).
 
 An existing hook or a set ``core.hooksPath`` makes install refuse. ``--chain`` moves an
-existing hook to ``<name>.local``; ``vs hook <name>`` runs it first and stops if it fails.
+existing hook to ``<name>.local``; ``vr hook <name>`` runs it first and stops if it fails.
 """
 
 from __future__ import annotations
@@ -41,9 +41,9 @@ EXIT_INCONCLUSIVE = 2
 EXIT_CONFIG = patchid.EXIT_CONFIG
 
 HOOK_NAMES = ("pre-commit", "pre-push")
-SHIM_MARKER = "# verifystack git hook shim"
+SHIM_MARKER = "# verifyrig git hook shim"
 LOCAL_SUFFIX = ".local"
-VS_RELPATH = (".verifystack", "scripts", "vs.py")
+VR_RELPATH = (".verifyrig", "scripts", "vr.py")
 _PATCH_ID_FILE = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?\.json$")
 _ATTESTATION_FILE = re.compile(r"^([0-9a-f]{40}(?:[0-9a-f]{24})?)\.runner\.json$")
 _SHA = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
@@ -110,14 +110,14 @@ def render_shim(name: str, interpreter: str, windows: Optional[bool] = None) -> 
         raise HookError(f"unknown hook {name!r} (supported: {', '.join(HOOK_NAMES)})")
     lines = [
         shim_shebang(windows),
-        f"{SHIM_MARKER} v1 (written by `vs hooks install`; `vs hooks uninstall` removes it)",
+        f"{SHIM_MARKER} v1 (written by `vr hooks install`; `vr hooks uninstall` removes it)",
         "import os, subprocess, sys",
-        f"PY = {interpreter!r}  # the interpreter that ran `vs hooks install`",
-        f"VS = os.path.join({', '.join(repr(p) for p in VS_RELPATH)})",
-        "if not os.path.isfile(VS):  # git runs hooks from the worktree root",
-        f"    sys.exit('verifystack: %s not found in %s; {name} blocked (re-run the installer)' % (VS, os.getcwd()))",
+        f"PY = {interpreter!r}  # the interpreter that ran `vr hooks install`",
+        f"VR = os.path.join({', '.join(repr(p) for p in VR_RELPATH)})",
+        "if not os.path.isfile(VR):  # git runs hooks from the worktree root",
+        f"    sys.exit('verifyrig: %s not found in %s; {name} blocked (re-run the installer)' % (VR, os.getcwd()))",
         "py = PY if os.path.isfile(PY) else sys.executable",
-        f"sys.exit(subprocess.call([py, VS, 'hook', {name!r}] + sys.argv[1:]))",
+        f"sys.exit(subprocess.call([py, VR, 'hook', {name!r}] + sys.argv[1:]))",
     ]
     return "\n".join(lines) + "\n"
 
@@ -146,7 +146,7 @@ def shim_interpreter(path: Path) -> Optional[str]:
 
 
 def _write_shim(path: Path, text: str) -> None:
-    tmp = path.with_name(path.name + ".verifystack-tmp")
+    tmp = path.with_name(path.name + ".verifyrig-tmp")
     with open(str(tmp), "w", encoding="utf-8", newline="\n") as fh:
         fh.write(text)
     if os.name != "nt":
@@ -161,25 +161,25 @@ def _selected(pre_commit: bool, pre_push: bool) -> List[str]:
 
 
 def _config_exit(cmd: str, exc: Exception) -> int:
-    sys.stderr.write(f"vs {cmd}: config error: {getattr(exc, 'message', exc)}\n")
+    sys.stderr.write(f"vr {cmd}: config error: {getattr(exc, 'message', exc)}\n")
     hint = getattr(exc, "hint", "")
     if hint:
-        sys.stderr.write(f"vs {cmd}: hint: {hint}\n")
+        sys.stderr.write(f"vr {cmd}: hint: {hint}\n")
     return EXIT_CONFIG
 
 
-# --------------------------------------------------------------------------- vs hooks
+# --------------------------------------------------------------------------- vr hooks
 
 
 def install(cwd: Path, pre_commit: bool = False, pre_push: bool = False, chain: bool = False) -> int:
-    """`vs hooks install`: opt-in. Refuses on an existing hook or a set core.hooksPath."""
+    """`vr hooks install`: opt-in. Refuses on an existing hook or a set core.hooksPath."""
     try:
         root = patchid.repo_toplevel(cwd)
         hooks_path = hooks_path_setting(root)
         if hooks_path is not None:
             raise HookError(
                 f"core.hooksPath is set ({hooks_path}); git would not run hooks from the common hooks directory",
-                "unset it (git config --unset core.hooksPath) or call `vs hook pre-commit|pre-push` "
+                "unset it (git config --unset core.hooksPath) or call `vr hook pre-commit|pre-push` "
                 "from the hook manager that owns that directory",
             )
         hdir = hooks_dir(root)
@@ -192,7 +192,7 @@ def install(cwd: Path, pre_commit: bool = False, pre_push: bool = False, chain: 
             if not os.path.lexists(str(path)) or is_shim(path):
                 plan.append((name, path, False))
             elif not chain:
-                problems.append(f"{path} already exists (not a verifystack shim)")
+                problems.append(f"{path} already exists (not a verifyrig shim)")
             elif os.path.lexists(str(local)):
                 problems.append(f"{path} exists and {local.name} is already taken; cannot chain")
             else:
@@ -208,17 +208,17 @@ def install(cwd: Path, pre_commit: bool = False, pre_push: bool = False, chain: 
         for name, path, move in plan:
             if move:
                 os.replace(str(path), str(hdir / (name + LOCAL_SUFFIX)))
-                print(f"vs hooks: moved the existing {name} hook to {name}{LOCAL_SUFFIX} (runs first)")
+                print(f"vr hooks: moved the existing {name} hook to {name}{LOCAL_SUFFIX} (runs first)")
             _write_shim(path, render_shim(name, interpreter))
-            print(f"vs hooks: installed {path} (interpreter {interpreter})")
+            print(f"vr hooks: installed {path} (interpreter {interpreter})")
     except (HookError, patchid.PatchIdError) as exc:
         return _config_exit("hooks install", exc)
-    print("vs hooks: pre-commit runs `vs gate --fast`; pre-push requires a valid PASS verdict for each pushed ref")
+    print("vr hooks: pre-commit runs `vr gate --fast`; pre-push requires a valid PASS verdict for each pushed ref")
     return EXIT_PASS
 
 
 def uninstall(cwd: Path, pre_commit: bool = False, pre_push: bool = False) -> int:
-    """`vs hooks uninstall`: remove our shims and restore a chained ``<name>.local``."""
+    """`vr hooks uninstall`: remove our shims and restore a chained ``<name>.local``."""
     try:
         root = patchid.repo_toplevel(cwd)
         hdir = hooks_dir(root)
@@ -226,21 +226,21 @@ def uninstall(cwd: Path, pre_commit: bool = False, pre_push: bool = False) -> in
             path = hdir / name
             local = hdir / (name + LOCAL_SUFFIX)
             if os.path.lexists(str(path)) and not is_shim(path):
-                print(f"vs hooks: {path} is not a verifystack shim; left in place")
+                print(f"vr hooks: {path} is not a verifyrig shim; left in place")
                 continue
             if os.path.lexists(str(path)):
                 os.remove(str(path))
-                print(f"vs hooks: removed {path}")
+                print(f"vr hooks: removed {path}")
             if os.path.lexists(str(local)):
                 os.replace(str(local), str(path))
-                print(f"vs hooks: restored {name} from {local.name}")
+                print(f"vr hooks: restored {name} from {local.name}")
     except (HookError, patchid.PatchIdError, OSError) as exc:
         return _config_exit("hooks uninstall", exc)
     return EXIT_PASS
 
 
 def status(cwd: Path) -> int:
-    """`vs hooks status`: what is installed, which interpreter, what is chained."""
+    """`vr hooks status`: what is installed, which interpreter, what is chained."""
     try:
         root = patchid.repo_toplevel(cwd)
         hdir = hooks_dir(root)
@@ -248,27 +248,27 @@ def status(cwd: Path) -> int:
     except (HookError, patchid.PatchIdError) as exc:
         return _config_exit("hooks status", exc)
     if hooks_path is not None:
-        print(f"core.hooksPath: {hooks_path} (git ignores {hdir}; the verifystack shims there do not run)")
+        print(f"core.hooksPath: {hooks_path} (git ignores {hdir}; the verifyrig shims there do not run)")
     for name in HOOK_NAMES:
         path = hdir / name
         local = hdir / (name + LOCAL_SUFFIX)
         if not os.path.lexists(str(path)):
             state = "not installed"
         elif is_shim(path):
-            state = f"verifystack shim (interpreter {shim_interpreter(path) or '?'})"
+            state = f"verifyrig shim (interpreter {shim_interpreter(path) or '?'})"
         else:
-            state = "foreign hook (not verifystack)"
+            state = "foreign hook (not verifyrig)"
         chained = f"; chained {local.name} runs first" if os.path.lexists(str(local)) else ""
         print(f"{name}: {state}{chained}")
-    print("hooks are opt-in: `vs hooks install [--pre-commit] [--pre-push] [--chain]`")
+    print("hooks are opt-in: `vr hooks install [--pre-commit] [--pre-push] [--chain]`")
     return EXIT_PASS
 
 
-# --------------------------------------------------------------------------- vs hook <name>
+# --------------------------------------------------------------------------- vr hook <name>
 
 
-def _vs_prefix() -> str:
-    argv = [sys.executable, os.path.join(*VS_RELPATH)]
+def _vr_prefix() -> str:
+    argv = [sys.executable, os.path.join(*VR_RELPATH)]
     if os.name == "nt":
         return subprocess.list2cmdline(argv)
     return " ".join(shlex.quote(a) for a in argv)
@@ -312,7 +312,7 @@ def run_chained(root: Path, name: str, args: Sequence[str], stdin: Optional[byte
         argv = _windows_argv(local)
     else:
         if not os.access(str(local), os.X_OK):
-            print(f"verifystack: {local} is not executable; ignored, as git ignores it")
+            print(f"verifyrig: {local} is not executable; ignored, as git ignores it")
             return EXIT_PASS
         argv = [str(local)]
     argv += list(args)
@@ -327,23 +327,23 @@ def run_chained(root: Path, name: str, args: Sequence[str], stdin: Optional[byte
     except OSError as exc:
         raise HookError(f"cannot run the chained hook {local}: {exc}") from exc
     if proc.returncode != 0:
-        print(f"verifystack: chained hook {local.name} failed (exit {proc.returncode}); {name} blocked")
+        print(f"verifyrig: chained hook {local.name} failed (exit {proc.returncode}); {name} blocked")
     return proc.returncode
 
 
 def _print_verdict_next(binding: patchid.Binding, scope_args: List[str], tail: List[str]) -> None:
-    vs = _vs_prefix()
+    vr = _vr_prefix()
     scope = " ".join(_q(a) for a in scope_args)
     author = "--author-tool <tool> --author-model <model> --author-tier <light|standard|high> --author-effort <effort>"
     print("  next (run from the repository root):")
-    print(f"    {vs} gate --full {scope}")
-    print("    # independent headless verifier (attested_by vs; needs gates.json verdict.runner):")
-    print(f"    {vs} review --runner {scope} {author}")
+    print(f"    {vr} gate --full {scope}")
+    print("    # independent headless verifier (attested_by vr; needs gates.json verdict.runner):")
+    print(f"    {vr} review --runner {scope} {author}")
     print("    # or an in-session verifier (attested_by self; not enough at the high tier):")
-    print(f"    #   {vs} review --prepare {scope}")
-    print(f"    #   run the verifier on .verifystack/run/{binding.patch_id}/brief.md, save its findings")
-    print(f"    #   JSON outside the repository, then: {vs} verdict record --from <findings.json> {scope} {author} --verifier-effort <effort>")
-    print(f"    {vs} verdict check {scope}")
+    print(f"    #   {vr} review --prepare {scope}")
+    print(f"    #   run the verifier on .verifyrig/run/{binding.patch_id}/brief.md, save its findings")
+    print(f"    #   JSON outside the repository, then: {vr} verdict record --from <findings.json> {scope} {author} --verifier-effort <effort>")
+    print(f"    {vr} verdict check {scope}")
     for line in tail:
         print(f"    {line}")
 
@@ -351,9 +351,9 @@ def _print_verdict_next(binding: patchid.Binding, scope_args: List[str], tail: L
 def _pre_commit(root: Path) -> int:
     rc = gates.run_gate(root, "fast")
     if rc != EXIT_PASS:
-        print(f"verifystack: pre-commit blocked by the fast gate (exit {rc}).")
+        print(f"verifyrig: pre-commit blocked by the fast gate (exit {rc}).")
         print("  next: fix the reported check, `git add` the fix, then re-run:")
-        print(f"    {_vs_prefix()} gate --fast")
+        print(f"    {_vr_prefix()} gate --fast")
         print("    git commit")
         return rc
     cfg = verdict.load_config(root)
@@ -362,18 +362,18 @@ def _pre_commit(root: Path) -> int:
     try:
         binding, _ = patchid.compute(root, staged=True)
     except patchid.PatchIdError as exc:
-        print(f"verifystack: pre-commit INCONCLUSIVE: {exc.message}")
+        print(f"verifyrig: pre-commit INCONCLUSIVE: {exc.message}")
         if exc.hint:
             print(f"  hint: {exc.hint}")
         return EXIT_INCONCLUSIVE
     if binding.patch_id == patchid.EMPTY:
-        print("verifystack: staged patch-id is empty; nothing to verify")
+        print("verifyrig: staged patch-id is empty; nothing to verify")
         return EXIT_PASS
     result = verdict.verify(root, binding)
     if result.ok:
-        print(f"verifystack: verdict PASS for the staged patch-id {binding.patch_id}")
+        print(f"verifyrig: verdict PASS for the staged patch-id {binding.patch_id}")
         return EXIT_PASS
-    print(f"verifystack: commit blocked: no valid PASS verdict for the staged patch-id {binding.patch_id}")
+    print(f"verifyrig: commit blocked: no valid PASS verdict for the staged patch-id {binding.patch_id}")
     for p in result.problems or [f"the recorded verdict is {result.verdict}, not PASS"]:
         print(f"  - {p}")
     _print_verdict_next(binding, ["--staged"], ["git commit"])
@@ -416,28 +416,28 @@ def _check_push_update(
         binding, _ = patchid.compute(root, head=head, push_remote_sha=remote_sha)
     except patchid.BaseNarrowsPushError as exc:
         # D11: never print a remedy that narrows the range again; the fix is to widen or drop it.
-        print(f"verifystack: push blocked: {label}: config error: {exc.message}")
+        print(f"verifyrig: push blocked: {label}: config error: {exc.message}")
         if exc.hint:
             print(f"  hint: {exc.hint}")
         return EXIT_CONFIG
     except patchid.PatchIdError as exc:
-        print(f"verifystack: push blocked: {label}: INCONCLUSIVE: {exc.message}")
+        print(f"verifyrig: push blocked: {label}: INCONCLUSIVE: {exc.message}")
         if exc.hint:
             print(f"  hint: {exc.hint}")
         print("  next: make the base resolvable, then push again, e.g.:")
         print(f"    git fetch {_q(remote)}")
         if _ZERO.match(remote_sha):  # a new ref: the base is the branch the work forks from
-            print(f"    {_vs_prefix()} patch-id --base origin/<branch-it-forks-from>")
+            print(f"    {_vr_prefix()} patch-id --base origin/<branch-it-forks-from>")
         return EXIT_INCONCLUSIVE
     if binding.patch_id == patchid.EMPTY:
-        print(f"verifystack: {label}: empty patch-id against {binding.base_ref}; nothing to verify")
+        print(f"verifyrig: {label}: empty patch-id against {binding.base_ref}; nothing to verify")
         return EXIT_PASS
     result = verdict.verify(root, binding)
     if result.ok:
-        print(f"verifystack: {label}: verdict PASS (patch-id {binding.patch_id})")
+        print(f"verifyrig: {label}: verdict PASS (patch-id {binding.patch_id})")
         return EXIT_PASS
     print(
-        f"verifystack: push blocked: {label} has no valid PASS verdict for patch-id {binding.patch_id} "
+        f"verifyrig: push blocked: {label} has no valid PASS verdict for patch-id {binding.patch_id} "
         f"(base {binding.base_ref})"
     )
     for p in result.problems or [f"the recorded verdict is {result.verdict}, not PASS"]:
@@ -466,7 +466,7 @@ def _pre_push(root: Path, args: Sequence[str], stdin: bytes) -> int:
     worst = EXIT_PASS
     for local_ref, local_sha, remote_ref, remote_sha in updates:
         if _ZERO.match(local_sha):
-            print(f"verifystack: {remote_ref}: deletion; nothing to verify")
+            print(f"verifyrig: {remote_ref}: deletion; nothing to verify")
             continue
         rc = _check_push_update(root, remote, local_ref, local_sha, remote_ref, remote_sha)
         worst = worse(worst, rc)
@@ -474,7 +474,7 @@ def _pre_push(root: Path, args: Sequence[str], stdin: bytes) -> int:
 
 
 def run_hook(cwd: Path, name: str, args: Sequence[str]) -> int:
-    """`vs hook pre-commit|pre-push` (called by the shims): 0 pass, non-zero blocks."""
+    """`vr hook pre-commit|pre-push` (called by the shims): 0 pass, non-zero blocks."""
     try:
         root = patchid.repo_toplevel(cwd)
         stdin = sys.stdin.buffer.read() if name == "pre-push" else None
@@ -489,11 +489,11 @@ def run_hook(cwd: Path, name: str, args: Sequence[str]) -> int:
     except (HookError, patchid.PatchIdError, verdict.ConfigError) as exc:
         return _config_exit(f"hook {name}", exc)
     except Exception as exc:  # noqa: BLE001 - a crashing hook must still block, with a reason
-        sys.stderr.write(f"vs hook {name}: internal error, blocking: {type(exc).__name__}: {exc}\n")
+        sys.stderr.write(f"vr hook {name}: internal error, blocking: {type(exc).__name__}: {exc}\n")
         return EXIT_INCONCLUSIVE
 
 
-# --------------------------------------------------------------------------- vs ci
+# --------------------------------------------------------------------------- vr ci
 
 
 _RANK = {EXIT_PASS: 0, EXIT_INCONCLUSIVE: 1, EXIT_CONFIG: 2, EXIT_FAIL: 3}
@@ -505,7 +505,7 @@ def worse(a: int, b: int) -> int:
 
 
 def committed_verdict_problems(root: Path) -> List[str]:
-    """Every entry of ``.verifystack/verdicts/`` must be a schema-valid ``<patch_id>.json``, or the
+    """Every entry of ``.verifyrig/verdicts/`` must be a schema-valid ``<patch_id>.json``, or the
     schema-valid runner attestation ``<patch_id>.runner.json`` of a verdict next to it (D12)."""
     vdir = root / verdict.VERDICTS_DIR
     if not vdir.exists():
@@ -565,7 +565,7 @@ def _tracked_unchanged(root: Path, rel: str) -> Optional[str]:
 def _ci_verdict_check(root: Path, base: Optional[str]) -> int:
     problems = committed_verdict_problems(root)
     if problems:
-        print("verdict: INCONCLUSIVE -- .verifystack/verdicts/ holds invalid files:")
+        print("verdict: INCONCLUSIVE -- .verifyrig/verdicts/ holds invalid files:")
         for p in problems:
             print(f"  - {p}")
         return EXIT_INCONCLUSIVE
@@ -598,7 +598,7 @@ def _ci_verdict_check(root: Path, base: Optional[str]) -> int:
 
 
 def ci(cwd: Path, base: Optional[str] = None) -> int:
-    """`vs ci --base REF`: full gate, plus the committed-verdict check; 0 only if both pass."""
+    """`vr ci --base REF`: full gate, plus the committed-verdict check; 0 only if both pass."""
     try:
         root = patchid.repo_toplevel(cwd)
         cfg = verdict.load_config(root)
@@ -617,10 +617,10 @@ def ci(cwd: Path, base: Optional[str] = None) -> int:
     gate_word = {EXIT_PASS: "PASS", EXIT_FAIL: "FAIL", EXIT_INCONCLUSIVE: "INCONCLUSIVE"}.get(g_rc, "config error")
     if v_rc is None:
         print(
-            f"vs ci: Layer 1 full {gate_word}; verdict: not checked (storage=local) -- "
+            f"vr ci: Layer 1 full {gate_word}; verdict: not checked (storage=local) -- "
             "CI does not report this change as verified (D1)"
         )
     else:
         v_word = "PASS" if v_rc == EXIT_PASS else "INCONCLUSIVE"
-        print(f"vs ci: Layer 1 full {gate_word}; verdict {v_word} (storage=committed)")
+        print(f"vr ci: Layer 1 full {gate_word}; verdict {v_word} (storage=committed)")
     return rc

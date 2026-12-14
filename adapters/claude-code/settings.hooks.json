@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.verifystack/adapters/stop_hook.py\" --tool claude-code",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.verifyrig/adapters/stop_hook.py\" --tool claude-code",
             "timeout": 120
           }
         ]

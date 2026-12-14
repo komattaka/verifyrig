@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""S7 tokens, eval, honesty: grader isolation in run_replay.py, `vs revert-check`, read_when, honest wording."""
+"""S7 tokens, eval, honesty: grader isolation in run_replay.py, `vr revert-check`, read_when, honest wording."""
 
 from __future__ import annotations
 
@@ -21,9 +21,9 @@ sys.path.insert(0, str(KIT_ROOT / "scripts"))
 
 import run_replay  # noqa: E402
 import validate_kit  # noqa: E402
-from verifystack import revertcheck  # noqa: E402
+from verifyrig import revertcheck  # noqa: E402
 
-VS = KIT_ROOT / "scripts" / "vs.py"
+VR = KIT_ROOT / "scripts" / "vr.py"
 PY = sys.executable
 TASK = "Fix the rounding bug in src/rate.py.\nOnly this text is yours.\n"
 
@@ -31,15 +31,15 @@ AGENT = r'''
 import os, sys
 data = sys.stdin.read()
 Path = __import__("pathlib").Path
-Path(os.environ["VS_CAPTURE"]).write_text(data, encoding="utf-8")
-Path(os.environ["VS_CAPTURE"] + ".env").write_text(repr(sorted(os.environ.items())), encoding="utf-8")
+Path(os.environ["VR_CAPTURE"]).write_text(data, encoding="utf-8")
+Path(os.environ["VR_CAPTURE"] + ".env").write_text(repr(sorted(os.environ.items())), encoding="utf-8")
 Path("agent_was_here.txt").write_text("x", encoding="utf-8")
 '''
 
 GRADER = r'''
 import os, sys
 from pathlib import Path
-wt = Path(os.environ["VERIFYSTACK_TRIAL_WORKTREE"])
+wt = Path(os.environ["VERIFYRIG_TRIAL_WORKTREE"])
 assert wt.is_dir(), "trial worktree missing"
 assert (wt / "agent_was_here.txt").is_file(), "grader must run after the agent exited"
 assert Path.cwd().resolve() == Path(__file__).resolve().parent, "grader cwd must be the grader dir"
@@ -80,7 +80,7 @@ class ReplayIsolationTests(RepoCase):
             task=self.task,
         )
         kwargs.update(overrides)
-        with mock.patch.dict(os.environ, {"VS_CAPTURE": str(self.capture)}):
+        with mock.patch.dict(os.environ, {"VR_CAPTURE": str(self.capture)}):
             return run_replay.run_replay(**kwargs)
 
     def test_agent_stdin_is_only_the_task_and_grader_runs_after_in_its_own_dir(self) -> None:
@@ -90,7 +90,7 @@ class ReplayIsolationTests(RepoCase):
         self.assertEqual(self.capture.read_text(encoding="utf-8"), TASK)
         env_dump = Path(str(self.capture) + ".env").read_text(encoding="utf-8")
         self.assertNotIn(str(self.grader), env_dump, "the agent environment must not mention the grader dir")
-        self.assertNotIn("VERIFYSTACK_TRIAL_WORKTREE", env_dump)
+        self.assertNotIn("VERIFYRIG_TRIAL_WORKTREE", env_dump)
         self.assertNotIn("expected.txt", env_dump)
 
     def test_grader_failure_fails_the_trial(self) -> None:
@@ -171,7 +171,7 @@ class ReplayIsolationTests(RepoCase):
         (inside / "e.txt").write_text("1", encoding="utf-8")
         base = ["--repo-root", str(self.repo), "--commit", "HEAD", "--trials", "1", "--verify-cmd", self.verify_cmd,
                 "--agent-cmd", self.agent_cmd, "--task", str(self.task)]
-        with mock.patch.dict(os.environ, {"VS_CAPTURE": str(self.capture)}):
+        with mock.patch.dict(os.environ, {"VR_CAPTURE": str(self.capture)}):
             self.assertEqual(run_replay.main(base + ["--grader-dir", str(inside)]), 3)
             self.assertEqual(run_replay.main(base + ["--grader-dir", str(self.grader)]), 0)
 
@@ -207,7 +207,7 @@ class RevertCheckTests(RepoCase):
         self.cmd = [PY, "-m", "unittest", "discover", "-s", "tests"]
 
     def revert_check(self, *extra: str, cmd=None) -> subprocess.CompletedProcess:
-        return self.vs("revert-check", "--base", "main", *extra, "--test-cmd", *(cmd or self.cmd))
+        return self.vr("revert-check", "--base", "main", *extra, "--test-cmd", *(cmd or self.cmd))
 
     def test_passes_when_new_tests_fail_on_base(self) -> None:
         self.write("src/calc.py", self.FIXED)
@@ -252,7 +252,7 @@ class RevertCheckTests(RepoCase):
         self.write("tests/test_calc.py", self.TEST)
         self.commit("test")
         self.assertEqual(self.revert_check("--tests", "tests/nope.py").returncode, 3)
-        proc = self.vs("revert-check", "--base", "no-such-ref", "--test-cmd", *self.cmd)
+        proc = self.vr("revert-check", "--base", "no-such-ref", "--test-cmd", *self.cmd)
         self.assertEqual(proc.returncode, 3, proc.stdout + proc.stderr)
 
     def test_evaluate_table(self) -> None:
@@ -277,7 +277,7 @@ class RevertCheckTests(RepoCase):
 
 class HonestyAndReadWhenTests(unittest.TestCase):
     def kit_copy(self) -> Path:
-        tmp = Path(tempfile.mkdtemp(prefix="vs-s7-"))
+        tmp = Path(tempfile.mkdtemp(prefix="vr-s7-"))
         self.addCleanup(shutil.rmtree, str(tmp), True)
         dst = tmp / "kit"
         shutil.copytree(KIT_ROOT, dst, ignore=shutil.ignore_patterns(".git", "__pycache__"))
@@ -345,7 +345,7 @@ class HonestyAndReadWhenTests(unittest.TestCase):
     def test_validator_rejects_replay_command_that_points_at_the_rubric(self) -> None:
         kit = self.kit_copy()
         prof = kit / "profiles" / "codex.yaml"
-        text = prof.read_text(encoding="utf-8").replace("--task", "--prompt-file .verifystack/eval-benchmark.md --task")
+        text = prof.read_text(encoding="utf-8").replace("--task", "--prompt-file .verifyrig/eval-benchmark.md --task")
         prof.write_text(text, encoding="utf-8")
         self.assertTrue(any("eval benchmark" in e for e in validate_kit.check_profiles(kit)))
 
@@ -361,7 +361,7 @@ class HonestyAndReadWhenTests(unittest.TestCase):
         fm = validate_kit.extract_frontmatter(text)
         self.assertEqual(fm["enforcement"], "soft")
         self.assertIn("does not run or enforce mutation testing", text)
-        self.assertIn("vs revert-check", text)
+        self.assertIn("vr revert-check", text)
         readme = (KIT_ROOT / "README.md").read_text(encoding="utf-8")
         self.assertNotIn("100-point", readme)
         self.assertNotIn("physically block", readme)

@@ -20,11 +20,11 @@ from test_verdict import KIT_ROOT  # noqa: E402
 
 sys.path.insert(0, str(KIT_ROOT / "scripts"))
 
-from verifystack import findings, jsonschema_lite, profiles, runner, verdict  # noqa: E402
+from verifyrig import findings, jsonschema_lite, profiles, runner, verdict  # noqa: E402
 
 FORBIDDEN = ("const", "additionalProperties", "pattern", "$schema", "$id", "$defs", "anyOf", "oneOf", "allOf")
 DOC: Dict[str, Any] = {
-    "schema": "verifystack/findings@1",
+    "schema": "verifyrig/findings@1",
     "patch_id": "a" * 40,
     "verifier": {"tool": "t", "model": "m", "model_family": "f", "tier": "standard"},
     "coverage": {"paths_reviewed": ["a.py"], "categories_checked": ["correctness", "contract"]},
@@ -83,7 +83,7 @@ class GeminiSchemaTests(unittest.TestCase):
 
     def test_const_enum_and_nullable_are_translated(self) -> None:
         props = self.derived["properties"]
-        self.assertEqual(props["schema"], {"type": "string", "enum": ["verifystack/findings@1"]})
+        self.assertEqual(props["schema"], {"type": "string", "enum": ["verifyrig/findings@1"]})
         self.assertEqual(props["verifier"]["properties"]["tier"]["type"], "string")
         self.assertEqual(props["verifier"]["properties"]["tier"]["enum"], ["light", "standard", "high"])
         item = props["findings"]["items"]["properties"]
@@ -213,13 +213,13 @@ class VerifierSettingsTests(unittest.TestCase):
     def test_write_rule_for_the_probe_dir_only(self) -> None:
         import tempfile
         with tempfile.TemporaryDirectory() as td:
-            probe = Path(td) / ".verifystack-probe"
+            probe = Path(td) / ".verifyrig-probe"
             probe.mkdir()
             allow = json.loads(runner.verifier_settings([], [probe]))["permissions"]["allow"]
             self.assertIn(f"write_file({probe})", allow)
             self.assertIn(f"write_file({probe.resolve()})", allow)
             writes = [r for r in allow if r.startswith("write_file")]
-            self.assertTrue(all(r.endswith(".verifystack-probe)") for r in writes), writes)
+            self.assertTrue(all(r.endswith(".verifyrig-probe)") for r in writes), writes)
             self.assertTrue(all("*" not in r for r in writes), writes)
             self.assertNotIn("write_file", allow)  # never a bare tool
             self.assertNotIn(f"write_file({Path(td)})", allow)  # nothing covers the clone root

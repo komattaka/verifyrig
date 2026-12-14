@@ -1,12 +1,12 @@
 ---
 type: bundle
-title: "verifystack Knowledge Bundle"
-description: "Open Knowledge Format (OKF) index for verifystack principles, playbooks, and skills"
+title: "verifyrig Knowledge Bundle"
+description: "Open Knowledge Format (OKF) index for verifyrig principles, playbooks, and skills"
 audience: [reasoning, execution, researcher, verifier, human]
-read_when: "When browsing or indexing verifystack documents directly outside AGENTS.md"
+read_when: "When browsing or indexing verifyrig documents directly outside AGENTS.md"
 ---
 
-# verifystack Knowledge Bundle (`index.md`)
+# verifyrig Knowledge Bundle (`index.md`)
 
 Open Knowledge Format (OKF) entrypoint for direct discovery alongside the thin router ([AGENTS.md](AGENTS.md)).
 

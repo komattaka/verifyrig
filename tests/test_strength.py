@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""v0.7 §6: `vs verdict check` compares the verifier's actual model and effort, not only the tier labels."""
+"""v0.7 §6: `vr verdict check` compares the verifier's actual model and effort, not only the tier labels."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_verdict import RepoCase, _finding  # noqa: E402
 from validate_kit import validate_kit  # noqa: E402
-from verifystack import findings, profiles, runner, verdict  # noqa: E402
+from verifyrig import findings, profiles, runner, verdict  # noqa: E402
 
 PROFILE_NAMES = ("generic", "antigravity", "claude-code", "codex", "grok-build")
 
@@ -42,13 +42,13 @@ class StrengthCase(unittest.TestCase):
     """`strength_problems` on a plain directory holding only a profile (no git needed)."""
 
     def setUp(self) -> None:
-        self._tmp = tempfile.mkdtemp(prefix="vs-str-")
+        self._tmp = tempfile.mkdtemp(prefix="vr-str-")
         self.addCleanup(shutil.rmtree, self._tmp, True)
         self.root = Path(self._tmp)
 
     def install(self, text: Optional[str]) -> None:
         if text is not None:
-            path = self.root / ".verifystack" / "profile.yaml"
+            path = self.root / ".verifyrig" / "profile.yaml"
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text, encoding="utf-8")
 
@@ -145,7 +145,7 @@ class StrengthRankTests(StrengthCase):
         self.assertTrue(any("author mystery/high is not in verifier_strength" in p for p in self.problems(odd)))
 
     def test_a_launched_verifiers_family_is_the_runner_declared_one(self) -> None:
-        doc = _doc("high", {"model": "gpt-6.2-astra", "effort": "high", "model_family": "claude", "attested_by": "vs"},
+        doc = _doc("high", {"model": "gpt-6.2-astra", "effort": "high", "model_family": "claude", "attested_by": "vr"},
                    {"model": "opus", "effort": "high", "model_family": "claude"})
         doc["runner"] = {"model_family": "gpt", "tool": "claude-code"}  # D15: the runner config, not the verifier's claim
         self.assertEqual(self.problems(doc, launched={"model": "gpt-6.2-astra", "effort": "high"}), [])
@@ -182,7 +182,7 @@ class StrengthRankTests(StrengthCase):
         self.assertEqual(self.problems(ok), [])
 
     def test_the_profile_must_describe_the_tool_that_ran(self) -> None:
-        doc = _doc("standard", {"attested_by": "vs"})
+        doc = _doc("standard", {"attested_by": "vr"})
         doc["runner"] = {"tool": "codex", "model_family": "fam-v"}
         launched = {"model": "sonnet", "effort": "medium"}
         out = self.problems(doc, launched=launched)
@@ -192,7 +192,7 @@ class StrengthRankTests(StrengthCase):
         self.assertEqual(self.problems(doc, launched=launched), [])
 
     def test_an_attested_verifier_is_judged_by_what_vs_launched_not_by_its_claim(self) -> None:
-        doc = _doc("high", {"model": "opus", "effort": "max", "attested_by": "vs"}, {"model": "sonnet", "effort": "medium"})
+        doc = _doc("high", {"model": "opus", "effort": "max", "attested_by": "vr"}, {"model": "sonnet", "effort": "medium"})
         doc["runner"] = {"tool": "claude-code", "model_family": "fam-v"}
         out = self.problems(doc, launched={"model": None, "effort": None})
         self.assertTrue(any("verifier model is missing or was not passed" in p and "{effort}" in p for p in out), out)
@@ -237,7 +237,7 @@ class KitDefaultIntegrityTests(StrengthCase):
         return kit
 
     def test_an_edited_kit_default_with_a_matching_repository_profile_is_refused(self) -> None:
-        # the attack: raise a rank in .verifystack/profiles/ and mirror it in .verifystack/profile.yaml
+        # the attack: raise a rank in .verifyrig/profiles/ and mirror it in .verifyrig/profile.yaml
         inflated = _profile_text().replace("haiku: {low: light,", "haiku: {low: high,")
         kit = self.kit_copy("claude-code", inflated)
         doc = _doc("high", {"model": "haiku", "effort": "low"}, {"model": "haiku", "effort": "low"})
@@ -271,7 +271,7 @@ class KitDefaultIntegrityTests(StrengthCase):
             ok, errors = validate_kit(copy_root)
             self.assertFalse(ok)
             self.assertTrue(any("does not match profiles/codex.yaml" in e and '"codex": "' in e for e in errors), errors)
-            table = copy_root / "scripts" / "verifystack" / "profile_hashes.py"
+            table = copy_root / "scripts" / "verifyrig" / "profile_hashes.py"
             table.write_text(re.sub(r'^    "grok-build".*\n', "", table.read_text(encoding="utf-8"), flags=re.M), encoding="utf-8")
             ok, errors = validate_kit(copy_root)
             self.assertTrue(any("does not match profiles/grok-build.yaml" in e for e in errors), errors)
@@ -375,7 +375,7 @@ class ProfileFileTests(unittest.TestCase):
                     self.assertEqual(rank, tier, (name, other, tier))
 
     def test_structure_errors_are_reported(self) -> None:
-        base = profiles.validate(__import__("verifystack.miniyaml", fromlist=["loads"]).loads(_profile_text()))
+        base = profiles.validate(__import__("verifyrig.miniyaml", fromlist=["loads"]).loads(_profile_text()))
         self.assertEqual(base, [])
         for old, new, needle in (
             ("model_order: haiku < sonnet < opus", "model_order: haiku < haiku", "model_order"),
@@ -412,7 +412,7 @@ class ProfileFileTests(unittest.TestCase):
 
 
 class StrengthEndToEndTests(RepoCase):
-    """`vs verdict record` and `vs verdict check` in a repository with the kit default profile installed."""
+    """`vr verdict record` and `vr verdict check` in a repository with the kit default profile installed."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -426,7 +426,7 @@ class StrengthEndToEndTests(RepoCase):
         path = self.out / "strength.json"
         path.write_text(json.dumps(doc), encoding="utf-8")
         extra = ["--verifier-effort", effort] if effort is not None else []
-        return self.vs("verdict", "record", "--from", str(path), "--author-tool", "fake", "--author-model", "sonnet",
+        return self.vr("verdict", "record", "--from", str(path), "--author-tool", "fake", "--author-model", "sonnet",
                        "--author-tier", "standard", "--author-effort", "medium", *extra, "--base", "main")
 
     def test_a_strong_enough_verifier_passes_and_records_the_effort(self) -> None:
@@ -458,7 +458,7 @@ class StrengthEndToEndTests(RepoCase):
 
     def test_an_old_verdict_without_effort_is_inconclusive_with_a_clear_reason(self) -> None:
         self.assertEqual(self.record_with("sonnet", "medium").returncode, 0)
-        path = self.repo / ".verifystack" / "verdicts" / f"{self.patch_id()}.json"
+        path = self.repo / ".verifyrig" / "verdicts" / f"{self.patch_id()}.json"
         doc = json.loads(path.read_text(encoding="utf-8"))
         del doc["verifier"]["effort"]  # what a verdict recorded before v0.7 looks like
         del doc["author"]["effort"]
@@ -476,7 +476,7 @@ class StrengthEndToEndTests(RepoCase):
 
     def test_a_repository_override_that_raises_a_rank_is_refused_end_to_end(self) -> None:
         self.assertEqual(self.record_with("sonnet", "medium").returncode, 0)
-        profile = self.repo / ".verifystack" / "profile.yaml"
+        profile = self.repo / ".verifyrig" / "profile.yaml"
         profile.write_text(profile.read_text(encoding="utf-8").replace("haiku: {low: light,", "haiku: {low: high,"),
                            encoding="utf-8")
         chk = self.check()
@@ -498,11 +498,11 @@ class StrengthEndToEndTests(RepoCase):
         doc["verifier"].update(model=verifier[0], tier="high")
         path = self.out / "round.json"
         path.write_text(json.dumps(doc), encoding="utf-8")
-        return self.vs("verdict", "record", "--from", str(path), "--author-tool", "fake", "--author-model", author[0],
+        return self.vr("verdict", "record", "--from", str(path), "--author-tool", "fake", "--author-model", author[0],
                        "--author-tier", "high", "--author-effort", author[1], "--verifier-effort", verifier[1], "--base", "main")
 
     def test_earlier_rounds_are_recorded_and_bind_r4_at_high(self) -> None:
-        self.write(".verifystack/gates.json", b'{"quality_gate_commands": [], "verdict": {"high_risk_paths": ["src/**"]}}\n')
+        self.write(".verifyrig/gates.json", b'{"quality_gate_commands": [], "verdict": {"high_risk_paths": ["src/**"]}}\n')
         self.commit("high-risk paths")
         self.gate()
         proc = self.record_round(("opus", "max"), ("opus", "max"), [_finding(status="CONFIRMED", path="src/rate.py", line=1)])
@@ -520,7 +520,7 @@ class StrengthEndToEndTests(RepoCase):
         self.assertNotIn("below the round 1 author", self.out_text(proc))  # (still INCONCLUSIVE: self-attested at high)
 
     def test_an_unreadable_verdict_file_is_an_unknown_earlier_round_unless_it_names_another_branch(self) -> None:
-        vdir = self.repo / ".verifystack" / "verdicts"
+        vdir = self.repo / ".verifyrig" / "verdicts"
         vdir.mkdir(parents=True, exist_ok=True)
         (vdir / "junk.json").write_text("{not json", encoding="utf-8")  # branch unknown: counted
         (vdir / "mine.json").write_text('{"branch": "feature"}', encoding="utf-8")  # unreadable, this branch: counted
@@ -532,10 +532,10 @@ class StrengthEndToEndTests(RepoCase):
                          [dict(unknown, unreadable="junk.json"), dict(unknown, unreadable="mine.json")])
 
     def test_an_unreadable_file_is_named_at_high_and_a_detached_head_is_inconclusive(self) -> None:
-        self.write(".verifystack/gates.json", b'{"quality_gate_commands": [], "verdict": {"high_risk_paths": ["src/**"]}}\n')
+        self.write(".verifyrig/gates.json", b'{"quality_gate_commands": [], "verdict": {"high_risk_paths": ["src/**"]}}\n')
         self.commit("high-risk paths")
         self.gate()
-        vdir = self.repo / ".verifystack" / "verdicts"
+        vdir = self.repo / ".verifyrig" / "verdicts"
         vdir.mkdir(parents=True, exist_ok=True)
         (vdir / "junk.json").write_text("{not json", encoding="utf-8")
         proc = self.record_round(("opus", "high"), ("opus", "high"))
@@ -549,7 +549,7 @@ class StrengthEndToEndTests(RepoCase):
         self.assertIn("detached HEAD", self.out_text(proc))
 
     def test_check_recomputes_the_earlier_rounds(self) -> None:
-        self.write(".verifystack/gates.json", b'{"quality_gate_commands": [], "verdict": {"high_risk_paths": ["src/**"]}}\n')
+        self.write(".verifyrig/gates.json", b'{"quality_gate_commands": [], "verdict": {"high_risk_paths": ["src/**"]}}\n')
         self.commit("high-risk paths")
         self.gate()
         self.record_round(("opus", "max"), ("opus", "max"), [_finding(status="CONFIRMED", path="src/rate.py", line=1)])
@@ -557,7 +557,7 @@ class StrengthEndToEndTests(RepoCase):
         self.commit("fix")
         self.gate()
         self.record_round(("sonnet", "medium"), ("opus", "high"))
-        path = self.repo / ".verifystack" / "verdicts" / f"{self.patch_id()}.json"
+        path = self.repo / ".verifyrig" / "verdicts" / f"{self.patch_id()}.json"
         doc = json.loads(path.read_text(encoding="utf-8"))
         doc["earlier_authors"] = []  # hide the strong round
         path.write_text(json.dumps(doc), encoding="utf-8")
@@ -566,9 +566,9 @@ class StrengthEndToEndTests(RepoCase):
         self.assertIn("stored earlier_authors does not match", self.out_text(chk))
 
     def test_the_review_flags_carry_effort(self) -> None:
-        help_text = self.out_text(self.vs("review", "--help"))
+        help_text = self.out_text(self.vr("review", "--help"))
         self.assertIn("--author-effort", help_text)
-        record_help = self.out_text(self.vs("verdict", "record", "--help"))
+        record_help = self.out_text(self.vr("verdict", "record", "--help"))
         self.assertIn("--author-effort", record_help)
         self.assertIn("--verifier-effort", record_help)
 

@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 .verifystack/adapters/stop_hook.py --tool codex",
+            "command": "python3 .verifyrig/adapters/stop_hook.py --tool codex",
             "timeout": 120
           }
         ]

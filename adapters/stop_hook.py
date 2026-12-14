@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """End-of-turn hook adapter for every tool (design v0.5 §3.4, D7). Convenience only.
 
-    python3 .verifystack/adapters/stop_hook.py --tool <claude-code|codex|grok-build|antigravity> [--block]
+    python3 .verifyrig/adapters/stop_hook.py --tool <claude-code|codex|grok-build|antigravity> [--block]
 
-It runs `vs status --json` and prints the verdict state as a reminder in the shape the
+It runs `vr status --json` and prints the verdict state as a reminder in the shape the
 tool expects. Non-blocking by default: it always lets the turn end. `--block` is an
 explicit opt-in that asks the agent to keep working while the current patch-id has no
 valid PASS verdict; a blocking end-of-turn hook forces a review every turn and burns
-tokens, so prefer the git hooks and `vs ci`, which are the guarantee. The logic is the
+tokens, so prefer the git hooks and `vr ci`, which are the guarantee. The logic is the
 same for every tool; only the output shape differs.
 """
 
@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
 TOOLS = ("claude-code", "codex", "grok-build", "antigravity")
-VS = Path(__file__).resolve().parent.parent / "scripts" / "vs.py"
+VR = Path(__file__).resolve().parent.parent / "scripts" / "vr.py"
 OK_STATES = ("pass", "empty")
 AGY_BLOCKABLE_REASONS = (None, "NO_TOOL_CALL")
 
@@ -40,7 +40,7 @@ def _status(cwd: Optional[str] = None) -> Dict[str, Any]:
     run_cwd = str(cwd) if isinstance(cwd, str) and cwd.strip() and Path(cwd).is_dir() else None
     try:
         proc = subprocess.run(
-            [sys.executable, str(VS), "status", "--json"],
+            [sys.executable, str(VR), "status", "--json"],
             cwd=run_cwd,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
@@ -52,21 +52,21 @@ def _status(cwd: Optional[str] = None) -> Dict[str, Any]:
         if isinstance(state, dict) and isinstance(state.get("state"), str):
             return state
     except Exception as exc:  # noqa: BLE001 - unknown, never pass
-        return {"state": "unknown", "problems": [f"vs status failed: {exc}"], "next": []}
-    return {"state": "unknown", "problems": ["vs status gave no state"], "next": []}
+        return {"state": "unknown", "problems": [f"vr status failed: {exc}"], "next": []}
+    return {"state": "unknown", "problems": ["vr status gave no state"], "next": []}
 
 
 def message(state: Dict[str, Any]) -> str:
     word = state.get("state", "unknown")
     pid = str(state.get("patch_id") or "?")[:12]
     if word == "pass":
-        return f"verifystack: verdict PASS for patch-id {pid}"
+        return f"verifyrig: verdict PASS for patch-id {pid}"
     if word == "empty":
-        return "verifystack: nothing to verify"
+        return "verifyrig: nothing to verify"
     nxt = state.get("next") or []
     hint = f" Next: {nxt[0]} && {nxt[1]}" if len(nxt) > 1 else ""
     why = (state.get("problems") or [""])[0]
-    return f"verifystack: no valid PASS verdict for patch-id {pid} ({word}{': ' + why if why else ''}).{hint}"
+    return f"verifyrig: no valid PASS verdict for patch-id {pid} ({word}{': ' + why if why else ''}).{hint}"
 
 
 def render(tool: str, state: Dict[str, Any], block: bool, payload: Dict[str, Any]) -> Tuple[str, str, int]:

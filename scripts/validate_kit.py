@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Self-integrity validator for verifystack (stdlib only).
+Self-integrity validator for verifyrig (stdlib only).
 
 Verifies:
 1. AGENTS.md exists and stays strictly under the 90 line router budget.
@@ -44,7 +44,7 @@ FORBIDDEN_MODEL_PATTERN = re.compile(
 )
 MD_LINK_PATTERN = re.compile(r"(?<!!)\[[^\]]+\]\(([^)]+)\)")
 CODE_FENCE_PATTERN = re.compile(r"```.*?```", re.DOTALL)
-SCRIPT_REF_PATTERN = re.compile(r"(?<![A-Za-z0-9_.-])(?:\.verifystack/)?(scripts/[A-Za-z0-9_./<>-]+)")
+SCRIPT_REF_PATTERN = re.compile(r"(?<![A-Za-z0-9_.-])(?:\.verifyrig/)?(scripts/[A-Za-z0-9_./<>-]+)")
 _PLACEHOLDER_CHARS = ("<", ">", "{", "}", "*")
 
 
@@ -141,7 +141,7 @@ def check_markdown_links(kit_root: Path) -> list[str]:
 def _profile_structure_errors(kit_root: Path, pf: Path, text: str) -> list[str]:
     """Parse a profile with the core's miniyaml and validate tiers, roles, cross_family, orchestration."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from verifystack import miniyaml, profiles
+    from verifyrig import miniyaml, profiles
 
     rel = pf.relative_to(kit_root)
     try:
@@ -177,18 +177,18 @@ def _strength_kit_errors(data: object, profiles: object) -> list[str]:
 
 
 def check_profile_hashes(kit_root: Path) -> list[str]:
-    """``scripts/verifystack/profile_hashes.py`` must hold the sha256 of every shipped profile (v0.7 §6)."""
+    """``scripts/verifyrig/profile_hashes.py`` must hold the sha256 of every shipped profile (v0.7 §6)."""
     import runpy
 
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from verifystack import profiles
+    from verifyrig import profiles
 
-    table_file = kit_root / "scripts" / "verifystack" / "profile_hashes.py"
+    table_file = kit_root / "scripts" / "verifyrig" / "profile_hashes.py"
     if not table_file.is_file():
-        return ["scripts/verifystack/profile_hashes.py is missing"]
+        return ["scripts/verifyrig/profile_hashes.py is missing"]
     recorded = runpy.run_path(str(table_file)).get("PROFILE_SHA256")
     if not isinstance(recorded, dict):
-        return ["scripts/verifystack/profile_hashes.py must define PROFILE_SHA256 as a dict"]
+        return ["scripts/verifyrig/profile_hashes.py must define PROFILE_SHA256 as a dict"]
     errors: list[str] = []
     seen = set()
     for pf in sorted((kit_root / "profiles").glob("*.yaml")):
@@ -348,7 +348,7 @@ REQUIRED_SCHEMAS = ("findings.schema.json", "verdict.schema.json", "runner-attes
 
 def check_schemas(kit_root: Path) -> list[str]:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from verifystack import jsonschema_lite
+    from verifyrig import jsonschema_lite
 
     errors: list[str] = []
     schemas_dir = kit_root / "schemas"
@@ -365,7 +365,7 @@ def check_schemas(kit_root: Path) -> list[str]:
 
 ADAPTER_TOOLS = ("claude-code", "codex", "grok-build", "antigravity")
 ADAPTER_HOOK_FILE = {"claude-code": "settings.hooks.json"}
-VERIFIER_AGENT = "verifystack-verifier"
+VERIFIER_AGENT = "verifyrig-verifier"
 
 
 def _hook_commands(node: object) -> list[dict]:
@@ -392,7 +392,7 @@ def _agent_description(path: Path) -> str:
 
 def check_adapters(kit_root: Path) -> list[str]:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from verifystack import runner, verdict
+    from verifyrig import runner, verdict
 
     base = kit_root / "adapters"
     if not base.is_dir():
@@ -465,21 +465,21 @@ def validate_kit(kit_root: Path) -> tuple[bool, list[str]]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Validate verifystack integrity")
+    parser = argparse.ArgumentParser(description="Validate verifyrig integrity")
     parser.add_argument(
         "--kit-root",
         type=Path,
         default=Path(__file__).resolve().parent.parent,
-        help="Path to verifystack root directory",
+        help="Path to verifyrig root directory",
     )
     args = parser.parse_args(argv)
 
     root = args.kit_root.resolve()
     ok, errors = validate_kit(root)
     if ok:
-        print(f"[PASS] verifystack integrity verified cleanly at {root}")
+        print(f"[PASS] verifyrig integrity verified cleanly at {root}")
         return 0
-    print(f"[FAIL] verifystack validation found {len(errors)} error(s):")
+    print(f"[FAIL] verifyrig validation found {len(errors)} error(s):")
     for err in errors:
         print(f"  - {err}")
     return 1

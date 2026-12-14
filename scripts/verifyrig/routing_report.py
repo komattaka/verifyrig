@@ -1,4 +1,4 @@
-"""`vs routing report`: read-only metrics over the routing telemetry (design v0.7 §5, rollout step 2).
+"""`vr routing report`: read-only metrics over the routing telemetry (design v0.7 §5, rollout step 2).
 
 The chain and the schema are verified first (``routing.load_store``): a broken chain or an invalid line is
 exit 2 and prints nothing else. A missing store is an empty report (exit 0).
@@ -32,7 +32,7 @@ Metrics (each states its denominator)
   merged or past that age. Younger unmerged changes are still open and excluded (counted).
 * ``escape_rate``: mature merged changes with an ``escape`` line / mature merged changes. Mature means the latest
   merge line is older than ``lag_days`` and every merge line has ``escape_detection: active``. The merge line's
-  own ``created_at`` is the merge time. Known limit: that is the local clock of whoever ran ``vs routing link``
+  own ``created_at`` is the merge time. Known limit: that is the local clock of whoever ran ``vr routing link``
   (the moment it saw the merge, so normally late and therefore conservative), not the commit time, and the chain does
   not authenticate it: a skewed or hand-set clock moves a change in or out of maturity. ``escape_detection`` is
   ``active`` only when an escape writer is configured (see ``routing.escape_detection_active``); otherwise the
@@ -53,7 +53,7 @@ cell alone in its tier gets the flat-prior interval. A metric with fewer than 20
 ``insufficient``.
 Weighted counts are fractional; the Beta functions accept them.
 
-Each cell also shows the split by ``attested_by`` (self, vs, mixed) and by ``exploration`` (true, false).
+Each cell also shows the split by ``attested_by`` (self, vr, mixed) and by ``exploration`` (true, false).
 """
 
 from __future__ import annotations
@@ -69,7 +69,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from . import decisions, patchid, profiles, routing
 from .decisions import StoreError
 
-REPORT_SCHEMA = "verifystack/routing-report@1"
+REPORT_SCHEMA = "verifyrig/routing-report@1"
 PRIOR_STRENGTH = 5.0
 MIN_N = 20
 COST_UNRELIABLE_SHARE = 0.20
@@ -382,7 +382,7 @@ class Group:
         self.unknown_escape = 0.0
         self.rw = self.rw2 = self.rw_n = 0.0
         self.cost_known_w = self.cost_total = self.cost_merged = self.merged_w = 0.0
-        self.attested = {"self": 0.0, "vs": 0.0, "mixed": 0.0, "none": 0.0}
+        self.attested = {"self": 0.0, "vr": 0.0, "mixed": 0.0, "none": 0.0}
         self.exploration = {"true": 0.0, "false": 0.0}
 
 
@@ -765,7 +765,7 @@ def render_text(report: Dict[str, Any]) -> str:
 
 
 def run(cwd: Path, args: Any) -> int:
-    """`vs routing report`: exit 0 (also when empty), 2 for a broken chain, an invalid line or an unreadable store."""
+    """`vr routing report`: exit 0 (also when empty), 2 for a broken chain, an invalid line or an unreadable store."""
     root = patchid.repo_toplevel(cwd)
     for name in ("window_days", "lag_days", "abandon_days"):
         value = getattr(args, name)
@@ -774,10 +774,10 @@ def run(cwd: Path, args: Any) -> int:
     try:
         report = build_report(root, decisions.utc_now(), args.window_days, args.lag_days, args.abandon_days)
     except StoreError as exc:
-        sys.stderr.write(f"vs routing report: INCONCLUSIVE: {routing.STORE_RELPATH.as_posix()} {exc} (no report is printed)\n")
+        sys.stderr.write(f"vr routing report: INCONCLUSIVE: {routing.STORE_RELPATH.as_posix()} {exc} (no report is printed)\n")
         return EXIT_BROKEN
     except routing.RoutingError as exc:
-        sys.stderr.write(f"vs routing report: INCONCLUSIVE: {exc}\n")
+        sys.stderr.write(f"vr routing report: INCONCLUSIVE: {exc}\n")
         return EXIT_BROKEN
     if args.json:
         print(json.dumps(report, indent=2, sort_keys=True))

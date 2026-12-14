@@ -11,13 +11,13 @@ tiers:  # ordered low -> high; names fixed by the kit
   standard: {model: gemini-4-neon-medium, effort: medium}
   high: {model: gemini-4-neon-high, effort: high}
 
-# Verifier strength (design v0.7 §6). `vs verdict check` maps the verifier's actual model/effort
+# Verifier strength (design v0.7 §6). `vr verdict check` maps the verifier's actual model/effort
 # through verifier_strength to a tier rank (light < standard < high) and refuses a verifier below
 # the required tier; at the `high` tier it also refuses one below the author on model_order and
 # effort_order (R4). A model/effort that is not listed is unknown (INCONCLUSIVE, never a pass).
 # Other families are listed so a cross-family verifier (R5) can be compared. A repository's
-# .verifystack/profile.yaml may only lower a rank here: adding an entry or raising a rank is a
-# verifier change (trace-eval Mode B and a decision) and `vs verdict check` refuses it.
+# .verifyrig/profile.yaml may only lower a rank here: adding an entry or raising a rank is a
+# verifier change (trace-eval Mode B and a decision) and `vr verdict check` refuses it.
 model_order: gemini-4-hydrogen-low < gemini-4-neon-medium < gemini-4-neon-high
 effort_order: low < medium < high < xhigh < max
 verifier_strength:
@@ -59,5 +59,5 @@ parallelism:
 replay_execution:
   mode: subagent_or_workflow_fanout
   isolation: "Independent invoke_subagent(Workspace='share') or run_workflow parallel fan-out against pinned snapshots with zero cross-trial memory"
-  recommended_command: "python3 .verifystack/scripts/run_replay.py --commit <pinned_commit> --task .verifystack/eval/tasks/<id>.md --grader-dir <dir-outside-the-repo> --verify-cmd \"<grader command>\" --agent-cmd \"<script that sends stdin to a fresh subagent run and waits>\""
+  recommended_command: "python3 .verifyrig/scripts/run_replay.py --commit <pinned_commit> --task .verifyrig/eval/tasks/<id>.md --grader-dir <dir-outside-the-repo> --verify-cmd \"<grader command>\" --agent-cmd \"<script that sends stdin to a fresh subagent run and waits>\""
   fallback: "Launch fresh subagent conversations per pinned worktree/share; give each only the task text and keep graders outside the repository"

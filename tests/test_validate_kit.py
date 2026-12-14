@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Verification & Mutation-Kill test suite for verifystack (stdlib unittest).
+Verification & Mutation-Kill test suite for verifyrig (stdlib unittest).
 """
 
 from __future__ import annotations
@@ -57,10 +57,10 @@ def _init_git_repo(repo: Path) -> None:
     subprocess.run(["git", "config", "user.name", "CI"], cwd=repo, check=True, capture_output=True)
 
 
-class VerifyStackTests(unittest.TestCase):
+class VerifyRigTests(unittest.TestCase):
     def test_live_kit_passes_integrity_validator(self) -> None:
         ok, errors = validate_kit(KIT_ROOT)
-        self.assertTrue(ok, f"Expected live verifystack to pass, errors: {errors}")
+        self.assertTrue(ok, f"Expected live verifyrig to pass, errors: {errors}")
 
     def test_installer_dry_run_and_non_destructive_ledger_preservation(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -74,19 +74,19 @@ class VerifyStackTests(unittest.TestCase):
             ledger.write_text(custom_ledger_content, encoding="utf-8")
 
             dry = install_into_repo(KIT_ROOT, repo, profile="antigravity", skills_dir=".agents/skills", dry_run=True)
-            self.assertFalse((repo / ".verifystack").exists(), "dry-run must not write files")
+            self.assertFalse((repo / ".verifyrig").exists(), "dry-run must not write files")
             self.assertIn("docs/decisions/decision-ledger.md", dry["preserved"])
 
             installed = install_into_repo(KIT_ROOT, repo, profile="claude-code", dry_run=False)
-            self.assertTrue((repo / ".verifystack" / "AGENTS.md").is_file())
-            self.assertTrue((repo / ".verifystack" / "profile.yaml").is_file())
-            self.assertIn("claude-code", (repo / ".verifystack" / "profile.yaml").read_text(encoding="utf-8"))
+            self.assertTrue((repo / ".verifyrig" / "AGENTS.md").is_file())
+            self.assertTrue((repo / ".verifyrig" / "profile.yaml").is_file())
+            self.assertIn("claude-code", (repo / ".verifyrig" / "profile.yaml").read_text(encoding="utf-8"))
             self.assertEqual(ledger.read_text(encoding="utf-8"), custom_ledger_content)
             self.assertIn("docs/decisions/decision-ledger.md", installed["preserved"])
 
-            # Installed .verifystack/ must pass full validate_kit with zero broken links!
-            ok_vs, errs_vs = validate_kit(repo / ".verifystack")
-            self.assertTrue(ok_vs, f"Expected installed .verifystack/ links & schema to validate: {errs_vs}")
+            # Installed .verifyrig/ must pass full validate_kit with zero broken links!
+            ok_vr, errs_vr = validate_kit(repo / ".verifyrig")
+            self.assertTrue(ok_vr, f"Expected installed .verifyrig/ links & schema to validate: {errs_vr}")
 
             _init_git_repo(repo)
             ok, score, _ = quality_gate_mod.evaluate_gate(repo, static_only=True)
@@ -114,7 +114,7 @@ class VerifyStackTests(unittest.TestCase):
 
             synced_verify = repo / ".agents" / "skills" / "verify" / "SKILL.md"
             self.assertTrue(synced_verify.is_file())
-            self.assertIn("../../.verifystack/principles/prove-it-works.md", synced_verify.read_text(encoding="utf-8"))
+            self.assertIn("../../.verifyrig/principles/prove-it-works.md", synced_verify.read_text(encoding="utf-8"))
             broken_links = check_markdown_links(repo)
             self.assertEqual(broken_links, [], f"Broken synced skill links detected: {broken_links}")
 
@@ -171,7 +171,7 @@ class VerifyStackTests(unittest.TestCase):
             subprocess.run(["git", "commit", "-m", "base"], cwd=repo, check=True, capture_output=True)
 
             # Adding pre-commit.template.py (which defines '--no-verify' detector regexes) must NOT fail
-            hooks_dir = repo / ".verifystack" / "templates"
+            hooks_dir = repo / ".verifyrig" / "templates"
             hooks_dir.mkdir(parents=True)
             shutil.copy2(KIT_ROOT / "templates" / "pre-commit.template.py", hooks_dir / "pre-commit.template.py")
             subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True)
@@ -276,11 +276,11 @@ class VerifyStackTests(unittest.TestCase):
             synced_te = repo / ".agents" / "skills" / "trace-eval" / "SKILL.md"
             self.assertTrue(synced_te.is_file(), "Expected trace-eval/SKILL.md to sync into .agents/skills/")
             text = synced_te.read_text(encoding="utf-8")
-            self.assertIn("../../.verifystack/templates/eval-benchmark.template.md", text)
+            self.assertIn("../../.verifyrig/templates/eval-benchmark.template.md", text)
             verify_text = (repo / ".agents" / "skills" / "verify" / "SKILL.md").read_text(encoding="utf-8")
-            self.assertIn("../../.verifystack/templates/verifier-brief.md", verify_text)
-            self.assertIn("../../.verifystack/schemas/findings.schema.json", verify_text)
-            self.assertFalse((repo / ".verifystack" / "templates" / "action-trace.template.md").exists())
+            self.assertIn("../../.verifyrig/templates/verifier-brief.md", verify_text)
+            self.assertIn("../../.verifyrig/schemas/findings.schema.json", verify_text)
+            self.assertFalse((repo / ".verifyrig" / "templates" / "action-trace.template.md").exists())
             self.assertEqual(check_markdown_links(repo), [])
 
     def test_mutation_kill_profile_missing_replay_execution(self) -> None:
@@ -323,7 +323,7 @@ class VerifyStackTests(unittest.TestCase):
             (repo / "docs" / "decisions" / "decision-ledger.md").write_text(custom_ledger, encoding="utf-8")
 
             dry = init_project(KIT_ROOT, repo, profile="generic", dry_run=True)
-            self.assertFalse((repo / ".verifystack").exists(), "dry-run must not write .verifystack")
+            self.assertFalse((repo / ".verifyrig").exists(), "dry-run must not write .verifyrig")
             self.assertIn("Python", dry["detected"]["stacks"])
             self.assertIn("TypeScript / Node.js", dry["detected"]["stacks"])
 
@@ -334,7 +334,7 @@ class VerifyStackTests(unittest.TestCase):
                 custom_ledger,
             )
 
-            brief = (repo / ".verifystack" / "onboarding-brief.md").read_text(encoding="utf-8")
+            brief = (repo / ".verifyrig" / "onboarding-brief.md").read_text(encoding="utf-8")
             self.assertIn("python -m pytest -q", brief)
             self.assertIn("ruff check .", brief)
             self.assertIn("npm test", brief)
@@ -343,10 +343,10 @@ class VerifyStackTests(unittest.TestCase):
             self.assertNotIn("agy ", brief)
             self.assertNotIn("claude ", brief.replace("claude-code", ""))
             self.assertIn("N = 10–15", brief)
-            self.assertIn(".verifystack/onboarding-brief.md", real["written_files"])
+            self.assertIn(".verifyrig/onboarding-brief.md", real["written_files"])
 
-            ok_vs, errs_vs = validate_kit(repo / ".verifystack")
-            self.assertTrue(ok_vs, f"Expected installed .verifystack to pass validate_kit: {errs_vs}")
+            ok_vr, errs_vr = validate_kit(repo / ".verifyrig")
+            self.assertTrue(ok_vr, f"Expected installed .verifyrig to pass validate_kit: {errs_vr}")
             self.assertEqual(check_markdown_links(repo), [])
 
     def test_init_project_detects_go_and_preserves_existing_gates_json(self) -> None:
@@ -359,7 +359,7 @@ class VerifyStackTests(unittest.TestCase):
 
             first = init_project(KIT_ROOT, repo, profile="generic", write_gates=True, dry_run=False)
             self.assertEqual(first["detected"]["existing_governance"], [])
-            gates_file = repo / ".verifystack" / "gates.json"
+            gates_file = repo / ".verifyrig" / "gates.json"
             self.assertTrue(gates_file.is_file())
             gates_data = json.loads(gates_file.read_text(encoding="utf-8"))
             self.assertIn(["go", "test", "./..."], gates_data["quality_gate_commands"])
@@ -370,10 +370,10 @@ class VerifyStackTests(unittest.TestCase):
             gates_file.write_text(custom_gates, encoding="utf-8")
             second = init_project(KIT_ROOT, repo, profile="generic", write_gates=True, dry_run=False)
             self.assertEqual(gates_file.read_text(encoding="utf-8"), custom_gates)
-            self.assertIn(".verifystack/gates.json", second["install_plan"]["preserved"])
+            self.assertIn(".verifyrig/gates.json", second["install_plan"]["preserved"])
 
     def test_init_project_without_a_remote_enforces_at_commit(self) -> None:
-        from verifystack import verdict
+        from verifyrig import verdict
 
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         with tempfile.TemporaryDirectory() as tmp:
@@ -383,7 +383,7 @@ class VerifyStackTests(unittest.TestCase):
             subprocess.run(["git", "init", "-q", str(repo)], check=True, env=env)
             res = init_project(KIT_ROOT, repo, profile="generic", write_gates=True, dry_run=False)
             self.assertIs(res["detected"]["git_remote"], False)
-            gates = json.loads((repo / ".verifystack" / "gates.json").read_text(encoding="utf-8"))
+            gates = json.loads((repo / ".verifyrig" / "gates.json").read_text(encoding="utf-8"))
             self.assertEqual(gates["verdict"], {"enforce_at": "commit"})
             self.assertNotIn("base", gates["verdict"])  # never a guessed base
             self.assertEqual(verdict.load_config(repo).enforce_at, "commit")
@@ -397,7 +397,7 @@ class VerifyStackTests(unittest.TestCase):
             subprocess.run(["git", "-C", str(other), "remote", "add", "origin", str(repo)], check=True, env=env)
             res = init_project(KIT_ROOT, other, profile="generic", write_gates=True, dry_run=False)
             self.assertIs(res["detected"]["git_remote"], True)
-            gates = json.loads((other / ".verifystack" / "gates.json").read_text(encoding="utf-8"))
+            gates = json.loads((other / ".verifyrig" / "gates.json").read_text(encoding="utf-8"))
             self.assertNotIn("verdict", gates)
 
     def test_verifier_brief_has_the_adversarial_procedure(self) -> None:
@@ -451,9 +451,9 @@ class VerifyStackTests(unittest.TestCase):
             self.assertIn("Deferred Until Needed", light_brief)
             self.assertIn("Status: Deferred (Light Tier)", light_brief)
             self.assertNotIn("claude ", light_brief.replace("claude-code", ""))
-            self.assertTrue((repo / ".verifystack" / "templates" / "eval-benchmark.template.md").is_file())
-            ok_vs, errs_vs = validate_kit(repo / ".verifystack")
-            self.assertTrue(ok_vs, f"Expected installed .verifystack to pass validate_kit: {errs_vs}")
+            self.assertTrue((repo / ".verifyrig" / "templates" / "eval-benchmark.template.md").is_file())
+            ok_vr, errs_vr = validate_kit(repo / ".verifyrig")
+            self.assertTrue(ok_vr, f"Expected installed .verifyrig to pass validate_kit: {errs_vr}")
             self.assertEqual(check_markdown_links(repo), [])
 
             with self.assertRaises(ValueError):
@@ -493,8 +493,8 @@ class VerifyStackTests(unittest.TestCase):
                 brief = init_project(KIT_ROOT, repo, profile="generic", tier=tier, dry_run=True)["brief_markdown"]
                 self.assertIn("### Detected Domain Verification Signals", brief)
                 self.assertIn("`api/openapi.yaml`", brief)
-                self.assertIn(".verifystack/scripts/vs.py gate --fast", brief)
-                self.assertIn(".verifystack/scripts/vs.py gate --full", brief)
+                self.assertIn(".verifyrig/scripts/vr.py gate --fast", brief)
+                self.assertIn(".verifyrig/scripts/vr.py gate --full", brief)
                 self.assertIn('"kind": "e2e"', brief)
                 self.assertIn('"changed_glob"', brief)
                 self.assertIn('"tier": "fast"', brief)
@@ -503,7 +503,7 @@ class VerifyStackTests(unittest.TestCase):
 
     def test_onboarding_prompt_matches_the_current_cli_and_gate_format(self) -> None:
         text = (KIT_ROOT / "templates" / "onboarding-prompt.md").read_text(encoding="utf-8")
-        for phrase in ("vs.py gate --fast", "vs.py gate --full", "decision add --from", "`changed_glob`", "`kind`",
+        for phrase in ("vr.py gate --fast", "vr.py gate --full", "decision add --from", "`changed_glob`", "`kind`",
                        "add it at the first major feature"):
             self.assertIn(phrase, text)
         self.assertNotIn("--repo-root", text)
@@ -527,7 +527,7 @@ class VerifyStackTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "base"], cwd=repo, check=True, capture_output=True)
 
-            gates_dir = repo / ".verifystack"
+            gates_dir = repo / ".verifyrig"
             gates_dir.mkdir()
             gates_path = gates_dir / "gates.json"
             gates_path.write_text(
@@ -594,8 +594,8 @@ class VerifyStackTests(unittest.TestCase):
         repo.mkdir()
         (repo / "docs" / "decisions").mkdir(parents=True)
         shutil.copy2(KIT_ROOT / "templates" / "decision-ledger.md", repo / "docs" / "decisions" / "decision-ledger.md")
-        (repo / ".verifystack").mkdir()
-        (repo / ".verifystack" / "gates.json").write_text(json.dumps({"quality_gate_commands": commands}), encoding="utf-8")
+        (repo / ".verifyrig").mkdir()
+        (repo / ".verifyrig" / "gates.json").write_text(json.dumps({"quality_gate_commands": commands}), encoding="utf-8")
         _init_git_repo(repo)
         subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True)
         subprocess.run(["git", "commit", "-m", "base"], cwd=repo, check=True, capture_output=True)
@@ -642,7 +642,7 @@ class VerifyStackTests(unittest.TestCase):
                 gate = next(c for c in checks if c.name == "gate_cmd_1")
                 self.assertIn("executed 0 tests", gate.detail)
 
-                (repo / ".verifystack" / "gates.json").write_text(
+                (repo / ".verifyrig" / "gates.json").write_text(
                     json.dumps({"quality_gate_commands": [{"command": ["pytest", "-q"], "allow_zero_tests": True}]}),
                     encoding="utf-8",
                 )
@@ -771,16 +771,16 @@ class VerifyStackTests(unittest.TestCase):
             existing_gate.write_text("# existing project gate\n", encoding="utf-8")
 
             res = install_into_repo(fake_kit, repo, profile="antigravity", skills_dir=".agents/skills", dry_run=False)
-            self.assertFalse((repo / ".verifystack" / "quality_gate.py").exists())
+            self.assertFalse((repo / ".verifyrig" / "quality_gate.py").exists())
             self.assertIn("services/eval/scripts/quality_gate.py", res["preserved"])
-            self.assertTrue((repo / ".verifystack" / "scripts" / "preflight.py").is_file())
-            self.assertTrue((repo / ".verifystack" / "scripts" / "run_replay.py").is_file())
-            self.assertTrue((repo / ".verifystack" / "scripts" / "replay_report.py").is_file())
-            leaked_pyc = list((repo / ".verifystack").rglob("*.pyc")) + list((repo / ".verifystack").rglob("__pycache__"))
+            self.assertTrue((repo / ".verifyrig" / "scripts" / "preflight.py").is_file())
+            self.assertTrue((repo / ".verifyrig" / "scripts" / "run_replay.py").is_file())
+            self.assertTrue((repo / ".verifyrig" / "scripts" / "replay_report.py").is_file())
+            leaked_pyc = list((repo / ".verifyrig").rglob("*.pyc")) + list((repo / ".verifyrig").rglob("__pycache__"))
             self.assertEqual(leaked_pyc, [])
 
-            ok_vs, errs_vs = validate_kit(repo / ".verifystack")
-            self.assertTrue(ok_vs, f"Expected installed .verifystack to pass validate_kit: {errs_vs}")
+            ok_vr, errs_vr = validate_kit(repo / ".verifyrig")
+            self.assertTrue(ok_vr, f"Expected installed .verifyrig to pass validate_kit: {errs_vr}")
 
     def test_preflight_detects_hub_references_tests_and_active_ledger_only(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -853,12 +853,12 @@ class VerifyStackTests(unittest.TestCase):
         import contextlib
         import io
         import run_replay as run_replay_mod
-        import vs as vs_mod
+        import vr as vr_mod
 
         with contextlib.redirect_stderr(io.StringIO()) as buf:
-            self.assertEqual(vs_mod._check_python_version((3, 11)), 3)
+            self.assertEqual(vr_mod._check_python_version((3, 11)), 3)
         self.assertIn("Python 3.12+ is required", buf.getvalue())
-        self.assertIsNone(vs_mod._check_python_version((3, 12)))
+        self.assertIsNone(vr_mod._check_python_version((3, 12)))
 
         with contextlib.redirect_stderr(io.StringIO()) as buf2:
             self.assertEqual(run_replay_mod._check_python_version((3, 11)), 3)
@@ -871,8 +871,8 @@ class VerifyStackTests(unittest.TestCase):
         self.assertNotIn('"3.9"', ci_text)
         self.assertNotIn("ubuntu-24.04", ci_text)
 
-    def test_vs_reexecs_into_python312_when_invoked_by_older_python(self) -> None:
-        import vs as vs_mod
+    def test_vr_reexecs_into_python312_when_invoked_by_older_python(self) -> None:
+        import vr as vr_mod
 
         with tempfile.TemporaryDirectory() as td:
             search_dir = Path(td)
@@ -884,17 +884,17 @@ class VerifyStackTests(unittest.TestCase):
                 cand = search_dir / "python3.14"
                 cand.symlink_to(sys.executable)
 
-            found_env = vs_mod._find_python312(
-                env={"VERIFYSTACK_PYTHON": sys.executable, "PATH": ""},
+            found_env = vr_mod._find_python312(
+                env={"VERIFYRIG_PYTHON": sys.executable, "PATH": ""},
                 search_dirs=(),
             )
             self.assertEqual(found_env, sys.executable)
 
-            found_dir = vs_mod._find_python312(env={"PATH": ""}, search_dirs=(search_dir,))
+            found_dir = vr_mod._find_python312(env={"PATH": ""}, search_dirs=(search_dir,))
             self.assertIsNotNone(found_dir)
             self.assertEqual(os.path.normcase(found_dir), os.path.normcase(str(cand)))
 
-            self.assertIsNone(vs_mod._find_python312(env={"PATH": ""}, search_dirs=()))
+            self.assertIsNone(vr_mod._find_python312(env={"PATH": ""}, search_dirs=()))
 
         stock_py3 = Path("/usr/bin/python3")
         if stock_py3.is_file():
@@ -905,10 +905,10 @@ class VerifyStackTests(unittest.TestCase):
                 check=False,
             )
             if ver.returncode == 0 and ver.stdout.strip() == "1":
-                env = dict(os.environ, VERIFYSTACK_PYTHON=sys.executable)
-                env.pop("_VERIFYSTACK_REEXEC", None)
+                env = dict(os.environ, VERIFYRIG_PYTHON=sys.executable)
+                env.pop("_VERIFYRIG_REEXEC", None)
                 ok_proc = subprocess.run(
-                    [str(stock_py3), str(KIT_ROOT / "scripts" / "vs.py"), "--help"],
+                    [str(stock_py3), str(KIT_ROOT / "scripts" / "vr.py"), "--help"],
                     env=env,
                     capture_output=True,
                     text=True,
@@ -916,9 +916,9 @@ class VerifyStackTests(unittest.TestCase):
                 )
                 self.assertEqual(ok_proc.returncode, 0, ok_proc.stderr)
 
-                guard_env = dict(env, _VERIFYSTACK_REEXEC="1")
+                guard_env = dict(env, _VERIFYRIG_REEXEC="1")
                 guard_proc = subprocess.run(
-                    [str(stock_py3), str(KIT_ROOT / "scripts" / "vs.py"), "--help"],
+                    [str(stock_py3), str(KIT_ROOT / "scripts" / "vr.py"), "--help"],
                     env=guard_env,
                     capture_output=True,
                     text=True,
@@ -952,7 +952,7 @@ class VerifyStackTests(unittest.TestCase):
             pb = copy_root / "playbooks" / "ship.md"
             pb.write_text(
                 pb.read_text(encoding="utf-8")
-                + "\n```bash\npython3 .verifystack/scripts/does_not_exist.py\npython3 scripts/<custom>.py\n```\n",
+                + "\n```bash\npython3 .verifyrig/scripts/does_not_exist.py\npython3 scripts/<custom>.py\n```\n",
                 encoding="utf-8",
             )
             ok, errors = validate_kit(copy_root)

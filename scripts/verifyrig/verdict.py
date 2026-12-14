@@ -5,12 +5,12 @@ repository (citation in the diff or the evidence paths, line exists, concrete sc
 then takes the worst case over the §3.1 table: ``FAIL > INCONCLUSIVE > PASS``. Missing
 evidence is never a pass, and there is no override.
 
-``vs verdict record`` writes ``.verifystack/verdicts/<patch-id>.json``.
-``vs verdict check`` accepts it only when the file name, ``patch_id`` and the current
+``vr verdict record`` writes ``.verifyrig/verdicts/<patch-id>.json``.
+``vr verdict check`` accepts it only when the file name, ``patch_id`` and the current
 patch-id agree, it is schema-valid, recomputing it from the stored inputs gives the stored
 result (a hand edit makes it stale), ``gates_sha256`` matches the current ``gates.json``,
 the kit version is supported, and the verdict is PASS. A same-patch-id rebase reuses it.
-An ``attested_by: vs`` verdict also needs the runner attestation record (D12).
+An ``attested_by: vr`` verdict also needs the runner attestation record (D12).
 """
 
 from __future__ import annotations
@@ -33,16 +33,16 @@ EXIT_FAIL = 1
 EXIT_INCONCLUSIVE = 2
 EXIT_CONFIG = patchid.EXIT_CONFIG
 
-SCHEMA_ID = "verifystack/verdict@1"
-LAYER1_SCHEMA_ID = "verifystack/layer1@1"
+SCHEMA_ID = "verifyrig/verdict@1"
+LAYER1_SCHEMA_ID = "verifyrig/layer1@1"
 TIERS = ("light", "standard", "high")
 TIER_RANK = {t: i for i, t in enumerate(TIERS)}
 SEVERITY = {"PASS": 0, "INCONCLUSIVE": 1, "FAIL": 2}
 SUPPORTED_KIT = ((0, 5),)  # major.minor values whose verdicts this core accepts
 VERDICT_CONFIG_KEYS = ("enforce_at", "storage", "high_risk_paths", "small", "evidence_paths", "runner", "base")
 DEFAULT_SMALL = {"max_files": 1, "max_lines": 40}
-VERDICTS_DIR = Path(".verifystack") / "verdicts"
-RUN_DIR = Path(".verifystack") / "run"
+VERDICTS_DIR = Path(".verifyrig") / "verdicts"
+RUN_DIR = Path(".verifyrig") / "run"
 
 
 class ConfigError(Exception):
@@ -81,7 +81,7 @@ def _non_negative_int(value: object, key: str) -> int:
 
 
 def load_config(repo_root: Path) -> VerdictConfig:
-    """The ``verdict`` section of ``.verifystack/gates.json`` plus its sha256."""
+    """The ``verdict`` section of ``.verifyrig/gates.json`` plus its sha256."""
     path = repo_root / patchid.GATES_RELPATH
     cfg = VerdictConfig()
     if not path.is_file():
@@ -144,7 +144,7 @@ def _family(doc: Dict[str, Any], who: str) -> str:
     """Model family of the author or verifier; a launched verifier's comes from the runner config (D15)."""
     side = doc.get(who) or {}
     runner_rec = doc.get("runner") if isinstance(doc.get("runner"), dict) else {}
-    declared = runner_rec.get("model_family") if who == "verifier" and side.get("attested_by") == "vs" else None
+    declared = runner_rec.get("model_family") if who == "verifier" and side.get("attested_by") == "vr" else None
     return str(declared or side.get("model_family") or "").strip().lower()
 
 
@@ -161,7 +161,7 @@ def strength_problems(
     pass. A repository profile may only lower ranks: an added entry or a raised rank is refused (it is a
     verifier change: trace-eval Mode B and a decision), and the kit default itself must be the shipped one.
 
-    For an ``attested_by: vs`` verdict the verifier's model and effort are the ones vs passed to the tool
+    For an ``attested_by: vr`` verdict the verifier's model and effort are the ones vr passed to the tool
     (``launched``, from the runner attestation), never the verifier's own claim; a launch that did not pass
     one (no ``{model}``/``{effort}`` in the runner argv) leaves it unknown.
     """
@@ -171,7 +171,7 @@ def strength_problems(
         raise ConfigError(exc.message, exc.hint) from exc
     if repo_profile is None:
         return [
-            "verifier strength cannot be checked: no installed profile (.verifystack/profile.yaml) to map the "
+            "verifier strength cannot be checked: no installed profile (.verifyrig/profile.yaml) to map the "
             "verifier model/effort through; install one with the kit installer"
         ]
     try:
@@ -189,7 +189,7 @@ def strength_problems(
     required = doc.get("required_tier")
     if required not in profiles.TIER_RANK:
         return [f"verifier strength cannot be checked: required tier {required!r} is unknown"]
-    attested = verifier.get("attested_by") == "vs"
+    attested = verifier.get("attested_by") == "vr"
     problems: List[str] = []
     if attested:
         runner_rec = doc.get("runner") if isinstance(doc.get("runner"), dict) else {}
@@ -203,7 +203,7 @@ def strength_problems(
     def rank_of(side: Dict[str, Any], who: str, flag: Optional[str]) -> Tuple[Optional[str], List[str]]:
         model, effort = side.get("model"), side.get("effort")
         if who == "verifier" and attested:
-            fix = "add {model}/{effort} to the runner argv in gates.json so vs passes them (the verifier's own claim is not used)"
+            fix = "add {model}/{effort} to the runner argv in gates.json so vr passes them (the verifier's own claim is not used)"
         elif flag:
             fix = f"pass {flag} with the effort it actually ran at"
         else:
@@ -592,7 +592,7 @@ def compute(
             add("FAIL", f"finding {f['id']} CONFIRMED at {f['path']}:{f['line']} [{f['category']}]")
     # Row: Layer 1 missing, dirty tree, or gates_sha256 mismatch -> INCONCLUSIVE
     if not isinstance(layer1, dict):
-        add("INCONCLUSIVE", "Layer 1 full result missing or unreadable: run `vs gate --full` on this patch-id")
+        add("INCONCLUSIVE", "Layer 1 full result missing or unreadable: run `vr gate --full` on this patch-id")
     else:
         if layer1.get("tier") != "full":
             add("INCONCLUSIVE", "Layer 1 result is not a full-tier run")
@@ -635,7 +635,7 @@ def compute(
             add("INCONCLUSIVE", f"verifier tier {vt} is below the required tier {rt}")
         if doc.get("cross_family_required"):
             runner_rec = doc.get("runner") if isinstance(doc.get("runner"), dict) else {}
-            if verifier.get("attested_by") == "vs" and not runner_rec.get("model_family"):
+            if verifier.get("attested_by") == "vr" and not runner_rec.get("model_family"):
                 # D15: a launched verifier's family comes from the runner config, never its own claim
                 add(
                     "INCONCLUSIVE",
@@ -643,7 +643,7 @@ def compute(
                     "(gates.json verdict.runner.model_family); the verifier's self-reported family is not trusted",
                 )
             else:
-                declared = runner_rec.get("model_family") if verifier.get("attested_by") == "vs" else None
+                declared = runner_rec.get("model_family") if verifier.get("attested_by") == "vr" else None
                 vf = str(declared or verifier.get("model_family") or "").strip().lower()
                 af = str(author.get("model_family") or "").strip().lower()
                 if not vf or not af or vf == "unknown" or af == "unknown" or vf == af:
@@ -653,8 +653,8 @@ def compute(
         if rt == "high":  # D5
             if TIER_RANK.get(vt, -1) < TIER_RANK.get(at, len(TIERS)):
                 add("INCONCLUSIVE", f"required tier high: verifier tier {vt} is below the author tier {at}")
-            if verifier.get("attested_by") != "vs":
-                add("INCONCLUSIVE", "required tier high needs attested_by vs (D5): run `vs review --runner`")
+            if verifier.get("attested_by") != "vr":
+                add("INCONCLUSIVE", "required tier high needs attested_by vr (D5): run `vr review --runner`")
         # Row: any finding with final class INCONCLUSIVE -> INCONCLUSIVE
         for f in out:
             if f["final"] == "INCONCLUSIVE":
@@ -666,21 +666,21 @@ def compute(
         # already make an incomplete, invalid or unbound findings document INCONCLUSIVE.
         warnings.append(
             f"verifier runner recovered from {runner.get('denials', '?')} denied tool call(s);"
-            " some probes did not run (see .verifystack/run/<patch-id>/runner.stdout)"
+            " some probes did not run (see .verifyrig/run/<patch-id>/runner.stdout)"
         )
     elif isinstance(runner, dict) and runner.get("outcome") != "ok":
         add(
             "INCONCLUSIVE",
             f"verifier runner {runner.get('outcome')} (exit {runner.get('exit')}, status {runner.get('status')})",
         )
-    if verifier.get("attested_by") == "vs" and not isinstance(runner, dict):
-        add("INCONCLUSIVE", "attested_by vs without a runner record")
-    elif verifier.get("attested_by") == "vs" and not runner.get("attestation_sha256"):
-        # D12: only `vs review --runner` writes the attestation record this digest binds
-        add("INCONCLUSIVE", "attested_by vs without a runner attestation digest (runner.attestation_sha256)")
+    if verifier.get("attested_by") == "vr" and not isinstance(runner, dict):
+        add("INCONCLUSIVE", "attested_by vr without a runner record")
+    elif verifier.get("attested_by") == "vr" and not runner.get("attestation_sha256"):
+        # D12: only `vr review --runner` writes the attestation record this digest binds
+        add("INCONCLUSIVE", "attested_by vr without a runner attestation digest (runner.attestation_sha256)")
 
-    if verifier.get("attested_by") != "vs":
-        warnings.append("verifier attested_by self: not launched by `vs review --runner`; independence is self-declared")
+    if verifier.get("attested_by") != "vr":
+        warnings.append("verifier attested_by self: not launched by `vr review --runner`; independence is self-declared")
     plausible = [f["id"] for f in out if f["final"] == "PLAUSIBLE"]
     if plausible:
         warnings.append(f"non-blocking PLAUSIBLE finding(s): {', '.join(plausible)}")
@@ -734,7 +734,7 @@ def read_threat_model_sha(repo_root: Path, patch_id: str) -> Optional[str]:
     if not isinstance(sha, str) or len(sha) != 64 or any(c not in "0123456789abcdef" for c in sha):
         raise ConfigError(
             f"{(RUN_DIR / patch_id / 'brief.json').as_posix()} is unreadable or has an invalid threat_model_sha256",
-            "re-run `vs review --prepare`",
+            "re-run `vr review --prepare`",
         )
     return sha
 
@@ -779,7 +779,7 @@ def build_document(
     verifier_effort: Optional[str] = None,
     launched: Optional[Dict[str, Optional[str]]] = None,
 ) -> Tuple[Dict[str, Any], Outcome]:
-    """Assemble and compute a verdict document (shared by `vs verdict record` and S5's runner)."""
+    """Assemble and compute a verdict document (shared by `vr verdict record` and S5's runner)."""
     stats = diff_stats(repo_root, binding)
     tier, tier_reasons = required_tier(stats, cfg)
     data = fdoc.data or {}
@@ -806,8 +806,8 @@ def build_document(
             "model_family": ver.get("model_family"),
             "tier": ver.get("tier"),
             "effort": verifier_effort,
-            "context": "fresh" if attested_by == "vs" else "unattested",
-            "isolation": isolation if attested_by == "vs" else "none",
+            "context": "fresh" if attested_by == "vr" else "unattested",
+            "isolation": isolation if attested_by == "vr" else "none",
             "attested_by": attested_by,
         },
         "runner": runner,
@@ -842,10 +842,10 @@ def _print_outcome(title: str, outcome: Outcome) -> None:
 
 
 def _config_exit(exc: Exception, cmd: str) -> int:
-    sys.stderr.write(f"vs {cmd}: config error: {getattr(exc, 'message', exc)}\n")
+    sys.stderr.write(f"vr {cmd}: config error: {getattr(exc, 'message', exc)}\n")
     hint = getattr(exc, "hint", "")
     if hint:
-        sys.stderr.write(f"vs {cmd}: hint: {hint}\n")
+        sys.stderr.write(f"vr {cmd}: hint: {hint}\n")
     return EXIT_CONFIG
 
 
@@ -858,7 +858,7 @@ def record(
     verifier_effort: Optional[str] = None,
     cost: Optional[Dict[str, Any]] = None,
 ) -> int:
-    """`vs verdict record`: validate the findings, compute and write the verdict (attested_by self)."""
+    """`vr verdict record`: validate the findings, compute and write the verdict (attested_by self)."""
     try:
         root = patchid.repo_toplevel(cwd)
         binding, _ = patchid.compute(root, staged=staged, base=base)
@@ -891,9 +891,9 @@ def record_telemetry(root: Path, doc: Dict[str, Any], cost: Optional[Dict[str, A
         from . import routing
 
         for warning in routing.record_round(root, doc, cost):
-            sys.stderr.write(f"vs: warning: {warning}\n")
+            sys.stderr.write(f"vr: warning: {warning}\n")
     except Exception as exc:  # noqa: BLE001 - telemetry never changes or blocks a verdict
-        sys.stderr.write(f"vs: warning: routing telemetry not written ({exc}); `vs routing check` reports the gap\n")
+        sys.stderr.write(f"vr: warning: routing telemetry not written ({exc}); `vr routing check` reports the gap\n")
 
 
 # --------------------------------------------------------------------------- check
@@ -927,7 +927,7 @@ def attestation_path(repo_root: Path, patch_id: str, committed: bool) -> Path:
 
 
 def attestation_problems(repo_root: Path, doc: Dict[str, Any], cfg: VerdictConfig) -> List[str]:
-    """Why an ``attested_by: vs`` verdict is not backed by the record `vs review --runner` wrote.
+    """Why an ``attested_by: vr`` verdict is not backed by the record `vr review --runner` wrote.
 
     The chain: verdict ``runner.attestation_sha256`` = sha256 of the record; the record names the
     patch-id, head tree, runner facts, and the digests of the raw stdout and of the findings
@@ -946,7 +946,7 @@ def attestation_problems(repo_root: Path, doc: Dict[str, Any], cfg: VerdictConfi
     primary = attestation_path(repo_root, patch, committed)
     rel = primary.relative_to(repo_root).as_posix()
     if not primary.is_file():
-        return [f"runner attestation {rel} is missing: attested_by vs needs the record `vs review --runner` wrote"]
+        return [f"runner attestation {rel} is missing: attested_by vr needs the record `vr review --runner` wrote"]
     raw = primary.read_bytes()
     problems: List[str] = []
     if hashlib.sha256(raw).hexdigest() != digest:
@@ -965,7 +965,7 @@ def attestation_problems(repo_root: Path, doc: Dict[str, Any], cfg: VerdictConfi
     for key in ATTESTED_RUNNER_FIELDS:
         if not jsonschema_lite.json_equal(rec.get(key), runner_rec.get(key)):
             problems.append(f"runner attestation {rel}: {key} differs from the verdict's runner record")
-    for key in ("model", "tier"):  # what vs launched; the verdict's verifier facts must be those (v0.7 §6)
+    for key in ("model", "tier"):  # what vr launched; the verdict's verifier facts must be those (v0.7 §6)
         if rec.get(key) is not None and rec[key] != doc["verifier"].get(key):
             problems.append(f"runner attestation {rel}: {key} differs from the verdict's verifier record")
     if rec.get("effort") != doc["verifier"].get("effort"):  # an effort the runner did not launch with is never trusted
@@ -975,14 +975,14 @@ def attestation_problems(repo_root: Path, doc: Dict[str, Any], cfg: VerdictConfi
     if not committed:
         rdir = run_dir(repo_root, patch)
         if not (rdir / "runner.stdout").is_file():
-            problems.append("runner attestation: .verifystack/run/<patch-id>/runner.stdout is missing")
+            problems.append("runner attestation: .verifyrig/run/<patch-id>/runner.stdout is missing")
         if rec["findings_sha256"] is not None and not (rdir / "findings.json").is_file():
-            problems.append("runner attestation: .verifystack/run/<patch-id>/findings.json is missing")
+            problems.append("runner attestation: .verifyrig/run/<patch-id>/findings.json is missing")
     return problems
 
 
 def attestation_launched(repo_root: Path, doc: Dict[str, Any], cfg: VerdictConfig) -> Dict[str, Optional[str]]:
-    """The model and effort vs passed to the tool, from the digest-bound runner attestation ({} if unavailable).
+    """The model and effort vr passed to the tool, from the digest-bound runner attestation ({} if unavailable).
 
     ``attestation_problems`` reports a missing or edited record; here an unusable one just yields nothing
     known, so the strength check cannot pass on it.
@@ -1048,13 +1048,13 @@ def verify(repo_root: Path, binding: patchid.Binding) -> CheckResult:
     rdir = run_dir(repo_root, patch)
     l1_exists, _ = _read_json(rdir / "layer1.json")
     if l1_exists and not jsonschema_lite.json_equal(read_layer1(repo_root, patch, vschema), layer1):
-        problems.append("stored layer1 differs from .verifystack/run/<patch-id>/layer1.json")
+        problems.append("stored layer1 differs from .verifyrig/run/<patch-id>/layer1.json")
     fpath = rdir / "findings.json"
     fdoc_stored = doc["findings_document"]
     if fpath.is_file():
         raw = fpath.read_bytes()
         if hashlib.sha256(raw).hexdigest() != fdoc_stored["sha256"]:
-            problems.append("stored findings_document.sha256 differs from .verifystack/run/<patch-id>/findings.json")
+            problems.append("stored findings_document.sha256 differs from .verifyrig/run/<patch-id>/findings.json")
         else:
             fresh = findings.parse(raw, fschema)
             if fresh.valid != fdoc_stored["valid"]:
@@ -1071,7 +1071,7 @@ def verify(repo_root: Path, binding: patchid.Binding) -> CheckResult:
                     }
                 ),
             ):
-                problems.append("stored findings differ from .verifystack/run/<patch-id>/findings.json")
+                problems.append("stored findings differ from .verifyrig/run/<patch-id>/findings.json")
     if fdoc_stored["valid"]:
         rebuilt_errors = findings.validate_document(findings.rebuild(doc), fschema)
         if rebuilt_errors:
@@ -1088,8 +1088,8 @@ def verify(repo_root: Path, binding: patchid.Binding) -> CheckResult:
     stdout_file = rdir / "runner.stdout"
     if isinstance(runner_rec, dict) and runner_rec.get("stdout_sha256") and stdout_file.is_file():
         if hashlib.sha256(stdout_file.read_bytes()).hexdigest() != runner_rec["stdout_sha256"]:
-            problems.append("stored runner.stdout_sha256 differs from .verifystack/run/<patch-id>/runner.stdout")
-    if doc["verifier"]["attested_by"] == "vs" and isinstance(runner_rec, dict):
+            problems.append("stored runner.stdout_sha256 differs from .verifyrig/run/<patch-id>/runner.stdout")
+    if doc["verifier"]["attested_by"] == "vr" and isinstance(runner_rec, dict):
         problems.extend(attestation_problems(repo_root, doc, cfg))
 
     citer = Citations(repo_root, binding, stats.paths, cfg)
@@ -1097,7 +1097,7 @@ def verify(repo_root: Path, binding: patchid.Binding) -> CheckResult:
         fresh_rounds = earlier_authors(repo_root, doc["branch"], patch, doc["created_at"])
         if not jsonschema_lite.json_equal(fresh_rounds, doc["earlier_authors"]):
             problems.append("stored earlier_authors does not match the branch's earlier verdicts: the verdict is stale or was edited")
-    launched = attestation_launched(repo_root, doc, cfg) if doc["verifier"]["attested_by"] == "vs" else None
+    launched = attestation_launched(repo_root, doc, cfg) if doc["verifier"]["attested_by"] == "vr" else None
     strength = strength_problems(repo_root, doc, launched)
     outcome = compute(doc, cfg.gates_sha256, citer, strength)
     recomputed_findings = [(f["id"], f["final"], f["downgrade_reason"]) for f in outcome.findings]
@@ -1126,15 +1126,15 @@ def check(
     base: Optional[str] = None,
     ref: Optional[str] = None,
 ) -> int:
-    """`vs verdict check`: 0 when a valid PASS exists for the current patch-id, else 2."""
+    """`vr verdict check`: 0 when a valid PASS exists for the current patch-id, else 2."""
     try:
         root = patchid.repo_toplevel(cwd)
         binding, _ = patchid.compute(root, staged=staged, base=base, head=ref or "HEAD")
         result = verify(root, binding)
     except patchid.PatchIdError as exc:
-        sys.stderr.write(f"vs verdict check: INCONCLUSIVE: {exc.message}\n")
+        sys.stderr.write(f"vr verdict check: INCONCLUSIVE: {exc.message}\n")
         if exc.hint:
-            sys.stderr.write(f"vs verdict check: hint: {exc.hint}\n")
+            sys.stderr.write(f"vr verdict check: hint: {exc.hint}\n")
         return EXIT_INCONCLUSIVE
     except (ConfigError, jsonschema_lite.SchemaError) as exc:
         _config_exit(exc, "verdict check")
@@ -1147,8 +1147,8 @@ def check(
         for p in result.problems:
             print(f"  - {p}")
         print(
-            "  next: vs gate --full, then vs review --runner --author-tool T --author-model M --author-tier TIER "
-            "--author-effort EFFORT (attested_by vs), or vs review --prepare + an in-session verifier + vs verdict record "
+            "  next: vr gate --full, then vr review --runner --author-tool T --author-model M --author-tier TIER "
+            "--author-effort EFFORT (attested_by vr), or vr review --prepare + an in-session verifier + vr verdict record "
             "--verifier-effort EFFORT (attested_by self)"
         )
     else:

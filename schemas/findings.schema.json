@@ -1,15 +1,15 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "verifystack/findings@1",
-  "title": "verifystack verifier findings",
+  "$id": "verifyrig/findings@1",
+  "title": "verifyrig verifier findings",
   "description": "Verifier output. Code, not the verifier, computes PASS/FAIL/INCONCLUSIVE from it (design v0.5 §3.1, §4).",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema", "patch_id", "verifier", "coverage", "findings", "summary"],
   "properties": {
-    "schema": {"const": "verifystack/findings@1"},
+    "schema": {"const": "verifyrig/findings@1"},
     "patch_id": {
-      "description": "The patch-id the verifier computed itself with `vs patch-id`.",
+      "description": "The patch-id the verifier computed itself with `vr patch-id`.",
       "type": "string",
       "pattern": "^([0-9a-f]{40}|[0-9a-f]{64}|empty)$"
     },

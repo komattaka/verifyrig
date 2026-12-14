@@ -1,15 +1,15 @@
 """Two-tier Layer 1 gate (design v0.5 §3.6).
 
 ``fast``: secret, bypass and test-weakening scans of the staged diff, then the
-``tier: fast`` entries of ``.verifystack/gates.json`` (an entry with ``changed_glob`` runs only
+``tier: fast`` entries of ``.verifyrig/gates.json`` (an entry with ``changed_glob`` runs only
 when a staged path matches, ``{changed}`` expands to the matching paths).
 ``full``: a clean tree is required, static scans over the range diff, then every entry; the
-result is written to ``.verifystack/run/<patch-id>/layer1.json``.
+result is written to ``.verifyrig/run/<patch-id>/layer1.json``.
 
 Result model: every check is a hard PASS or FAIL (the v0.4 0-100 score is gone). A gate run
 reports exit 0 PASS, 1 FAIL, 2 INCONCLUSIVE (busy lock, dirty tree), 3 configuration error.
 A malformed entry, an unknown ``tier`` or an unknown ``kind`` is a FAIL. One gate runs per worktree at a
-time (``<git-dir>/verifystack-gate.lock``, an OS lock released when the process dies; no PID probing).
+time (``<git-dir>/verifyrig-gate.lock``, an OS lock released when the process dies; no PID probing).
 
 Zero-test guard vs ``kind`` (optional, one of ``test``, ``e2e``, ``quality_gate``, ``check``): the guard
 follows the command, never the label. A recognised runner (pytest, unittest) is always guarded. For any other
@@ -59,13 +59,13 @@ ENTRY_KINDS = ("test", "e2e", "quality_gate", "check")
 CHANGED_TOKEN = "{changed}"
 CHANGED_MAX_CHARS = 8000
 DEFAULT_LOCK_WAIT = 300.0
-LOCK_NAME = "verifystack-gate.lock"
-# Untracked files under these are verifystack's own outputs, not a dirty tree.
-OWN_OUTPUT_PREFIXES = (".verifystack/run/", ".verifystack/verdicts/")
+LOCK_NAME = "verifyrig-gate.lock"
+# Untracked files under these are verifyrig's own outputs, not a dirty tree.
+OWN_OUTPUT_PREFIXES = (".verifyrig/run/", ".verifyrig/verdicts/")
 # Routing telemetry (v0.7 §4) is data about reviews: the one store file, while it is a regular file, is excluded
 # from the patch-id, so any state of it leaves the tree describing the same patch. Nothing else is exempt.
 TELEMETRY_STORE = patchid.TELEMETRY_STORE
-LAYER1_SCHEMA = "verifystack/layer1@1"
+LAYER1_SCHEMA = "verifyrig/layer1@1"
 
 CODE_CHECK_EXTENSIONS = {
     ".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx",
@@ -341,11 +341,16 @@ def scan_staged_bypass_markers(repo_root: Path, staged_files: List[str], prefer_
             if line.startswith("+++ b/"):
                 cur = line[6:].strip()
             elif line.startswith("+") and not line.startswith("+++ "):
-                if cur and Path(cur).suffix.lower() in code_exts and "--no-verify" in line:
+                if (
+                    cur
+                    and Path(cur).name not in SELF_EXEMPT_FILENAMES
+                    and Path(cur).suffix.lower() in code_exts
+                    and "--no-verify" in line
+                ):
                     hits.append(f"{cur}: prohibited '--no-verify' bypass marker")
     else:
         for rel in staged_files:
-            if Path(rel).suffix.lower() not in code_exts:
+            if Path(rel).name in SELF_EXEMPT_FILENAMES or Path(rel).suffix.lower() not in code_exts:
                 continue
             txt = _read_staged_or_file(repo_root, rel, prefer_index=False)
             if txt and "--no-verify" in txt:
@@ -749,7 +754,7 @@ def _unlock(fh) -> None:  # type: ignore[no-untyped-def]
 
 @contextlib.contextmanager
 def gate_lock(lock_dir: Path, wait_seconds: float, poll: float = 0.05) -> Iterator[None]:
-    """Hold <lock_dir>/verifystack-gate.lock; wait up to wait_seconds, then raise GateBusy."""
+    """Hold <lock_dir>/verifyrig-gate.lock; wait up to wait_seconds, then raise GateBusy."""
     path = lock_dir / LOCK_NAME
     try:
         fh = open(str(path), "a+b")
@@ -762,7 +767,7 @@ def gate_lock(lock_dir: Path, wait_seconds: float, poll: float = 0.05) -> Iterat
         deadline = time.monotonic() + wait_seconds
         while not _try_lock(fh):
             if time.monotonic() >= deadline:
-                raise GateBusy(f"another verifystack gate holds {path}")
+                raise GateBusy(f"another verifyrig gate holds {path}")
             time.sleep(poll)
         try:
             yield
@@ -789,9 +794,9 @@ def _inconclusive(message: str, hint: str = "") -> int:
     print("# Quality Gate")
     print("- Result: INCONCLUSIVE")
     print(f"  - {message}")
-    sys.stderr.write(f"vs gate: INCONCLUSIVE: {message}\n")
+    sys.stderr.write(f"vr gate: INCONCLUSIVE: {message}\n")
     if hint:
-        sys.stderr.write(f"vs gate: hint: {hint}\n")
+        sys.stderr.write(f"vr gate: hint: {hint}\n")
     return EXIT_INCONCLUSIVE
 
 
@@ -814,7 +819,7 @@ def write_layer1(
         "results": cmd_results,
         "static": [{"name": c.name, "passed": c.passed, "detail": c.detail} for c in checks if c.command is None],
     }
-    out_dir = repo_root / ".verifystack" / "run" / binding.patch_id
+    out_dir = repo_root / ".verifyrig" / "run" / binding.patch_id
     out_dir.mkdir(parents=True, exist_ok=True)
     out = out_dir / "layer1.json"
     with open(str(out), "w", encoding="utf-8", newline="\n") as fh:
@@ -829,7 +834,7 @@ def run_gate(
     base: Optional[str] = None,
     static_only: bool = False,
 ) -> int:
-    """`vs gate --fast|--full`: lock, run, print, return 0 PASS / 1 FAIL / 2 INCONCLUSIVE / 3 config."""
+    """`vr gate --fast|--full`: lock, run, print, return 0 PASS / 1 FAIL / 2 INCONCLUSIVE / 3 config."""
     try:
         repo_root = patchid.repo_toplevel(repo_root)
         data, _ = load_config(repo_root)
@@ -844,10 +849,10 @@ def run_gate(
     except GateBusy as exc:
         return _inconclusive(f"gate busy: {exc} (waited up to lock_wait_seconds)", "retry when the other gate finishes")
     except (GateError, patchid.PatchIdError) as exc:
-        sys.stderr.write(f"vs gate: config error: {getattr(exc, 'message', exc)}\n")
+        sys.stderr.write(f"vr gate: config error: {getattr(exc, 'message', exc)}\n")
         hint = getattr(exc, "hint", "")
         if hint:
-            sys.stderr.write(f"vs gate: hint: {hint}\n")
+            sys.stderr.write(f"vr gate: hint: {hint}\n")
         return EXIT_CONFIG
 
 
@@ -923,7 +928,7 @@ def run_pre_commit(repo_root: Path, scan_files: Optional[List[str]] = None) -> T
 
 
 def legacy_full_main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="verifystack Layer 1 full gate (same as `vs gate --full`)")
+    parser = argparse.ArgumentParser(description="verifyrig Layer 1 full gate (same as `vr gate --full`)")
     parser.add_argument("--repo-root", type=Path, default=Path.cwd())
     parser.add_argument("--static-only", action="store_true")
     parser.add_argument("--threshold", type=float, default=None, help="deprecated, ignored")
@@ -938,7 +943,7 @@ def legacy_full_main(argv: Optional[List[str]] = None) -> int:
 
 
 def legacy_fast_main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="verifystack Layer 1 fast gate (same as `vs gate --fast`)")
+    parser = argparse.ArgumentParser(description="verifyrig Layer 1 fast gate (same as `vr gate --fast`)")
     parser.add_argument("--repo-root", type=Path, default=Path.cwd())
     args = parser.parse_args(argv)
     return run_gate(args.repo_root.resolve(), "fast")

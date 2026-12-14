@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
-Non-destructive installer for absorbing verifystack's generic layer into a project.
+Non-destructive installer for absorbing verifyrig's generic layer into a project.
 
 Copies the generic workflow layer (`AGENTS.md`, `profiles/`, `principles/`, `playbooks/`,
 `skills/`, `templates/`, `schemas/`, `adapters/`, and selected harness `profile.yaml`) plus the portable core
-(`scripts/vs.py` and the `scripts/verifystack/` package) into `<target>/.verifystack/`,
+(`scripts/vr.py` and the `scripts/verifyrig/` package) into `<target>/.verifyrig/`,
 preserving all internal relative Markdown links. Optionally syncs portable skills into
 an agent discovery folder (e.g. `.agents/skills` or `.claude/skills`) with rewritten
 relative links while keeping existing domain skills untouched.
@@ -22,8 +22,8 @@ from pathlib import Path
 
 MANAGED_DIRS = ("profiles", "principles", "playbooks", "skills", "templates", "schemas", "adapters")
 PROFILE_ALIASES = {"cursor": "grok-build"}  # Grok Build was Cursor (design v0.5 D6)
-HELPER_SCRIPTS = ("preflight.py", "run_replay.py", "replay_report.py", "vs.py")
-CORE_PACKAGE = "verifystack"  # scripts/verifystack/ -> .verifystack/scripts/verifystack/
+HELPER_SCRIPTS = ("preflight.py", "run_replay.py", "replay_report.py", "vr.py")
+CORE_PACKAGE = "verifyrig"  # scripts/verifyrig/ -> .verifyrig/scripts/verifyrig/
 EXISTING_GATE_CANDIDATES = (
     "services/eval/scripts/quality_gate.py",
     "scripts/quality_gate.py",
@@ -46,9 +46,9 @@ def _rewrite_skill_links(
     src_skill_file: Path,
     kit_root: Path,
     dst_skill_dir: Path,
-    vs_dir: Path,
+    vr_dir: Path,
 ) -> str:
-    """Rewrite Markdown links inside a synced SKILL.md to point cleanly to .verifystack/."""
+    """Rewrite Markdown links inside a synced SKILL.md to point cleanly to .verifyrig/."""
 
     def repl(match: re.Match[str]) -> str:
         prefix, target, suffix = match.group(1), match.group(2).strip(), match.group(3)
@@ -63,11 +63,11 @@ def _rewrite_skill_links(
         except ValueError:
             return match.group(0)
 
-        # Sibling skill synced alongside this one keeps sibling link; others target .verifystack/
+        # Sibling skill synced alongside this one keeps sibling link; others target .verifyrig/
         if rel_in_kit.parts and rel_in_kit.parts[0] == "skills" and len(rel_in_kit.parts) >= 3:
             target_path = dst_skill_dir.parent / Path(*rel_in_kit.parts[1:])
         else:
-            target_path = vs_dir / rel_in_kit
+            target_path = vr_dir / rel_in_kit
 
         new_rel = Path(os.path.relpath(target_path, start=dst_skill_dir)).as_posix()
         if frag:
@@ -77,10 +77,10 @@ def _rewrite_skill_links(
     return MD_LINK_PATTERN.sub(repl, content)
 
 
-def _verdict_storage(vs_dir: Path) -> str:
-    """`verdict.storage` from an existing `.verifystack/gates.json` (default and fallback: local)."""
+def _verdict_storage(vr_dir: Path) -> str:
+    """`verdict.storage` from an existing `.verifyrig/gates.json` (default and fallback: local)."""
     try:
-        data = json.loads((vs_dir / "gates.json").read_text(encoding="utf-8"))
+        data = json.loads((vr_dir / "gates.json").read_text(encoding="utf-8"))
         storage = data.get("verdict", {}).get("storage", "local")
     except (OSError, ValueError, AttributeError):
         return "local"
@@ -88,8 +88,8 @@ def _verdict_storage(vs_dir: Path) -> str:
 
 
 def render_gitignore(storage: str) -> str:
-    """`.verifystack/.gitignore` (design v0.5 §3.2, D1): run/ always, verdicts/ and telemetry/ unless committed."""
-    lines = ["# Managed by verifystack. Outputs stay local (design v0.5 D1).", "run/"]
+    """`.verifyrig/.gitignore` (design v0.5 §3.2, D1): run/ always, verdicts/ and telemetry/ unless committed."""
+    lines = ["# Managed by verifyrig. Outputs stay local (design v0.5 D1).", "run/"]
     if storage != "committed":
         lines.append("verdicts/")
         lines.append("telemetry/")  # routing telemetry follows verdict.storage (design v0.7 §4)
@@ -99,7 +99,7 @@ def render_gitignore(storage: str) -> str:
 # Hooks are never auto-installed (design v0.5 §3.4, §6); the installer only prints this hint.
 HOOKS_HINT = (
     "  Optional git hooks (opt-in, never auto-installed): "
-    "python3 .verifystack/scripts/vs.py hooks install   (Windows: py -3 .verifystack\\scripts\\vs.py hooks install)"
+    "python3 .verifyrig/scripts/vr.py hooks install   (Windows: py -3 .verifyrig\\scripts\\vr.py hooks install)"
 )
 
 
@@ -128,7 +128,7 @@ def install_into_repo(
         raise FileNotFoundError(f"Target repository does not exist: {target_repo}")
 
     plan: dict[str, list[str]] = {"copied": [], "preserved": [], "created_templates": []}
-    vs_dir = target_repo / ".verifystack"
+    vr_dir = target_repo / ".verifyrig"
 
     def record_copy(src: Path, dst: Path) -> None:
         rel = dst.relative_to(target_repo).as_posix()
@@ -137,10 +137,10 @@ def install_into_repo(
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dst)
 
-    record_copy(kit_root / "AGENTS.md", vs_dir / "AGENTS.md")
+    record_copy(kit_root / "AGENTS.md", vr_dir / "AGENTS.md")
     if (kit_root / "index.md").is_file():
-        record_copy(kit_root / "index.md", vs_dir / "index.md")
-    record_copy(profile_src, vs_dir / "profile.yaml")
+        record_copy(kit_root / "index.md", vr_dir / "index.md")
+    record_copy(profile_src, vr_dir / "profile.yaml")
 
     for subdir in MANAGED_DIRS:
         src_dir = kit_root / subdir
@@ -150,28 +150,28 @@ def install_into_repo(
             if subdir == "templates" and item.name == "install_into_repo.py":
                 continue
             rel_inside = item.relative_to(src_dir)
-            record_copy(item, vs_dir / subdir / rel_inside)
+            record_copy(item, vr_dir / subdir / rel_inside)
 
     for script_name in HELPER_SCRIPTS:
         src_script = kit_root / "scripts" / script_name
         if src_script.is_file():
-            record_copy(src_script, vs_dir / "scripts" / script_name)
+            record_copy(src_script, vr_dir / "scripts" / script_name)
 
-    # Portable core package used by scripts/vs.py (design v0.5 §2).
+    # Portable core package used by scripts/vr.py (design v0.5 §2).
     core_src = kit_root / "scripts" / CORE_PACKAGE
     if core_src.is_dir():
         for item in sorted(core_src.rglob("*.py")):
             if _should_skip_copy(item):
                 continue
-            record_copy(item, vs_dir / "scripts" / CORE_PACKAGE / item.relative_to(core_src))
+            record_copy(item, vr_dir / "scripts" / CORE_PACKAGE / item.relative_to(core_src))
 
     # Verdicts and run outputs are local and git-ignored by default (D1).
-    gitignore = vs_dir / ".gitignore"
+    gitignore = vr_dir / ".gitignore"
     plan["copied"].append(gitignore.relative_to(target_repo).as_posix())
     if not dry_run:
         gitignore.parent.mkdir(parents=True, exist_ok=True)
         with open(str(gitignore), "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(render_gitignore(_verdict_storage(vs_dir)))
+            fh.write(render_gitignore(_verdict_storage(vr_dir)))
 
     # Optionally mirror generic skills into agent discovery dir (e.g. .agents/skills)
     if skills_dir:
@@ -192,7 +192,7 @@ def install_into_repo(
                     src_skill,
                     kit_root,
                     dst_skill.parent,
-                    vs_dir,
+                    vr_dir,
                 )
                 dst_skill.write_text(rewritten, encoding="utf-8")
 
@@ -207,7 +207,7 @@ def install_into_repo(
             shutil.copy2(kit_root / "templates" / "decision-ledger.md", ledger_dst)
 
     existing_gate = next((rel for rel in EXISTING_GATE_CANDIDATES if (target_repo / rel).is_file()), None)
-    qgate_dst = vs_dir / "quality_gate.py"
+    qgate_dst = vr_dir / "quality_gate.py"
     if existing_gate:
         plan["preserved"].append(existing_gate)
     elif skip_starter_gate:
@@ -224,7 +224,7 @@ def install_into_repo(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Install verifystack generic layer into a target repo")
+    parser = argparse.ArgumentParser(description="Install verifyrig generic layer into a target repo")
     parser.add_argument("--target", type=Path, required=True, help="Target repository directory")
     parser.add_argument("--profile", default="antigravity", help="Harness profile name")
     parser.add_argument(
@@ -235,7 +235,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--skip-starter-gate",
         action="store_true",
-        help="Skip creating starter .verifystack/quality_gate.py",
+        help="Skip creating starter .verifyrig/quality_gate.py",
     )
     parser.add_argument("--dry-run", action="store_true", help="Print planned changes without writing")
     args = parser.parse_args(argv)
@@ -250,7 +250,7 @@ def main(argv: list[str] | None = None) -> int:
         skip_starter_gate=args.skip_starter_gate,
     )
     mode = "DRY-RUN" if args.dry_run else "INSTALLED"
-    print(f"[verifystack:{mode}] profile={args.profile} target={args.target.resolve()}")
+    print(f"[verifyrig:{mode}] profile={args.profile} target={args.target.resolve()}")
     print(f"  Copied/updated generic files: {len(result['copied'])}")
     print(f"  Created starter templates:    {len(result['created_templates'])} -> {result['created_templates']}")
     print(f"  Preserved existing project:   {len(result['preserved'])} -> {result['preserved']}")

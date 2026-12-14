@@ -1,13 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "verifystack/decision@1",
-  "title": "verifystack human decision record",
-  "description": "One line of .verifystack/decisions.jsonl (design v0.6 D16). Written only by `vs decision add` after a human at a terminal types the shown id; never hand-edited. id, created_at, source.sha256, confirmed_by and prev_sha256 are machine fields. Semantic rules the schema subset cannot express (non-empty scope, id recomputation, chain, supersedes references, expiry after creation) are enforced by `vs decision check`.",
+  "$id": "verifyrig/decision@1",
+  "title": "verifyrig human decision record",
+  "description": "One line of .verifyrig/decisions.jsonl (design v0.6 D16). Written only by `vr decision add` after a human at a terminal types the shown id; never hand-edited. id, created_at, source.sha256, confirmed_by and prev_sha256 are machine fields. Semantic rules the schema subset cannot express (non-empty scope, id recomputation, chain, supersedes references, expiry after creation) are enforced by `vr decision check`.",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema", "id", "created_at", "statement", "scope", "source", "supersedes", "confirmed_by", "prev_sha256"],
   "properties": {
-    "schema": {"const": "verifystack/decision@1"},
+    "schema": {"const": "verifyrig/decision@1"},
     "id": {"type": "string", "pattern": "^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$"},
     "created_at": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"},
     "statement": {"type": "string", "minLength": 1, "maxLength": 400, "pattern": "^[^\\r\\n]+$"},

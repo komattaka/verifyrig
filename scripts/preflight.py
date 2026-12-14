@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Deterministic Pre-Flight Impact & Ledger Analyzer for verifystack (stdlib only).
+Deterministic Pre-Flight Impact & Ledger Analyzer for verifyrig (stdlib only).
 
 Replaces repetitive manual grep + ledger-scan turns with a sub-second CLI report:
 1. Detects shared hub contracts (`HUB_TOUCHED`) and recommends `feature-light` vs `feature-planned`.
@@ -21,7 +21,7 @@ from typing import Any
 
 SKIP_DIRS = {
     ".git",
-    ".verifystack",
+    ".verifyrig",
     "node_modules",
     ".next",
     ".next-gate",
@@ -278,7 +278,7 @@ def analyze_preflight(repo_root: Path, target_files: list[str]) -> dict[str, Any
 
 def format_markdown(report: dict[str, Any]) -> str:
     lines = [
-        "# verifystack Pre-Flight Analysis",
+        "# verifyrig Pre-Flight Analysis",
         f"- **HUB_TOUCHED**: `{str(report['hub_touched']).lower()}` -> Recommended Playbook: `{report['recommended_playbook']}`",
         f"- **Targets**: {', '.join(f'`{t}`' for t in report['targets']) or 'None'}",
         f"- **Elapsed**: `{report['elapsed_ms']} ms`",

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""v0.7 measured routing, rollout step 2: `vs routing report`."""
+"""v0.7 measured routing, rollout step 2: `vr routing report`."""
 
 from __future__ import annotations
 
@@ -20,8 +20,8 @@ sys.path.insert(0, str(KIT_ROOT / "templates"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_routing import RoutingCase, STORE  # noqa: E402
-from verifystack import decisions, routing, routing_report as rr  # noqa: E402
-from verifystack.decisions import StoreError  # noqa: E402
+from verifyrig import decisions, routing, routing_report as rr  # noqa: E402
+from verifyrig.decisions import StoreError  # noqa: E402
 
 NOW = datetime(2026, 6, 1, 0, 0, 0, tzinfo=timezone.utc)
 UNKNOWN_COST = {"source": "unknown", "usd": None}
@@ -35,10 +35,10 @@ class Fixture(unittest.TestCase):
     """A hand-built telemetry store in a plain directory (the chain code needs no git)."""
 
     def setUp(self) -> None:
-        self._tmp = tempfile.mkdtemp(prefix="vs-rep-")
+        self._tmp = tempfile.mkdtemp(prefix="vr-rep-")
         self.addCleanup(shutil.rmtree, self._tmp, True)
         self.root = Path(self._tmp)
-        profile = self.root / ".verifystack" / "profile.yaml"
+        profile = self.root / ".verifyrig" / "profile.yaml"
         profile.parent.mkdir(parents=True)
         profile.write_bytes((KIT_ROOT / "profiles" / "claude-code.yaml").read_bytes())
         self.n = 0
@@ -83,7 +83,7 @@ class Fixture(unittest.TestCase):
                 self.n += 1
             patch = f"{self.n:040x}"
             last_patch = patch
-            vdir = self.root / ".verifystack" / "verdicts"
+            vdir = self.root / ".verifyrig" / "verdicts"
             vdir.mkdir(parents=True, exist_ok=True)
             raw = json.dumps({"required_tier": tier}).encode("utf-8")
             if tier is not None:
@@ -163,7 +163,7 @@ class MetricTests(Fixture):
     def test_the_metric_math(self) -> None:
         self.build()
         rep = self.report()
-        self.assertEqual(rep["schema"], "verifystack/routing-report@1")
+        self.assertEqual(rep["schema"], "verifyrig/routing-report@1")
         self.assertEqual(rep["changes"], 6)
         e = self.entry(rep["views"]["expected_tier"], role="execution", model="sonnet", effort="medium",
                        task_class="bugfix", area="src")
@@ -381,11 +381,11 @@ class MetricTests(Fixture):
         self.assertTrue(self.entry(self.report()["views"]["final_tier"], area="src")["cost_per_merge"]["cost_unreliable"])
 
     def test_the_splits_by_attestation_and_exploration(self) -> None:
-        self.change("a", 50, [(0, SONNET, cost(1.0))], attested="vs", exploration=True)
+        self.change("a", 50, [(0, SONNET, cost(1.0))], attested="vr", exploration=True)
         self.change("b", 50, [(0, SONNET, cost(1.0))], attested="self")
         self.change("c", 50)  # no round: attested none
         split = self.entry(self.report()["views"]["expected_tier"], area="src")["split"]
-        self.assertEqual(split["attested_by"], {"mixed": 0.0, "none": 1.0, "self": 1.0, "vs": 1.0})
+        self.assertEqual(split["attested_by"], {"mixed": 0.0, "none": 1.0, "self": 1.0, "vr": 1.0})
         # c has no round (attested none) and no tier of its own, but weighs 1 in the expected-tier view
         self.assertEqual(split["exploration"], {"false": 2.0, "true": 1.0})
 
@@ -428,7 +428,7 @@ class MetricTests(Fixture):
 
 class ReportCliTests(RoutingCase):
     def report(self, *args: str) -> Any:
-        return self.vs("routing", "report", *args)
+        return self.vr("routing", "report", *args)
 
     def test_an_empty_store_is_exit_0(self) -> None:
         proc = self.report()
@@ -465,7 +465,7 @@ class ReportCliTests(RoutingCase):
             ["confounded", "harness_revisions", "harness_state", "missing_harness_digest",
              "model_effort_changed", "proposal_action", "reason"],
         )
-        self.assertEqual(doc["schema"], "verifystack/routing-report@1")
+        self.assertEqual(doc["schema"], "verifyrig/routing-report@1")
         self.assertEqual(doc["parameters"], {"abandon_days": 14, "lag_days": 30, "window_days": 90})
         self.assertEqual(sorted(doc["store"]), ["exists", "head", "lines"])
         self.assertEqual(sorted(doc["excluded"]),

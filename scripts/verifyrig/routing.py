@@ -1,22 +1,22 @@
-"""`vs routing`: measured-routing telemetry (design v0.7 §3, §4, §9; rollout step 1).
+"""`vr routing`: measured-routing telemetry (design v0.7 §3, §4, §9; rollout step 1).
 
-Store: ``.verifystack/telemetry/routing.jsonl`` (``schemas/routing-telemetry.schema.json``), append-only, one
+Store: ``.verifyrig/telemetry/routing.jsonl`` (``schemas/routing-telemetry.schema.json``), append-only, one
 canonical JSON line per event, hash-chained exactly like ``decisions.jsonl`` (each line carries the sha256
 of the previous line; the chain code and lock are ``decisions.py``'s). Kinds:
 
-* ``assign``: ``vs routing assign`` at dispatch (change id, role, task class, area, assigned model/effort);
-* ``round``: ``vs verdict record`` and ``vs review --runner`` (one line per recorded verdict);
-* ``merge``: ``vs routing link`` (a PASS whose content reached the base branch);
-* ``escape``: ``vs routing escape`` (promote-feedback, a revert, an audit).
+* ``assign``: ``vr routing assign`` at dispatch (change id, role, task class, area, assigned model/effort);
+* ``round``: ``vr verdict record`` and ``vr review --runner`` (one line per recorded verdict);
+* ``merge``: ``vr routing link`` (a PASS whose content reached the base branch);
+* ``escape``: ``vr routing escape`` (promote-feedback, a revert, an audit).
 
 Ids and counts only: never code, prompts or finding text. Unknown is written as unknown (a missing cost is
 ``{source: unknown, usd: null}``, never zero).
 
 Known limit, as for ``decisions.jsonl``: the last line is covered only by itself, so deleting lines from the tail
-(or the whole file) leaves a valid chain and ``vs routing check`` cannot see it; git history is the backstop with
+(or the whole file) leaves a valid chain and ``vr routing check`` cannot see it; git history is the backstop with
 committed storage. The store follows ``verdict.storage`` (committed, or
 git-ignored for local). Like the decision store it shows tampering but does not prevent it. Writing it is
-best effort: a failure becomes a warning and never changes a verdict; ``vs routing check`` finds the gap.
+best effort: a failure becomes a warning and never changes a verdict; ``vr routing check`` finds the gap.
 
 There is no ``report`` and no ``propose`` here (later slices), and no routing overrides yet, so ``assigned``
 is the profile's own mapping for the role's tier and ``exploration`` is always false.
@@ -36,10 +36,10 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from . import decisions, findings, jsonschema_lite, patchid, profiles, verdict
 from .decisions import GENESIS, StoreError, canonical
 
-SCHEMA_ID = "verifystack/routing-telemetry@1"
+SCHEMA_ID = "verifyrig/routing-telemetry@1"
 SCHEMA_FILE = "routing-telemetry.schema.json"
-STORE_RELPATH = Path(".verifystack") / "telemetry" / "routing.jsonl"
-ACTIVE_RELPATH = Path(".verifystack") / "run" / "routing-active.json"
+STORE_RELPATH = Path(".verifyrig") / "telemetry" / "routing.jsonl"
+ACTIVE_RELPATH = Path(".verifyrig") / "run" / "routing-active.json"
 ROLES = ("execution", "reasoning", "researcher")
 TASK_CLASSES = ("bugfix", "feature", "refactor", "test", "docs", "infra")
 ESCAPE_SOURCES = ("promote-feedback", "revert", "audit")
@@ -293,7 +293,7 @@ def set_active(root: Path, branch: Optional[str], change_id: str) -> None:
 def harness_digest(root: Path) -> str:
     """Deterministic sha256 over the active harness Markdown files (``AGENTS.md``, principles, playbooks, skills)."""
     root_path = Path(root)
-    base = root_path / ".verifystack" if (root_path / ".verifystack" / "AGENTS.md").is_file() else root_path
+    base = root_path / ".verifyrig" if (root_path / ".verifyrig" / "AGENTS.md").is_file() else root_path
     candidates: List[Path] = []
     agents = base / "AGENTS.md"
     if agents.is_file():
@@ -324,7 +324,7 @@ def cmd_assign(root: Path, cwd: Path, args: Any) -> int:
     brief = _read_brief(cwd, args.brief)
     profile = profiles.load(root)
     if profile is None:
-        raise RoutingError("no installed profile (.verifystack/profile.yaml): the assignment is the profile's mapping")
+        raise RoutingError("no installed profile (.verifyrig/profile.yaml): the assignment is the profile's mapping")
     tier = profile.data["roles"][args.role]["tier"]
     spec = profile.tiers[tier]
     binding = patchid.resolve_binding(Path(cwd), base=args.base)
@@ -363,11 +363,11 @@ def cmd_assign(root: Path, cwd: Path, args: Any) -> int:
 
 
 def storage_ignored(root: Path) -> bool:
-    """True when ``.verifystack/.gitignore`` keeps the local telemetry out of git (or storage is committed)."""
+    """True when ``.verifyrig/.gitignore`` keeps the local telemetry out of git (or storage is committed)."""
     try:
         if verdict.load_config(root).storage == "committed":
             return True
-        text = (Path(root) / ".verifystack" / ".gitignore").read_text(encoding="utf-8")
+        text = (Path(root) / ".verifyrig" / ".gitignore").read_text(encoding="utf-8")
     except (OSError, verdict.ConfigError):
         return False
     return any(line.strip().rstrip("/") == "telemetry" for line in text.splitlines())
@@ -402,11 +402,11 @@ def record_round(root: Path, doc: Dict[str, Any], cost: Optional[Dict[str, Any]]
         )
         if not store.exists and not storage_ignored(root):
             warnings.append(
-                "telemetry/ is not in .verifystack/.gitignore: add the line (or re-run the installer), or the next "
-                "`vs gate --full` sees a dirty tree"
+                "telemetry/ is not in .verifyrig/.gitignore: add the line (or re-run the installer), or the next "
+                "`vr gate --full` sees a dirty tree"
             )
     except Exception as exc:  # noqa: BLE001 - telemetry must never turn a verdict into anything else
-        warnings.append(f"routing telemetry not written ({exc}); `vs routing check` reports the gap")
+        warnings.append(f"routing telemetry not written ({exc}); `vr routing check` reports the gap")
     return warnings
 
 
@@ -442,9 +442,9 @@ _CONTROL = {"||", "&&", ";", "|", "&"}
 
 
 def runs_vs_command(line: str, words: Sequence[str], required_flags: Sequence[str] = (), refused_flags: Sequence[str] = ()) -> bool:
-    """True when ``line`` is a shell or CI command line that runs ``vs <words>`` (``routing escape``).
+    """True when ``line`` is a shell or CI command line that runs ``vr <words>`` (``routing escape``).
 
-    The program is ``vs`` / ``vs.py`` itself or ``python``, ``python3.x`` or ``py`` (with flags) running it; a
+    The program is ``vr`` / ``vr.py`` itself or ``python``, ``python3.x`` or ``py`` (with flags) running it; a
     comment, an ``echo`` of the text, or the words appearing anywhere else on the line do not count. The command's own
     arguments (up to the first ``||``, ``&&``, ``;`` or ``|``) must carry every ``required_flags`` (as ``--flag`` or
     ``--flag=value``) and none of ``refused_flags``. This is a static reading of the text: it cannot tell that the
@@ -468,7 +468,7 @@ def runs_vs_command(line: str, words: Sequence[str], required_flags: Sequence[st
         return re.split(r"[\\/]", token)[-1]
 
     for i, token in enumerate(tokens[:4]):
-        if base(token) in ("vs", "vs.py"):
+        if base(token) in ("vr", "vr.py"):
             head = tokens[:i]
             starts_ok = i == 0 or (_PYTHON.match(base(head[0])) and all(h.startswith("-") for h in head[1:]))
             if not starts_ok or list(tokens[i + 1:i + 1 + len(words)]) != list(words):
@@ -485,7 +485,7 @@ def runs_vs_command(line: str, words: Sequence[str], required_flags: Sequence[st
 
 def escape_detection_active(root: Path) -> bool:
     """An escape writer is configured: a git ``post-merge``/``post-commit`` hook or a CI file has a command line
-    that runs ``vs routing escape`` with ``--change-id`` and ``--source`` and without ``--help`` (see
+    that runs ``vr routing escape`` with ``--change-id`` and ``--source`` and without ``--help`` (see
     ``runs_vs_command``). Nothing else counts, and nothing is inferred: without one, a merged change's escape status is
     unknown (``inactive``), never clean. Known limit: this is a static reading of the files; it does not prove the step
     runs, is reachable, or passes real values.
@@ -585,7 +585,7 @@ def cmd_link(root: Path, cwd: Path, args: Any) -> int:
                 escape_detection="active" if active else "inactive",
             ),
         )
-        if not created:  # another `vs routing link` got there first
+        if not created:  # another `vr routing link` got there first
             continue
         linked += 1
         print(f"routing link: {patch_id[:12]} merged as {merged_sha[:12]} (escape detection {'active' if active else 'inactive'})")
@@ -598,7 +598,7 @@ def cmd_link(root: Path, cwd: Path, args: Any) -> int:
 
 def cmd_escape(root: Path, args: Any) -> int:
     if not re.fullmatch(r"[0-9a-f]{16}", args.change_id):
-        raise RoutingError("--change-id must be a 16-hex change id printed by `vs routing assign`")
+        raise RoutingError("--change-id must be a 16-hex change id printed by `vr routing assign`")
     if args.source not in ESCAPE_SOURCES:
         raise RoutingError(f"--source must be one of {list(ESCAPE_SOURCES)}")
     ref = args.ref.strip()
@@ -636,7 +636,7 @@ def cmd_check(root: Path) -> int:
     for patch_id, rec in latest.items():
         raw, _ = _stored_verdict(root, patch_id)
         if raw is None:
-            problems.append(f"round {patch_id[:12]}: the stored verdict .verifystack/verdicts/{patch_id}.json is missing")
+            problems.append(f"round {patch_id[:12]}: the stored verdict .verifyrig/verdicts/{patch_id}.json is missing")
         elif hashlib.sha256(raw).hexdigest() != rec["verdict_sha256"]:
             problems.append(f"round {patch_id[:12]}: verdict_sha256 does not match the stored verdict (it was edited or replaced)")
     # a verdict recorded after telemetry began must have a round line: that is how a failed write shows up
@@ -652,7 +652,7 @@ def cmd_check(root: Path) -> int:
                 "(a telemetry write failed or was skipped)"
             )
     if not storage_ignored(root):
-        problems.append("telemetry/ is not in .verifystack/.gitignore although verdict.storage is local: add the line")
+        problems.append("telemetry/ is not in .verifyrig/.gitignore although verdict.storage is local: add the line")
     counts: Dict[str, int] = {}
     for rec in store.records:
         counts[rec["kind"]] = counts.get(rec["kind"], 0) + 1
@@ -670,7 +670,7 @@ def cmd_check(root: Path) -> int:
 
 
 def run(cwd: Path, args: Any) -> int:
-    """Dispatch ``vs routing <assign|link|escape|check>``."""
+    """Dispatch ``vr routing <assign|link|escape|check>``."""
     try:
         root = patchid.repo_toplevel(cwd)
         cmd = args.routing_command
@@ -691,11 +691,11 @@ def run(cwd: Path, args: Any) -> int:
                 return cmd_link(root, cwd, args)
             return cmd_escape(root, args)
         except StoreError as exc:
-            sys.stderr.write(f"vs routing {cmd}: INCONCLUSIVE: {STORE_RELPATH.as_posix()} {exc}\n")
+            sys.stderr.write(f"vr routing {cmd}: INCONCLUSIVE: {STORE_RELPATH.as_posix()} {exc}\n")
             return EXIT_BROKEN
     except (RoutingError, patchid.PatchIdError, profiles.ProfileError) as exc:
-        sys.stderr.write(f"vs routing: config error: {getattr(exc, 'message', exc)}\n")
+        sys.stderr.write(f"vr routing: config error: {getattr(exc, 'message', exc)}\n")
         hint = getattr(exc, "hint", "")
         if hint:
-            sys.stderr.write(f"vs routing: hint: {hint}\n")
+            sys.stderr.write(f"vr routing: hint: {hint}\n")
         return EXIT_CONFIG

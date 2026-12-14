@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""D16 decisions as data: `vs decision add|list|show|active|check` and the gate/brief hooks.
+"""D16 decisions as data: `vr decision add|list|show|active|check` and the gate/brief hooks.
 
 Threat model: the author agent is honest but careless (follows a printed remedy, hand-edits a
 file it thinks harmless). A malicious local user is out of scope. What must hold: no silent
@@ -28,7 +28,7 @@ KIT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(KIT_ROOT / "scripts"))
 sys.path.insert(0, str(KIT_ROOT / "templates"))
 
-from verifystack import decisions, gates, jsonschema_lite  # noqa: E402
+from verifyrig import decisions, gates, jsonschema_lite  # noqa: E402
 from install_into_repo import install_into_repo, render_gitignore  # noqa: E402
 from test_gates import PY, GateCase  # noqa: E402
 
@@ -39,7 +39,7 @@ except ImportError:  # Windows
 
 BASE = datetime(2026, 12, 1, 9, 0, 0, tzinfo=timezone.utc)
 ID_RE = re.compile(r"^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$")
-STORE = ".verifystack/decisions.jsonl"
+STORE = ".verifyrig/decisions.jsonl"
 AUTO = "\0auto"  # pty_run: type the id suffix shown in the preview, as a human reading the screen would
 
 
@@ -69,7 +69,7 @@ def write_lines(root: Path, lines: Sequence[bytes]) -> None:
 
 class PlainDir(unittest.TestCase):
     def setUp(self) -> None:
-        self._tmp = tempfile.mkdtemp(prefix="vs-d16-")
+        self._tmp = tempfile.mkdtemp(prefix="vr-d16-")
         self.addCleanup(shutil.rmtree, self._tmp, True)
         self.root = Path(self._tmp)
 
@@ -107,7 +107,7 @@ class IdTests(unittest.TestCase):
 
     def test_schema_loads_with_the_lite_validator(self) -> None:
         schema = jsonschema_lite.load_schema(KIT_ROOT / "schemas" / "decision.schema.json")
-        self.assertEqual(schema["$id"], "verifystack/decision@1")
+        self.assertEqual(schema["$id"], "verifyrig/decision@1")
 
 
 class DraftRejectionTests(PlainDir):
@@ -381,8 +381,8 @@ class CliCase(GateCase):
         self.git(repo, "commit", "-q", "-m", "decisions")
 
     def pty_run(self, repo: Path, args: Sequence[str], typed: Optional[str], timeout: float = 30.0) -> Tuple[int, str]:
-        """Run vs under a pseudo-terminal (stdin and stdout are TTYs); type ``typed`` at the prompt."""
-        argv = [sys.executable, str(KIT_ROOT / "scripts" / "vs.py"), *args]
+        """Run vr under a pseudo-terminal (stdin and stdout are TTYs); type ``typed`` at the prompt."""
+        argv = [sys.executable, str(KIT_ROOT / "scripts" / "vr.py"), *args]
         pid, fd = pty.fork()
         if pid == 0:  # child
             try:
@@ -424,16 +424,16 @@ class AddRefusalTests(CliCase):
     def test_non_tty_add_is_refused_with_exit_3_and_writes_nothing(self) -> None:
         repo = self.make_repo()
         name = self.write_draft(repo, draft())
-        rc, out, err = self.vs(repo, "decision", "add", "--from", name)
+        rc, out, err = self.vr(repo, "decision", "add", "--from", name)
         self.assertEqual(rc, 3, (out, err))
         self.assertIn("only a human at a terminal", err)
         self.assertIn("draft is valid", err)
         self.assertFalse((repo / STORE).exists())
-        self.assertFalse((repo / ".verifystack" / "decisions.jsonl").exists())
+        self.assertFalse((repo / ".verifyrig" / "decisions.jsonl").exists())
 
     def test_non_tty_add_by_flags_is_refused_too(self) -> None:
         repo = self.make_repo()
-        rc, out, err = self.vs(
+        rc, out, err = self.vr(
             repo, "decision", "add", "--statement", "s", "--scope", "src/*", "--source-kind", "human-cli",
             "--source-ref", "cli", "--utterance", "u",
         )
@@ -444,14 +444,14 @@ class AddRefusalTests(CliCase):
     def test_there_is_no_yes_flag(self) -> None:
         repo = self.make_repo()
         name = self.write_draft(repo, draft())
-        rc, out, err = self.vs(repo, "decision", "add", "--from", name, "--yes")
+        rc, out, err = self.vr(repo, "decision", "add", "--from", name, "--yes")
         self.assertEqual(rc, 3)
         self.assertFalse((repo / STORE).exists())
 
     def test_invalid_draft_is_a_plain_error_and_writes_nothing(self) -> None:
         repo = self.make_repo()
         name = self.write_draft(repo, dict(draft(), id="20261201T090000Z-deadbeef"))
-        rc, out, err = self.vs(repo, "decision", "add", "--from", name)
+        rc, out, err = self.vr(repo, "decision", "add", "--from", name)
         self.assertEqual(rc, 3)
         self.assertIn("machine field", err)
         self.assertNotIn("only a human", err)
@@ -460,10 +460,10 @@ class AddRefusalTests(CliCase):
     def test_from_cannot_mix_with_flags_and_missing_file_is_config_error(self) -> None:
         repo = self.make_repo()
         name = self.write_draft(repo, draft())
-        rc, _, err = self.vs(repo, "decision", "add", "--from", name, "--statement", "x")
+        rc, _, err = self.vr(repo, "decision", "add", "--from", name, "--statement", "x")
         self.assertEqual(rc, 3)
         self.assertIn("cannot be combined", err)
-        rc, _, err = self.vs(repo, "decision", "add", "--from", "nope.json")
+        rc, _, err = self.vr(repo, "decision", "add", "--from", "nope.json")
         self.assertEqual(rc, 3)
 
     def test_stdin_tty_but_stdout_not_tty_is_refused(self) -> None:
@@ -474,7 +474,7 @@ class AddRefusalTests(CliCase):
         master, slave = pty.openpty()
         try:
             proc = subprocess.run(
-                [sys.executable, str(KIT_ROOT / "scripts" / "vs.py"), "decision", "add", "--from", name],
+                [sys.executable, str(KIT_ROOT / "scripts" / "vr.py"), "decision", "add", "--from", name],
                 cwd=str(repo), env=self.env, stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30,
             )
         finally:
@@ -491,7 +491,7 @@ class AddRefusalTests(CliCase):
         master, slave = pty.openpty()
         try:
             proc = subprocess.run(
-                [sys.executable, str(KIT_ROOT / "scripts" / "vs.py"), "decision", "add", "--from", name],
+                [sys.executable, str(KIT_ROOT / "scripts" / "vr.py"), "decision", "add", "--from", name],
                 cwd=str(repo), env=self.env, stdin=subprocess.DEVNULL, stdout=slave, stderr=subprocess.PIPE, timeout=30,
             )
         finally:
@@ -517,7 +517,7 @@ class TtyAddTests(CliCase):
         self.assertEqual(rec["prev_sha256"], decisions.GENESIS)
         self.assertEqual(rec["id"], decisions.compute_id(rec))
         self.assertEqual(rec["check"], [PY, "-c", "pass"])
-        rc, out, err = self.vs(repo, "decision", "check")
+        rc, out, err = self.vr(repo, "decision", "check")
         self.assertEqual(rc, 0, (out, err))
 
     def test_second_add_chains_onto_the_first(self) -> None:
@@ -564,7 +564,7 @@ class TtyAddTests(CliCase):
         name = self.write_draft(repo, draft("new", supersedes=[old["id"]]))
         rc, out = self.pty_run(repo, ["decision", "add", "--from", name], AUTO)
         self.assertEqual(rc, 0, out)
-        rc, out, err = self.vs(repo, "decision", "active")
+        rc, out, err = self.vr(repo, "decision", "active")
         self.assertEqual(rc, 0, err)
         self.assertIn("new", out)
         self.assertNotIn(old["id"], out)
@@ -574,9 +574,9 @@ class ReadCommandTests(CliCase):
     def test_missing_store_is_fine(self) -> None:
         repo = self.make_repo()
         for args in (("check",), ("active",), ("list",), ("active", "--json")):
-            rc, out, err = self.vs(repo, "decision", *args)
+            rc, out, err = self.vr(repo, "decision", *args)
             self.assertEqual(rc, 0, (args, out, err))
-        rc, out, _ = self.vs(repo, "decision", "active")
+        rc, out, _ = self.vr(repo, "decision", "active")
         self.assertIn("no active decisions", out)
 
     def test_active_list_show_roundtrip(self) -> None:
@@ -584,21 +584,21 @@ class ReadCommandTests(CliCase):
         now = decisions.utc_now()
         old = add_record(repo, draft("old rule"), now=now - timedelta(minutes=10))
         new = add_record(repo, draft("new rule", supersedes=[old["id"]]), now=now - timedelta(minutes=5))
-        rc, out, err = self.vs(repo, "decision", "active")
+        rc, out, err = self.vr(repo, "decision", "active")
         self.assertEqual(rc, 0, err)
         self.assertIn(new["id"], out)
         self.assertNotIn(old["id"], out)
-        rc, out, _ = self.vs(repo, "decision", "active", "--json")
+        rc, out, _ = self.vr(repo, "decision", "active", "--json")
         payload = json.loads(out)
         self.assertEqual([d["id"] for d in payload["decisions"]], [new["id"]])
-        rc, out, _ = self.vs(repo, "decision", "list")
+        rc, out, _ = self.vr(repo, "decision", "list")
         self.assertIn(f"{old['id']}  [superseded by {new['id']}]", out)
-        rc, out, _ = self.vs(repo, "decision", "show", old["id"])
+        rc, out, _ = self.vr(repo, "decision", "show", old["id"])
         self.assertEqual(rc, 0)
         self.assertIn("status: superseded", out)
-        rc, out, _ = self.vs(repo, "decision", "show", new["id"], "--json")
+        rc, out, _ = self.vr(repo, "decision", "show", new["id"], "--json")
         self.assertEqual(json.loads(out)["statement"], "new rule")
-        rc, out, err = self.vs(repo, "decision", "show", "20200101T000000Z-00000000")
+        rc, out, err = self.vr(repo, "decision", "show", "20200101T000000Z-00000000")
         self.assertEqual(rc, 3)
 
     def test_broken_store_is_inconclusive_with_line_number_on_every_read_command(self) -> None:
@@ -610,7 +610,7 @@ class ReadCommandTests(CliCase):
         write_lines(repo, [lines[0], lines[2]])
         before = (repo / STORE).read_bytes()
         for args in (("check",), ("active",), ("list",), ("show", "x")):
-            rc, out, err = self.vs(repo, "decision", *args)
+            rc, out, err = self.vr(repo, "decision", *args)
             self.assertEqual(rc, 2, (args, out, err))
             self.assertIn("line 2", out + err)
             self.assertIn("INCONCLUSIVE", out + err)
@@ -623,7 +623,7 @@ class ReadCommandTests(CliCase):
         lines = store_lines(repo)
         lines[0] = lines[0].replace(b"keep it", b"drop it")
         write_lines(repo, lines)
-        rc, out, err = self.vs(repo, "decision", "check")
+        rc, out, err = self.vr(repo, "decision", "check")
         self.assertEqual(rc, 2)
         self.assertIn("line 1", out)
 
@@ -640,7 +640,7 @@ class GateIntegrationTests(CliCase):
     def test_scoped_failing_check_fails_the_full_gate(self) -> None:
         repo = self.decision_repo([PY, "-c", "import sys; sys.exit(1)"])
         self.commit_file(repo, "src/a.py", "x = 1\n")
-        rc, out, err = self.vs(repo, "gate", "--full", "--base", "HEAD~1")
+        rc, out, err = self.vr(repo, "gate", "--full", "--base", "HEAD~1")
         self.assertEqual(rc, gates.EXIT_FAIL, (out, err))
         self.assertIn("[FAIL] decision_check_", out)
         self.assertIn("src must stay checked", out)
@@ -648,7 +648,7 @@ class GateIntegrationTests(CliCase):
     def test_out_of_scope_change_passes_even_though_the_check_would_fail(self) -> None:
         repo = self.decision_repo([PY, "-c", "import sys; sys.exit(1)"])
         self.commit_file(repo, "docs/notes.txt", "hello\n")
-        rc, out, err = self.vs(repo, "gate", "--full", "--base", "HEAD~1")
+        rc, out, err = self.vr(repo, "gate", "--full", "--base", "HEAD~1")
         self.assertEqual(rc, gates.EXIT_PASS, (out, err))
         self.assertIn("[PASS] decision_store", out)
         self.assertNotIn("decision_check_", out)
@@ -658,14 +658,14 @@ class GateIntegrationTests(CliCase):
         repo = self.decision_repo([PY, "-c", script, "{changed}"])
         self.commit_file(repo, "src/a.py", "x = 1\n")
         self.commit_file(repo, "other/b.py", "y = 2\n")
-        rc, out, err = self.vs(repo, "gate", "--full", "--base", "HEAD~2")
+        rc, out, err = self.vr(repo, "gate", "--full", "--base", "HEAD~2")
         self.assertEqual(rc, gates.EXIT_PASS, (out, err))
         self.assertIn("[PASS] decision_check_", out)
 
     def test_decision_without_check_never_runs_anything(self) -> None:
         repo = self.decision_repo(None)
         self.commit_file(repo, "src/a.py", "x = 1\n")
-        rc, out, err = self.vs(repo, "gate", "--full", "--base", "HEAD~1")
+        rc, out, err = self.vr(repo, "gate", "--full", "--base", "HEAD~1")
         self.assertEqual(rc, gates.EXIT_PASS, (out, err))
         self.assertNotIn("decision_check_", out)
 
@@ -679,7 +679,7 @@ class GateIntegrationTests(CliCase):
         self.commit_store(repo)
         self.git(repo, "checkout", "-q", "-b", "work")
         self.commit_file(repo, "src/a.py", "x = 1\n")
-        rc, out, err = self.vs(repo, "gate", "--full", "--base", "HEAD~1")
+        rc, out, err = self.vr(repo, "gate", "--full", "--base", "HEAD~1")
         self.assertEqual(rc, gates.EXIT_PASS, (out, err))
 
     def test_chain_break_fails_the_full_gate_with_the_line(self) -> None:
@@ -689,7 +689,7 @@ class GateIntegrationTests(CliCase):
         write_lines(repo, lines[1:])
         self.commit_store(repo)
         self.commit_file(repo, "docs/x.txt", "x\n")
-        rc, out, err = self.vs(repo, "gate", "--full", "--base", "HEAD~1")
+        rc, out, err = self.vr(repo, "gate", "--full", "--base", "HEAD~1")
         self.assertEqual(rc, gates.EXIT_FAIL, (out, err))
         self.assertIn("[FAIL] decision_store", out)
         self.assertIn("line 1", out)
@@ -698,7 +698,7 @@ class GateIntegrationTests(CliCase):
         repo = self.make_repo({})
         self.git(repo, "checkout", "-q", "-b", "work")
         self.commit_file(repo, "src/a.py", "x = 1\n")
-        rc, out, err = self.vs(repo, "gate", "--full", "--base", "HEAD~1")
+        rc, out, err = self.vr(repo, "gate", "--full", "--base", "HEAD~1")
         self.assertEqual(rc, gates.EXIT_PASS, (out, err))
         self.assertNotIn("decision_store", out)
 
@@ -713,7 +713,7 @@ class GateIntegrationTests(CliCase):
     def test_double_star_scope_matches_direct_child_and_runs_gate_check(self) -> None:
         repo = self.decision_repo([PY, "-c", "import sys; sys.exit(1)"], scope=("src/**/*.py",))
         self.commit_file(repo, "src/main.py", "x = 1\n")
-        rc, out, err = self.vs(repo, "gate", "--full", "--base", "HEAD~1")
+        rc, out, err = self.vr(repo, "gate", "--full", "--base", "HEAD~1")
         self.assertEqual(rc, gates.EXIT_FAIL, (out, err))
         self.assertIn("[FAIL] decision_check_", out)
 
@@ -721,9 +721,9 @@ class GateIntegrationTests(CliCase):
         repo = self.make_repo({})
         add_record(repo, draft("first"), now=decisions.utc_now() - timedelta(minutes=2))
         st = self.git(repo, "status", "--porcelain")
-        self.assertEqual(st.strip(), "?? .verifystack/decisions.jsonl")
+        self.assertEqual(st.strip(), "?? .verifyrig/decisions.jsonl")
         untracked = self.git(repo, "ls-files", "--others", "--exclude-standard").splitlines()
-        self.assertEqual(untracked, [".verifystack/decisions.jsonl"])
+        self.assertEqual(untracked, [".verifyrig/decisions.jsonl"])
 
 
 class BriefAndInstallerTests(CliCase):
@@ -733,9 +733,9 @@ class BriefAndInstallerTests(CliCase):
         self.commit_store(repo)
         self.git(repo, "checkout", "-q", "-b", "work")
         self.commit_file(repo, "src/a.py", "x = 1\n")
-        rc, out, err = self.vs(repo, "review", "--prepare", "--base", "HEAD~1")
+        rc, out, err = self.vr(repo, "review", "--prepare", "--base", "HEAD~1")
         self.assertEqual(rc, 0, (out, err))
-        brief = next((repo / ".verifystack" / "run").glob("*/brief.md")).read_text(encoding="utf-8")
+        brief = next((repo / ".verifyrig" / "run").glob("*/brief.md")).read_text(encoding="utf-8")
         self.assertIn("decision active", brief)
         self.assertIn("decision show <id>", brief)
         self.assertNotIn("secret rule text", brief, "a pointer, not contents")
@@ -744,12 +744,12 @@ class BriefAndInstallerTests(CliCase):
         target = self.root / "target"
         target.mkdir()
         install_into_repo(KIT_ROOT, target, profile="generic")
-        self.assertFalse((target / ".verifystack" / "decisions.jsonl").exists())
-        self.assertTrue((target / ".verifystack" / "schemas" / "decision.schema.json").is_file())
-        self.assertTrue((target / ".verifystack" / "scripts" / "verifystack" / "decisions.py").is_file())
+        self.assertFalse((target / ".verifyrig" / "decisions.jsonl").exists())
+        self.assertTrue((target / ".verifyrig" / "schemas" / "decision.schema.json").is_file())
+        self.assertTrue((target / ".verifyrig" / "scripts" / "verifyrig" / "decisions.py").is_file())
         for storage in ("local", "committed"):
             self.assertNotIn("decisions", render_gitignore(storage))
-        gitignore = (target / ".verifystack" / ".gitignore").read_text(encoding="utf-8")
+        gitignore = (target / ".verifyrig" / ".gitignore").read_text(encoding="utf-8")
         self.assertNotIn("decisions", gitignore)
 
     def test_validate_kit_passes(self) -> None:

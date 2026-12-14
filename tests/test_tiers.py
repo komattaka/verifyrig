@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import test_verdict as tv  # noqa: E402
 from validate_kit import BLANKET_DELEGATION, validate_kit  # noqa: E402
-from verifystack import ladder, miniyaml, profiles, runner, verdict  # noqa: E402
+from verifyrig import ladder, miniyaml, profiles, runner, verdict  # noqa: E402
 
 PROFILE_NAMES = ("generic", "antigravity", "claude-code", "codex", "grok-build")
 
@@ -228,7 +228,7 @@ class LadderRepoTests(tv.RepoCase):
     def setUp(self) -> None:
         super().setUp()
         self.git("checkout", "-q", "main")  # outputs are git-ignored, as the installer sets them up
-        self.write(".verifystack/.gitignore", b"run/\nverdicts/\n")
+        self.write(".verifyrig/.gitignore", b"run/\nverdicts/\n")
         self.commit("ignore outputs")
         self.git("checkout", "-q", "feature")
         self.git("rebase", "-q", "main")
@@ -237,11 +237,11 @@ class LadderRepoTests(tv.RepoCase):
         self.write("src/rate.py", f"def rate(x):\n    return round(x, {n})\n".encode())
         self.commit(f"round {n}")
         path = self.findings_file([tv._finding(status="CONFIRMED", line=1, root_cause=cause)], name=f"r{n}.json")
-        return self.vs("verdict", "record", "--from", str(path), "--author-tool", "t", "--author-model", "m",
+        return self.vr("verdict", "record", "--from", str(path), "--author-tool", "t", "--author-model", "m",
                        "--author-tier", tier, "--author-effort", "medium", "--verifier-effort", "medium", "--base", "main")
 
     def status(self) -> Dict[str, Any]:
-        proc = self.vs("status", "--json", "--base", "main")
+        proc = self.vr("status", "--json", "--base", "main")
         self.assertEqual(proc.returncode, 0, self.out_text(proc))
         return json.loads(proc.stdout)
 
@@ -257,7 +257,7 @@ class LadderRepoTests(tv.RepoCase):
         self.assertEqual(self.fail_round(3).returncode, 1)
         state = self.status()
         self.assertEqual((state["failed_rounds"], state["ladder"]["step"]), (3, "stop"))
-        short = self.vs("status", "--short", "--base", "main").stdout.decode()
+        short = self.vr("status", "--short", "--base", "main").stdout.decode()
         self.assertIn("STOP", short)
         self.assertIn("threat-model", short)
         self.assertEqual(self.verdict_doc()["round"], 3)
@@ -291,7 +291,7 @@ class LadderRepoTests(tv.RepoCase):
 class ProfileRepoTests(tv.RepoCase):
     def install_profile(self, text: str) -> None:
         self.git("checkout", "-q", "main")
-        self.write(".verifystack/profile.yaml", text.encode("utf-8"))
+        self.write(".verifyrig/profile.yaml", text.encode("utf-8"))
         self.git("add", "-A")
         if self.git("status", "--porcelain"):  # the base already carries the kit default claude-code profile
             self.commit("profile")
@@ -303,7 +303,7 @@ class ProfileRepoTests(tv.RepoCase):
 
     def record_family(self, family: str) -> Any:
         path = self.findings_file()
-        return self.vs("verdict", "record", "--from", str(path), "--author-tool", "t", "--author-model", "m",
+        return self.vr("verdict", "record", "--from", str(path), "--author-tool", "t", "--author-model", "m",
                        "--author-tier", "standard", "--author-family", family, "--verifier-effort", "medium",
                        "--base", "main")
 
@@ -324,7 +324,7 @@ class ProfileRepoTests(tv.RepoCase):
         self.gate()
         self.assertEqual(self.record_family("fam-a").returncode, 0)
         self.assertEqual(self.check().returncode, 0)
-        (self.repo / ".verifystack" / "profile.yaml").write_text(
+        (self.repo / ".verifyrig" / "profile.yaml").write_text(
             self.profile_text("claude-code").replace("cross_family: false", "cross_family: true"), encoding="utf-8")
         chk = self.check()
         self.assertEqual(chk.returncode, 2)
@@ -342,7 +342,7 @@ class ProfileRepoTests(tv.RepoCase):
         rcfg = runner.parse_runner({"tool": "t", "argv": ["x"], "extract": "raw"})
         legacy = runner.parse_runner({"tool": "t", "argv": ["x"], "extract": "raw",
                                       "tiers": {"high": {"model": "legacy", "effort": "low"}}})
-        profile_path = self.repo / ".verifystack" / "profile.yaml"
+        profile_path = self.repo / ".verifyrig" / "profile.yaml"
         installed = profile_path.read_bytes()
         profile_path.unlink()
         self.assertEqual(runner.launch_tiers(self.repo, legacy)["high"]["model"], "legacy")  # no profile installed
@@ -365,7 +365,7 @@ class NativeOrchestrationTests(unittest.TestCase):
     def test_only_the_verifier_is_defined_and_no_blanket_delegation(self) -> None:
         for tool in ("claude-code", "codex", "grok-build", "antigravity"):
             names = sorted(p.stem for p in (KIT_ROOT / "adapters" / tool / "agents").glob("*"))
-            self.assertEqual(names, ["verifystack-verifier"], tool)
+            self.assertEqual(names, ["verifyrig-verifier"], tool)
         self.assertIsNone(BLANKET_DELEGATION.search((KIT_ROOT / "AGENTS.md").read_text(encoding="utf-8")))
         self.assertIsNone(BLANKET_DELEGATION.search((KIT_ROOT / "profiles" / "codex.yaml").read_text(encoding="utf-8")))
         self.assertIsNotNone(BLANKET_DELEGATION.search("You must delegate every task to subagents."))
