@@ -406,6 +406,10 @@ class HonestyAndReadWhenTests(unittest.TestCase):
         for token in ("escalation-ladder", "arena", "Quality", "Cost", "Rework rounds", "KEEP_BASE"):
             self.assertIn(token, bench)
 
+        eval_tmpl = (KIT_ROOT / "templates" / "eval-benchmark.template.md").read_text(encoding="utf-8")
+        for token in ("harness_sha256", "rework_rounds", "cost_per_success", "KEEP_BASE"):
+            self.assertIn(token, eval_tmpl)
+
 
 if __name__ == "__main__":
     unittest.main()

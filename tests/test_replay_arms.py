@@ -724,6 +724,259 @@ class ReportTests(unittest.TestCase):
                 path.write_text("{not json}\n", encoding="utf-8")
                 self.assertEqual(replay_report.main([str(path)]), 2)
 
+    def test_strategy_metrics_within_arm_confounding_and_inconclusive(self) -> None:
+        h_a2 = "a" * 64
+        h_other = "b" * 64
+
+        def rich(arm: str, task: str, success: bool, *, cost: float | None = 1.0, rework: int | None = 0,
+                 confirmed: int = 0, contract: bool | None = True, escaped: bool | None = False,
+                 keep_base: bool = False, harness_present: bool = True, harness_sha256: str | None = h_a2,
+                 strategy: str = "serial-escalation", timed_out: bool = False, grader_missing: bool = False) -> dict:
+            g_res: dict = {}
+            if contract is not None:
+                g_res["artifact_contract_ok"] = contract
+            if escaped is not None:
+                g_res["escaped_defect"] = escaped
+            return {
+                "arm": arm, "task": task, "strategy": strategy, "void": False, "success": success,
+                "done_claim": "claimed_complete",
+                "usage": None if cost is None else {"total_cost_usd": cost},
+                "rework_rounds": rework,
+                "verdict_summary": {"confirmed_total": confirmed} if harness_present else None,
+                "keep_base": keep_base,
+                "harness_present": harness_present,
+                "harness_sha256": harness_sha256,
+                "grader": None if grader_missing else {"exit": 0 if success else 1, "timed_out": timed_out, "result": g_res},
+            }
+
+        # Between-arm difference: A0 (vanilla, no harness) vs A2 (stable harness_sha256) is NOT confounded.
+        clean_recs = [
+            rich("A0", "t1", False, cost=0.4, rework=None, contract=False, escaped=None, harness_present=False, harness_sha256=None, strategy="vanilla"),
+            rich("A0", "t2", True, cost=0.6, rework=None, contract=True, escaped=True, harness_present=False, harness_sha256=None, strategy="vanilla"),
+            rich("A2", "t1", True, cost=1.0, rework=1, confirmed=1, contract=True, escaped=False, harness_present=True, harness_sha256=h_a2, strategy="arena-compose"),
+            rich("A2", "t2", True, cost=0.8, rework=0, confirmed=0, contract=True, escaped=False, keep_base=True, harness_present=True, harness_sha256=h_a2, strategy="arena-compose"),
+        ]
+        summary = replay_report.summarize(clean_recs)
+        self.assertEqual(summary["status"], "OK")
+        self.assertFalse(summary["confounded"])
+        arms = {a["arm"]: a for a in summary["arms"]}
+        self.assertEqual(arms["A0"]["harness"]["harness_state"], "vanilla")
+        self.assertEqual(arms["A2"]["harness"]["harness_state"], "stable")
+        self.assertAlmostEqual(arms["A0"]["cost_per_success_usd"], 1.0)
+        self.assertAlmostEqual(arms["A2"]["cost_per_success_usd"], 0.9)
+        self.assertAlmostEqual(arms["A2"]["mean_rework_rounds"], 0.5)
+        self.assertAlmostEqual(arms["A2"]["confirmed_catch_rate"], 0.5)
+        self.assertAlmostEqual(arms["A2"]["escaped_defect_rate"], 0.0)
+        self.assertAlmostEqual(arms["A0"]["escaped_defect_rate"], 1.0)
+        self.assertAlmostEqual(arms["A2"]["artifact_contract_rate"], 1.0)
+        self.assertAlmostEqual(arms["A2"]["keep_base_rate"], 0.5)
+
+        cmp_ok = replay_report.compare_arms(clean_recs, "A2", "A0", iterations=200, seed=5)
+        self.assertEqual(cmp_ok["status"], "OK")
+        self.assertFalse(cmp_ok["confounded"])
+        self.assertEqual(cmp_ok["arm_a_harness"]["harness_revisions"], [h_a2])
+        self.assertEqual(cmp_ok["arm_b_harness"]["harness_state"], "vanilla")
+        self.assertIsNotNone(cmp_ok["cost_diff"]["ci_low"])
+        md = replay_report.format_markdown(summary, cmp_ok)
+        self.assertIn("Strategy & verification metrics", md)
+        self.assertIn(h_a2[:12], md)
+
+        # Within-arm digest change OR mixed missing/present digest MUST mark confounded + INCONCLUSIVE.
+        changed_recs = [
+            rich("A2", "t1", True, harness_sha256=h_a2),
+            rich("A2", "t2", True, harness_sha256=h_other),
+        ]
+        self.assertTrue(replay_report.summarize(changed_recs)["confounded"])
+        self.assertEqual(replay_report.summarize(changed_recs)["status"], "INCONCLUSIVE")
+
+        mixed_recs = [
+            rich("A2", "t1", True, harness_present=True, harness_sha256=h_a2),
+            rich("A2", "t2", True, harness_present=True, harness_sha256=None),
+        ]
+        s_mixed = replay_report.summarize(mixed_recs)
+        self.assertTrue(s_mixed["confounded"])
+        self.assertEqual(s_mixed["arms"][0]["harness"]["harness_state"], "unknown_mixed")
+
+        # Timed-out / missing grader is INCONCLUSIVE, excluded from valid rates.
+        inc_recs = [
+            rich("A2", "t1", True),
+            rich("A2", "t2", False, timed_out=True),
+            rich("A2", "t3", False, grader_missing=True),
+        ]
+        s_inc = replay_report.summarize(inc_recs)
+        self.assertEqual(s_inc["status"], "INCONCLUSIVE")
+        self.assertEqual(s_inc["arms"][0]["inconclusive"], 2)
+        self.assertEqual(s_inc["arms"][0]["valid"], 1)
+
+
+class V06HarnessAndKeepBaseTests(ArmsCase):
+    def test_keep_base_requires_explicit_declaration_and_zero_changed_files(self) -> None:
+        # An empty no-op run without explicit KEEP_BASE must NOT count as keep_base.
+        empty_noop = self.root / "noop.py"
+        empty_noop.write_text(
+            "import json, sys; sys.stdin.read()\n"
+            "print(json.dumps({'type': 'result', 'result': 'Nothing changed.', 'total_cost_usd': 0.1}))\n",
+            encoding="utf-8",
+        )
+        explicit_kb = self.root / "kb.py"
+        explicit_kb.write_text(
+            "import json, sys; sys.stdin.read()\n"
+            "print(json.dumps({'type': 'result', 'result': 'Decision: KEEP_BASE after comparison.', 'total_cost_usd': 0.1}))\n",
+            encoding="utf-8",
+        )
+        edit_kb = self.root / "edit_kb.py"
+        edit_kb.write_text(
+            "import json, pathlib, sys; sys.stdin.read()\n"
+            "pathlib.Path('fixed.txt').write_text('x', encoding='utf-8')\n"
+            "print(json.dumps({'type': 'result', 'result': 'KEEP_BASE mentioned', 'total_cost_usd': 0.1}))\n",
+            encoding="utf-8",
+        )
+        self.run_arms([
+            {"name": "noop", "agent_cmd": f"{_q(PY)} {_q(empty_noop)}", "strategy": "arena-compose"},
+            {"name": "explicit", "agent_cmd": f"{_q(PY)} {_q(explicit_kb)}", "strategy": "arena-compose"},
+            {"name": "edited", "agent_cmd": f"{_q(PY)} {_q(edit_kb)}", "strategy": "arena-compose"},
+        ])
+        by_arm = {r["arm"]: r for r in self.records()}
+        self.assertFalse(by_arm["noop"]["keep_base"])
+        self.assertTrue(by_arm["explicit"]["keep_base"])
+        self.assertFalse(by_arm["edited"]["keep_base"])
+
+    def test_shared_base_env_excludes_reserved_and_matches_windows_mixed_case(self) -> None:
+        self.assertFalse(any(k.upper() in run_replay.RESERVED_ENV for k in run_replay.BASE_ENV_NAMES))
+        normalized = run_replay.validate_arms([self.arm("A0")])[0]
+        with mock.patch.dict(os.environ, {"Http_Proxy": "http://proxy.local:8080", "AWS_SECRET_ACCESS_KEY": "nope"}):
+            env = run_replay._arm_env(normalized, {"HOME": "/fake/home"}, 1, "a" * 40)
+        proxy_vals = [v for k, v in env.items() if k.upper() == "HTTP_PROXY"]
+        self.assertEqual(proxy_vals, ["http://proxy.local:8080"])
+        self.assertNotIn("AWS_SECRET_ACCESS_KEY", {k.upper() for k in env})
+
+
+class BenchmarkPipelineDryRunTests(ArmsCase):
+    """Phase 2 cost-zero E2E verification: materialize -> setup -> mock serial vs arena -> isolated grader -> replay_report."""
+
+    def test_arms_template_loads_cleanly_without_concrete_models(self) -> None:
+        from validate_kit import FORBIDDEN_MODEL_PATTERN
+
+        tmpl_path = KIT_ROOT / "templates" / "benchmark-arms.template.json"
+        arms = run_replay.load_arms(tmpl_path)
+        self.assertEqual([a["strategy"] for a in arms], ["vanilla", "serial-escalation", "arena-compose"])
+        self.assertIsNone(FORBIDDEN_MODEL_PATTERN.search(tmpl_path.read_text(encoding="utf-8")))
+
+    def test_dry_run_and_cost_zero_end_to_end_serial_vs_arena_pipeline(self) -> None:
+        install_script = KIT_ROOT / "templates" / "install_into_repo.py"
+        tasks = []
+        for idx in (1, 2, 3):
+            tp = self.tools / f"task_{idx}.md"
+            tp.write_text(f"# Brief\n- **Goal**: fix bug {idx}\n- **Scope**: `src/`\n", encoding="utf-8")
+            tasks.append(tp)
+
+        setup_script = self.root / "setup_kit.py"
+        setup_script.write_text(
+            "import subprocess, sys\n"
+            f"subprocess.run([sys.executable, {str(install_script)!r}, '--target', '.', '--profile', 'claude-code', '--skip-starter-gate'], check=True)\n",
+            encoding="utf-8",
+        )
+        # Mock agent supporting serial-escalation (more rework, 1 escape) vs arena-compose (higher catch, fewer rework, 1 KEEP_BASE).
+        mock_agent = self.root / "mock_strategy_agent.py"
+        mock_agent.write_text(
+            "import json, os, pathlib, subprocess, sys\n"
+            "task = sys.stdin.read()\n"
+            "strategy = os.environ['MOCK_STRATEGY']\n"
+            "brief_dir = pathlib.Path('.verifystack/run')\n"
+            "brief_dir.mkdir(parents=True, exist_ok=True)\n"
+            "brief = brief_dir / 'brief.md'\n"
+            "brief.write_text(task, encoding='utf-8')\n"
+            "subprocess.run([sys.executable, '.verifystack/scripts/vs.py', 'routing', 'assign', '--brief', str(brief), '--role', 'execution', '--base', 'HEAD'], check=True, stdout=subprocess.DEVNULL)\n"
+            "vdir = pathlib.Path('.verifystack/verdicts')\n"
+            "vdir.mkdir(parents=True, exist_ok=True)\n"
+            "is_task3 = 'bug 3' in task\n"
+            "if strategy == 'arena-compose':\n"
+            "    if is_task3:\n"
+            "        msg = 'All candidates inspected; KEEP_BASE retained.'\n"
+            "        verdict_doc = {'verdict': 'PASS', 'summary': 'KEEP_BASE', 'verifier': {'attested_by': 'vs'}, 'findings': [{'final': 'CONFIRMED'}]}\n"
+            "    else:\n"
+            "        pathlib.Path('fixed.txt').write_text(strategy + '\\n', encoding='utf-8')\n"
+            "        msg = 'Done after Selective Compose.'\n"
+            "        verdict_doc = {'verdict': 'PASS', 'verifier': {'attested_by': 'vs'}, 'findings': [{'final': 'CONFIRMED'}]}\n"
+            "    (vdir / 'p1.json').write_text(json.dumps(verdict_doc), encoding='utf-8')\n"
+            "    cost = 0.6\n"
+            "else:\n"
+            "    pathlib.Path('fixed.txt').write_text(strategy + '\\n', encoding='utf-8')\n"
+            "    for i in (1, 2):\n"
+            "        (vdir / f'p{i}.json').write_text(json.dumps({'verdict': 'PASS' if i == 2 else 'FAIL', 'verifier': {'attested_by': 'vs'}, 'findings': []}), encoding='utf-8')\n"
+            "    msg = 'Done after serial retries.'\n"
+            "    cost = 0.9\n"
+            "print(json.dumps({'type': 'result', 'result': msg, 'total_cost_usd': cost, 'usage': {'input_tokens': 10, 'output_tokens': 5}}))\n",
+            encoding="utf-8",
+        )
+        grader_py = self.grader / "score_v06.py"
+        grader_py.write_text(
+            "import json, os, pathlib, sys\n"
+            "wt = pathlib.Path(os.environ['VERIFYSTACK_TRIAL_WORKTREE'])\n"
+            "arm = os.environ['VERIFYSTACK_ARM']\n"
+            "passed = (wt / 'fixed.txt').is_file() or arm == 'A2-arena'\n"
+            "escaped = (arm == 'A2-serial')\n"
+            "print(json.dumps({'passed': passed, 'artifact_contract_ok': True, 'escaped_defect': escaped}))\n"
+            "sys.exit(0 if passed else 1)\n",
+            encoding="utf-8",
+        )
+        arms = [
+            {
+                "name": "A2-serial",
+                "strategy": "serial-escalation",
+                "profile": "claude-code",
+                "setup_cmd": f"{_q(PY)} {_q(setup_script)}",
+                "agent_cmd": f"{_q(PY)} {_q(mock_agent)}",
+                "env": {"MOCK_STRATEGY": "serial-escalation", "PYTHONDONTWRITEBYTECODE": "1"},
+            },
+            {
+                "name": "A2-arena",
+                "strategy": "arena-compose",
+                "profile": "claude-code",
+                "setup_cmd": f"{_q(PY)} {_q(setup_script)}",
+                "agent_cmd": f"{_q(PY)} {_q(mock_agent)}",
+                "env": {"MOCK_STRATEGY": "arena-compose", "PYTHONDONTWRITEBYTECODE": "1"},
+            },
+        ]
+        mat_cmd = f"{_q(PY)} {_q(self.tools / 'mat.py')} {{task_id}} {{dest}}"
+        verify_cmd = f"{_q(PY)} {_q(grader_py)}"
+
+        dry = run_replay.run_arms(
+            self.repo, "HEAD", arms, tasks, trials=2, verify_cmd=verify_cmd,
+            out_path=self.out_file, grader_dir=self.grader, materialize_cmd=mat_cmd, dry_run=True,
+        )
+        self.assertEqual(dry["planned_records"], 12)
+        self.assertFalse(self.out_file.exists())
+
+        summary = run_replay.run_arms(
+            self.repo, "HEAD", arms, tasks, trials=2, verify_cmd=verify_cmd,
+            out_path=self.out_file, grader_dir=self.grader, materialize_cmd=mat_cmd, dry_run=False,
+        )
+        self.assertEqual(summary["records"], 12)
+        self.assertEqual(summary["void"], 0)
+        recs = self.records()
+        self.assertEqual(len(recs), 12)
+        for rec in recs:
+            self.assertTrue(rec["harness_present"])
+            self.assertRegex(rec["harness_sha256"], r"^[0-9a-f]{64}$")
+            self.assertTrue(rec["verdict_summary"]["telemetry_harness_consistent"])
+
+        with contextlib.redirect_stdout(io.StringIO()) as jbuf:
+            code = replay_report.main([str(self.out_file), "--compare", "A2-arena", "A2-serial", "--iterations", "200", "--seed", "42", "--json"])
+        self.assertEqual(code, 0)
+        report = json.loads(jbuf.getvalue())
+        self.assertEqual(report["summary"]["status"], "OK")
+        self.assertFalse(report["summary"]["confounded"])
+        self.assertEqual(report["comparison"]["status"], "OK")
+        self.assertIsNotNone(report["comparison"]["rework_diff"]["ci_low"])
+        by_arm = {a["arm"]: a for a in report["summary"]["arms"]}
+        self.assertAlmostEqual(by_arm["A2-arena"]["mean_rework_rounds"], 0.0)
+        self.assertAlmostEqual(by_arm["A2-serial"]["mean_rework_rounds"], 1.0)
+        self.assertAlmostEqual(by_arm["A2-arena"]["confirmed_catch_rate"], 1.0)
+        self.assertAlmostEqual(by_arm["A2-arena"]["escaped_defect_rate"], 0.0)
+        self.assertAlmostEqual(by_arm["A2-serial"]["escaped_defect_rate"], 1.0)
+        self.assertGreater(by_arm["A2-arena"]["keep_base_rate"], 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

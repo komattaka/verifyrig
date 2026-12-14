@@ -1092,6 +1092,8 @@ class NextCommandsTests(unittest.TestCase):
             "NO_PROXY": "localhost",
             "SSL_CERT_FILE": "/etc/ssl/cert.pem",
             "ANTHROPIC_API_KEY": "sk-ant-123",
+            "CLAUDE_CODE_OAUTH_TOKEN": "oauth-tok-123",
+            "CLAUDE_CODE_GIT_BASH_PATH": r"C:\Program Files\Git\bin\bash.exe",
             "OPENAI_API_KEY": "sk-openai-456",
             "GEMINI_API_KEY": "gem-789",
             "AWS_ACCESS_KEY_ID": "AKIA123",
@@ -1108,7 +1110,8 @@ class NextCommandsTests(unittest.TestCase):
             "PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "TERM", "USER", "LOGNAME",
             "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
             "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "SSL_CERT_FILE",
-            "ANTHROPIC_API_KEY", "CUSTOM_ALLOW", "VERIFYSTACK_RUNNER",
+            "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_GIT_BASH_PATH",
+            "CUSTOM_ALLOW", "VERIFYSTACK_RUNNER",
         ):
             self.assertIn(required, env)
             self.assertIn(required, keys)
@@ -1118,6 +1121,11 @@ class NextCommandsTests(unittest.TestCase):
         ):
             self.assertNotIn(blocked, env)
             self.assertNotIn(blocked, keys)
+
+        codex_env, _ = runner.sanitize_env(tool="codex", base_env=fake_env)
+        self.assertIn("OPENAI_API_KEY", codex_env)
+        self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", codex_env)
+        self.assertNotIn("CLAUDE_CODE_GIT_BASH_PATH", codex_env)
 
         win_env, win_keys = runner.sanitize_env(
             tool="claude-code",

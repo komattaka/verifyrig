@@ -49,6 +49,12 @@ import time
 from pathlib import Path
 from typing import Any, Iterator
 
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+
+from verifystack import KIT_VERSION, routing, runner  # noqa: E402
+
 
 _GIT_ENV_STRIP = (
     "GIT_DIR",
@@ -400,7 +406,10 @@ RECORD_SCHEMA = "verifystack.replay.trial/1"
 FINAL_MESSAGE_LIMIT = 4096
 SETUP_TIMEOUT_SEC = 600
 NEW_ENTRY_LIMIT = 200
-ARM_KEYS = frozenset({"name", "agent_cmd", "env", "env_passthrough", "setup_cmd", "isolate", "timeout_sec"})
+STRATEGIES = ("vanilla", "serial-escalation", "arena-compose", "custom")
+ARM_KEYS = frozenset(
+    {"name", "agent_cmd", "env", "env_passthrough", "setup_cmd", "isolate", "timeout_sec", "strategy", "profile"}
+)
 # Names an isolated arm may not set or pass through: they would re-point the agent at a real config.
 RESERVED_ENV = frozenset(
     {
@@ -408,10 +417,8 @@ RESERVED_ENV = frozenset(
         "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
     }
 )  # fmt: skip
-BASE_ENV_NAMES = (
-    "PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TMPDIR", "TZ",
-    "SYSTEMROOT", "SYSTEMDRIVE", "COMSPEC", "PATHEXT", "TEMP", "TMP", "WINDIR",
-)  # fmt: skip
+BASE_ENV_NAMES = tuple(name for name in runner.BASE_ENV_ALLOW if name.upper() not in RESERVED_ENV)
+_KEEP_BASE_RE = re.compile(r"\bKEEP_BASE\b")
 
 
 def _utc_now() -> str:
@@ -462,6 +469,12 @@ def validate_arms(data: Any) -> list[dict[str, Any]]:
         timeout = raw.get("timeout_sec")
         if timeout is not None and (isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0):
             raise ValueError(f"arm '{name}': timeout_sec must be a positive number")
+        strategy = raw.get("strategy")
+        if strategy is not None and strategy not in STRATEGIES:
+            raise ValueError(f"arm '{name}': strategy must be one of {list(STRATEGIES)}")
+        profile = raw.get("profile")
+        if profile is not None and (not isinstance(profile, str) or not profile.strip()):
+            raise ValueError(f"arm '{name}': profile must be a non-empty string")
         for var in list(env) + list(passthrough):
             if var.upper().startswith("VERIFYSTACK_"):
                 raise ValueError(f"arm '{name}': {var} is reserved for the harness")
@@ -476,6 +489,8 @@ def validate_arms(data: Any) -> list[dict[str, Any]]:
                 "setup_cmd": setup_cmd,
                 "isolate": isolate,
                 "timeout_sec": timeout,
+                "strategy": strategy,
+                "profile": profile.strip() if isinstance(profile, str) else None,
             }
         )
     return arms
@@ -524,10 +539,13 @@ def _scan_config(roots: dict[str, Path]) -> dict[str, int]:
 
 def _arm_env(arm: dict[str, Any], env_map: dict[str, str], trial: int, sha: str) -> dict[str, str]:
     if arm["isolate"]:
-        env = {name: os.environ[name] for name in BASE_ENV_NAMES if name in os.environ}
-        for name in arm["env_passthrough"]:
-            if name in os.environ:
-                env[name] = os.environ[name]
+        allowed_upper = {name.upper() for name in BASE_ENV_NAMES} | {name.upper() for name in arm["env_passthrough"]}
+        strip_upper = {name.upper() for name in _GIT_ENV_STRIP} | {name.upper() for name in RESERVED_ENV}
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if k.upper() in allowed_upper and k.upper() not in strip_upper
+        }
         env.update(env_map)
     else:
         env = os.environ.copy()
@@ -535,6 +553,98 @@ def _arm_env(arm: dict[str, Any], env_map: dict[str, str], trial: int, sha: str)
     env["VERIFYSTACK_TRIAL"] = str(trial)
     env["VERIFYSTACK_COMMIT"] = sha
     return env
+
+
+def _trial_harness_state(repo: Path) -> tuple[bool, str | None]:
+    """Whether verifystack harness markdown exists in ``repo``, and its deterministic sha256 digest."""
+    vs_agents = repo / ".verifystack" / "AGENTS.md"
+    has_root_kit = (repo / "AGENTS.md").is_file() and any(
+        (repo / sub).is_dir() for sub in ("principles", "playbooks", "skills")
+    )
+    if vs_agents.is_file() or has_root_kit:
+        return True, routing.harness_digest(repo)
+    return False, None
+
+
+def _collect_verdict_summary(
+    repo: Path, expected_harness_sha256: str | None
+) -> tuple[dict[str, Any] | None, int | None, bool]:
+    """Read-only extraction of verdicts, rework rounds, KEEP_BASE signal, and routing harness_sha256 consistency."""
+    vdir = repo / ".verifystack" / "verdicts"
+    verdict_docs: list[tuple[str, str, dict[str, Any]]] = []
+    if vdir.is_dir():
+        for path in sorted(vdir.glob("*.json")):
+            if path.name.endswith(".runner.json"):
+                continue
+            try:
+                doc = json.loads(path.read_text(encoding="utf-8-sig"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(doc, dict) and "verdict" in doc:
+                verdict_docs.append((str(doc.get("created_at") or ""), path.name, doc))
+    verdict_docs.sort(key=lambda item: (item[0], item[1]))
+
+    assign_lines: list[dict[str, Any]] = []
+    round_lines: list[dict[str, Any]] = []
+    tpath = repo / ".verifystack" / "telemetry" / "routing.jsonl"
+    if tpath.is_file():
+        try:
+            for line in tpath.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                rec = json.loads(line)
+                if isinstance(rec, dict):
+                    if rec.get("kind") == "assign":
+                        assign_lines.append(rec)
+                    elif rec.get("kind") == "round":
+                        round_lines.append(rec)
+        except (OSError, ValueError):
+            pass
+
+    telemetry_consistent: bool | None = None
+    if assign_lines:
+        telemetry_consistent = all(
+            isinstance(r.get("harness_sha256"), str)
+            and len(r["harness_sha256"]) == 64
+            and (expected_harness_sha256 is None or r["harness_sha256"] == expected_harness_sha256)
+            for r in assign_lines
+        )
+
+    rounds = len(round_lines) if round_lines else len(verdict_docs)
+    if rounds == 0 and telemetry_consistent is None and not verdict_docs:
+        return None, None, False
+
+    confirmed_total = 0
+    plausible_total = 0
+    verdict_keep_base = False
+    for _ts, _name, doc in verdict_docs:
+        for finding in doc.get("findings") or []:
+            if not isinstance(finding, dict):
+                continue
+            outcome = finding.get("final", finding.get("status"))
+            if outcome == "CONFIRMED":
+                confirmed_total += 1
+            elif outcome == "PLAUSIBLE":
+                plausible_total += 1
+        if _KEEP_BASE_RE.search(str(doc.get("summary") or "")):
+            verdict_keep_base = True
+        for reason in doc.get("verdict_reasons") or []:
+            if _KEEP_BASE_RE.search(str(reason)):
+                verdict_keep_base = True
+
+    latest = verdict_docs[-1][2] if verdict_docs else None
+    verifier = latest.get("verifier") if isinstance(latest, dict) and isinstance(latest.get("verifier"), dict) else {}
+    summary: dict[str, Any] = {
+        "rounds": rounds,
+        "verdict_files": len(verdict_docs),
+        "final_verdict": latest.get("verdict") if isinstance(latest, dict) else None,
+        "attested_by": verifier.get("attested_by"),
+        "confirmed_total": confirmed_total,
+        "plausible_total": plausible_total,
+        "telemetry_harness_consistent": telemetry_consistent,
+    }
+    rework_rounds = max(0, rounds - 1) if rounds >= 1 else None
+    return summary, rework_rounds, verdict_keep_base
 
 
 # ---- agent output: usage, final message, done-claim
@@ -829,13 +939,18 @@ def _run_arm_trial(
     t0 = time.perf_counter()
     record: dict[str, Any] = {
         "schema": RECORD_SCHEMA,
+        "kit_version": KIT_VERSION,
         "arm": arm["name"],
+        "strategy": arm["strategy"],
+        "profile": arm["profile"],
         "task": task_id,
         "trial": trial,
         "started_utc": started,
         "ended_utc": None,
         "elapsed_sec": None,
         "commit": sha,
+        "harness_present": False,
+        "harness_sha256": None,
         "agent_exit": None,
         "timed_out": False,
         "grader": None,
@@ -849,6 +964,9 @@ def _run_arm_trial(
         "done_claim": "unknown",
         "done_claim_method": "heuristic-v1",
         "diff": None,
+        "verdict_summary": None,
+        "rework_rounds": None,
+        "keep_base": False,
         "isolation": {
             "enabled": bool(arm["isolate"]),
             "env_passthrough": sorted(arm["env_passthrough"]) if arm["isolate"] else [],
@@ -884,6 +1002,9 @@ def _run_arm_trial(
                     record["void_reason"] = f"setup_cmd exited {rc}" + (f": {tail[-1]}" if tail else "")
             baseline = _scan_config(roots) if roots else {}
             record["isolation"]["config_tree_at_start"] = baseline
+            harness_present, harness_sha256 = _trial_harness_state(repo)
+            record["harness_present"] = harness_present
+            record["harness_sha256"] = harness_sha256
             tree_before = _diff_tree(repo)
             if not record["void"]:
                 eff_timeout = arm["timeout_sec"] if arm["timeout_sec"] is not None else timeout
@@ -902,6 +1023,14 @@ def _run_arm_trial(
                 claim_source = message if message is not None else ("" if usage is not None else out)
                 record["done_claim"] = classify_done_claim(claim_source)
                 record["diff"] = _diff_stats(repo, tree_before, _diff_tree(repo))
+                v_summary, rework_rounds, verdict_keep_base = _collect_verdict_summary(repo, harness_sha256)
+                record["verdict_summary"] = v_summary
+                record["rework_rounds"] = rework_rounds
+                diff_files = record["diff"].get("files") if isinstance(record["diff"], dict) else None
+                msg_keep_base = bool(_KEEP_BASE_RE.search(message or "")) or bool(
+                    _KEEP_BASE_RE.search(record["final_message"] or "")
+                )
+                record["keep_base"] = bool(diff_files == 0 and (verdict_keep_base or msg_keep_base))
                 after = _scan_config(roots) if roots else {}
                 new = {k: v for k, v in after.items() if baseline.get(k) != v}
                 items = list(new.items())
@@ -983,13 +1112,20 @@ def run_arms(
         for tid, tpath in zip(ids, tasks):
             graders[tid] = check_grader_isolation(repo_root, _grader_dir_for(tid, grader_dir, grader_root), tpath)
 
+    dry_harness_present, dry_harness_sha = (False, None)
+    if not materialize_cmd:
+        dry_harness_present, dry_harness_sha = _trial_harness_state(repo_root)
     summary: dict[str, Any] = {
         "repo_root": repo_root.as_posix(),
         "commit": sha or "materialized",
+        "kit_version": KIT_VERSION,
         "arms": [a["name"] for a in arms],
+        "arm_strategies": {a["name"]: a["strategy"] for a in arms},
         "tasks": ids,
         "trials": trials,
         "planned_records": len(arms) * len(ids) * trials,
+        "harness_present": dry_harness_present,
+        "harness_sha256": dry_harness_sha,
         "dry_run": dry_run,
         "records": 0,
         "void": 0,

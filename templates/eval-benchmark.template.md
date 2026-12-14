@@ -6,7 +6,8 @@
 
 - **Adoption Tier**: `full` | `light (deferred)`
 - **Harness Profile**: `<profile>` (see `replay_execution` in `.verifystack/profile.yaml`)
-- **Pinned Snapshot**: `<commit_sha_or_tag>` / Fixtures: `<fixture_paths_if_any>`
+- **Pinned Snapshot**: `<commit_sha_or_tag>` / **Harness Digest**: `<harness_sha256>` / Fixtures: `<fixture_paths_if_any>`
+- **Strategy Under Test**: `serial-escalation` | `arena-compose` (compare via `v0.6` §11 if evaluating architectural-fork strategies)
 - **Trial Count Target**: `N = 10–15` fresh-context trials (`git worktree` / isolated workspace per trial)
 
 ---
@@ -70,10 +71,12 @@ Fill from the replay report and the generated verdicts (`.verifystack/verdicts/`
 ---
 
 ## 6. Aggregate Mode B Result & Decision
-- **Evaluation Target**: `<baseline_model_or_prompt>` -> `<candidate_model_or_prompt>`
+- **Evaluation Target**: `<baseline_model_or_strategy>` -> `<candidate_model_or_strategy>`
+- **Harness Consistency**: `harness_sha256` stable within each arm (`confounded=false`; never pool changed/mixed logs)
 - **pass@1 / pass^k**: `__` -> `__`
+- **Cost per Success (`cost_per_success`) / Mean Rework Rounds (`rework_rounds`)**: `$__ / __` -> `$__ / __`
 - **CONFIRMED recall on seeded defects / false-CONFIRMED rate on benign controls**: `__% / __%` -> `__% / __%`
-- **INCONCLUSIVE rate**: `__%` -> `__%`
+- **INCONCLUSIVE / `KEEP_BASE` / Artifact Contract rates**: `__% / __% / __%` -> `__% / __% / __%`
 - **Ladder adherence (`k/N`)**: `__/N` -> `__/N`
 - **Unplanned Edits**: `__` -> `__`
-- **Decision**: `ADOPT` | `PRUNE` | `REVERT` *(cite replay reports and verdict paths)*
+- **Decision**: `ADOPT` | `PRUNE` | `REVERT` | `NO_ENTRY` *(cite replay reports and verdict paths)*
