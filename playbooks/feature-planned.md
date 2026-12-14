@@ -25,7 +25,7 @@ Multi-module features, shared hub contract edits (schemas, global types, API con
 ## Steps
 1. Read `docs/decisions/decision-ledger.md` and existing architecture specs.
 2. Write a concise 1-page plan with explicit **Completion Gates** and **Stop Conditions** (list exact Verification commands).
-3. If 2+ viable architectures exist without clear precedence, either present the fork to the user or run a bounded [arena](../skills/arena/SKILL.md) bake-off in isolated workspaces.
+3. If 2+ viable architectures exist without clear precedence, either present the fork to the user or run a bounded [arena](../skills/arena/SKILL.md) explore-and-compose pass (or `KEEP_BASE`) in isolated workspaces.
 4. Implement step-by-step, keeping diffs surgical and updating contract tests alongside each boundary change.
 5. Run [clean-diff](../skills/clean-diff/SKILL.md) and full [verify](../skills/verify/SKILL.md) (Layer 1, verifier findings, code-computed verdict).
 

@@ -3,17 +3,18 @@
 Self-integrity validator for verifystack (stdlib only).
 
 Verifies:
-1. AGENTS.md exists and stays within the <= 90 line router budget.
+1. AGENTS.md exists and stays strictly under the 90 line router budget.
 2. All relative Markdown links resolve to existing files inside the kit.
-3. All profiles/*.yaml parse with the core's miniyaml subset and define the 4 abstract roles
+3. All skills are referenced from AGENTS.md or playbooks/*.md, and all referenced scripts/... exist.
+4. All profiles/*.yaml parse with the core's miniyaml subset and define the 4 abstract roles
    (reasoning, execution, researcher, verifier), the light/standard/high `tiers`, `cross_family`
    and `orchestration: native`; the Codex profile and AGENTS.md carry no blanket delegation rule.
-4. playbooks/, skills/, principles/ never hardcode concrete commercial model IDs.
-5. principles/*.md (id, read_when, enforcement; no old `trigger`), playbooks/*.md (id, read_when) and
+5. playbooks/, skills/, principles/ never hardcode concrete commercial model IDs.
+6. principles/*.md (id, read_when, enforcement; no old `trigger`), playbooks/*.md (id, read_when) and
    skills/*/SKILL.md contain required YAML frontmatter keys; replay commands never point at the rubric.
-6. All Python scripts and templates pass py_compile.
-7. schemas/*.json parse and use only the keywords jsonschema_lite supports.
-8. adapters/: the same file set per tool, valid runner configs, non-blocking end-of-turn
+7. All Python scripts and templates pass py_compile.
+8. schemas/*.json parse and use only the keywords jsonschema_lite supports.
+9. adapters/: the same file set per tool, valid runner configs, non-blocking end-of-turn
    hooks (Grok Build: failClosed), and only the verifier role defined (D7, D8).
 """
 
@@ -43,6 +44,8 @@ FORBIDDEN_MODEL_PATTERN = re.compile(
 )
 MD_LINK_PATTERN = re.compile(r"(?<!!)\[[^\]]+\]\(([^)]+)\)")
 CODE_FENCE_PATTERN = re.compile(r"```.*?```", re.DOTALL)
+SCRIPT_REF_PATTERN = re.compile(r"(?<![A-Za-z0-9_.-])(?:\.verifystack/)?(scripts/[A-Za-z0-9_./<>-]+)")
+_PLACEHOLDER_CHARS = ("<", ">", "{", "}", "*")
 
 
 def extract_frontmatter(text: str) -> dict[str, str]:
@@ -64,9 +67,55 @@ def check_router_budget(kit_root: Path) -> list[str]:
     if not agents_md.is_file():
         return ["AGENTS.md is missing"]
     line_count = len(agents_md.read_text(encoding="utf-8").splitlines())
-    if line_count > MAX_ROUTER_LINES:
-        return [f"AGENTS.md exceeds router budget: {line_count} lines > {MAX_ROUTER_LINES}"]
+    if line_count >= MAX_ROUTER_LINES:
+        return [f"AGENTS.md exceeds router budget: {line_count} lines (must be < {MAX_ROUTER_LINES})"]
     return []
+
+
+def check_orphan_skills(kit_root: Path) -> list[str]:
+    skills_dir = kit_root / "skills"
+    if not skills_dir.is_dir():
+        return []
+    sources: list[str] = []
+    agents_md = kit_root / "AGENTS.md"
+    if agents_md.is_file():
+        sources.append(agents_md.read_text(encoding="utf-8"))
+    playbooks_dir = kit_root / "playbooks"
+    if playbooks_dir.is_dir():
+        for pb in sorted(playbooks_dir.glob("*.md")):
+            sources.append(pb.read_text(encoding="utf-8"))
+    corpus = "\n".join(sources)
+    errors: list[str] = []
+    for skill_md in sorted(skills_dir.glob("*/SKILL.md")):
+        name = skill_md.parent.name
+        if not re.search(rf"(?<![A-Za-z0-9_-]){re.escape(name)}(?![A-Za-z0-9_-])", corpus):
+            errors.append(
+                f"Orphan skill 'skills/{name}/SKILL.md' is not referenced from AGENTS.md or playbooks/*.md"
+            )
+    return errors
+
+
+def check_script_references(kit_root: Path) -> list[str]:
+    errors: list[str] = []
+    for folder in ("skills", "playbooks"):
+        base = kit_root / folder
+        if not base.is_dir():
+            continue
+        for md_file in sorted(base.rglob("*.md")):
+            text = md_file.read_text(encoding="utf-8")
+            seen: set[str] = set()
+            for match in SCRIPT_REF_PATTERN.finditer(text):
+                rel_path = match.group(1).rstrip(".,;:)]}'\"`")
+                if not rel_path or rel_path.endswith("/") or any(ch in rel_path for ch in _PLACEHOLDER_CHARS):
+                    continue
+                if rel_path in seen:
+                    continue
+                seen.add(rel_path)
+                if not (kit_root / rel_path).is_file():
+                    errors.append(
+                        f"Missing referenced script in {md_file.relative_to(kit_root)}: '{rel_path}' does not exist"
+                    )
+    return errors
 
 
 def check_markdown_links(kit_root: Path) -> list[str]:
@@ -402,6 +451,8 @@ def validate_kit(kit_root: Path) -> tuple[bool, list[str]]:
     errors: list[str] = []
     errors.extend(check_router_budget(kit_root))
     errors.extend(check_markdown_links(kit_root))
+    errors.extend(check_orphan_skills(kit_root))
+    errors.extend(check_script_references(kit_root))
     errors.extend(check_profiles(kit_root))
     errors.extend(check_profile_hashes(kit_root))
     errors.extend(check_native_orchestration(kit_root))

@@ -81,6 +81,7 @@ class AssignTests(RoutingCase):
         self.assertFalse(line["exploration"])
         self.assertEqual(line["area"], ["docs", "src", "tests"])
         self.assertEqual(line["task_class"], "unknown")
+        self.assertRegex(line["harness_sha256"], r"^[0-9a-f]{64}$")
         self.assertIn(f"change_id: {line['change_id']}", out)
         self.assertRegex(line["change_id"], r"^[0-9a-f]{16}$")
         self.assertNotIn("add the rate helper", (self.repo / STORE).read_text(encoding="utf-8"))  # ids only
@@ -124,6 +125,20 @@ class AssignTests(RoutingCase):
         proc = self.assign()
         self.assertEqual(proc.returncode, 3, self.out_text(proc))
         self.assertIn("no installed profile", self.out_text(proc))
+
+    def test_harness_sha256_tracks_harness_edits_and_accepts_legacy_assign_lines(self) -> None:
+        d1 = routing.harness_digest(self.repo)
+        self.write(".verifystack/AGENTS.md", b"# edited harness\n")
+        d2 = routing.harness_digest(self.repo)
+        self.assertNotEqual(d1, d2)
+        schema = routing.load_schema()
+        legacy_assign = {
+            "schema": routing.SCHEMA_ID, "kind": "assign", "created_at": "2026-01-01T00:00:00Z",
+            "prev_sha256": "0" * 64, "change_id": "a" * 16, "role": "execution", "task_class": "bugfix",
+            "area": ["src"], "brief_sha256": "b" * 64, "base_sha": None,
+            "assigned": {"model": "sonnet", "effort": "medium"}, "harness": "claude-code", "exploration": False,
+        }
+        self.assertEqual(routing.validate_record(legacy_assign, schema), [])
 
 
 class RoundTests(RoutingCase):

@@ -163,6 +163,20 @@ class RunnerAttestationTests(RunnerRepoCase):
         self.assertEqual(rec["model_family"], "fam-v")
         self.assertEqual(self.check().returncode, 0)
 
+    def test_runner_attestation_records_sanitized_env_without_secrets(self) -> None:
+        self.env["AWS_SECRET_ACCESS_KEY"] = "secret-aws-val"
+        self.env["GH_TOKEN"] = "secret-gh-val"
+        doc = self.attested()
+        raw = (self.repo / ".verifystack" / "run" / doc["patch_id"] / "runner.json").read_text(encoding="utf-8")
+        rec = json.loads(raw)
+        self.assertIs(rec["env_sanitized"], True)
+        self.assertIsInstance(rec["env_keys_passed"], list)
+        self.assertIn("VERIFYSTACK_RUNNER", rec["env_keys_passed"])
+        for secret in ("AWS_SECRET_ACCESS_KEY", "GH_TOKEN", "secret-aws-val", "secret-gh-val"):
+            self.assertNotIn(secret, raw)
+            self.assertNotIn(secret, rec["env_keys_passed"])
+        self.assertEqual(self.check().returncode, 0)
+
     def test_the_runner_records_the_launched_effort_and_an_edited_one_is_caught(self) -> None:
         doc = self.attested()
         launched = {"light": "low", "standard": "medium", "high": "high"}[doc["required_tier"]]

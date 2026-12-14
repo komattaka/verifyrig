@@ -129,7 +129,8 @@ def _detect_python(target_repo: Path, notes: list[str]) -> tuple[bool, list[list
         if importlib.util.find_spec("pytest") is None:
             notes.append(
                 "pytest was chosen but the interpreter running init cannot import it; install the project's "
-                "test dependencies into the interpreter that runs the gate (`python3 .verifystack/scripts/vs.py gate --full`; Windows: `py -3 ...`)."
+                "test dependencies (prefer `uv sync` or `uv pip install`) into the interpreter that runs the gate "
+                "(`python3 .verifystack/scripts/vs.py gate --full`; Windows: `py -3 ...`)."
             )
     elif _has_test_files(target_repo, "test_*.py"):
         if (target_repo / "tests").is_dir() and _has_test_files(target_repo / "tests", "test_*.py"):

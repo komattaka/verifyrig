@@ -16,6 +16,7 @@
     "task_class": {"enum": ["bugfix", "feature", "refactor", "test", "docs", "infra", "unknown"]},
     "area": {"type": "array", "maxItems": 20, "items": {"type": "string", "minLength": 1, "maxLength": 200}},
     "brief_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "harness_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
     "base_sha": {"type": ["string", "null"], "pattern": "^[0-9a-f]{40,64}$"},
     "harness": {"type": "string", "minLength": 1, "maxLength": 64},
     "assigned": {

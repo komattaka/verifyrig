@@ -59,7 +59,7 @@ _KIND_FIELDS = {
     "merge": ("change_id", "patch_id", "merged_sha", "escape_detection"),
     "escape": ("change_id", "source", "ref"),
 }
-_OPTIONAL_FIELDS = {"round": ("reviewed",)}  # absent on lines written before the field existed
+_OPTIONAL_FIELDS = {"assign": ("harness_sha256",), "round": ("reviewed",)}  # absent on older lines
 _NULLABLE_CHANGE = ("round", "merge")
 
 
@@ -290,6 +290,24 @@ def set_active(root: Path, branch: Optional[str], change_id: str) -> None:
     os.replace(str(tmp), str(path))
 
 
+def harness_digest(root: Path) -> str:
+    """Deterministic sha256 over the active harness Markdown files (``AGENTS.md``, principles, playbooks, skills)."""
+    root_path = Path(root)
+    base = root_path / ".verifystack" if (root_path / ".verifystack" / "AGENTS.md").is_file() else root_path
+    candidates: List[Path] = []
+    agents = base / "AGENTS.md"
+    if agents.is_file():
+        candidates.append(agents)
+    for pattern in ("principles/*.md", "playbooks/*.md", "skills/*/SKILL.md"):
+        candidates.extend(sorted(p for p in base.glob(pattern) if p.is_file()))
+    h = hashlib.sha256()
+    for path in sorted(candidates, key=lambda p: p.relative_to(base).as_posix()):
+        rel = path.relative_to(base).as_posix().encode("utf-8")
+        digest = hashlib.sha256(path.read_bytes()).hexdigest().encode("ascii")
+        h.update(rel + b"\0" + digest + b"\n")
+    return h.hexdigest()
+
+
 def _assignment_view(rec: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "change_id": rec["change_id"],
@@ -322,6 +340,7 @@ def cmd_assign(root: Path, cwd: Path, args: Any) -> int:
             task_class=brief_task_class(brief, args.task_class),
             area=brief_area(brief),
             brief_sha256=hashlib.sha256(normalise_brief(brief).encode("utf-8")).hexdigest(),
+            harness_sha256=harness_digest(root),
             base_sha=binding.base_sha,
             assigned={"model": spec["model"], "effort": spec.get("effort")},
             harness=profile.harness,

@@ -166,6 +166,7 @@ class Change:
         self.task_class: str = assign["task_class"]
         self.areas: List[str] = list(assign["area"])
         self.exploration: bool = bool(assign["exploration"])
+        self.harness_sha256: Optional[str] = assign.get("harness_sha256")
         self.rounds: List[Dict[str, Any]] = []
         self.merges: List[Dict[str, Any]] = []
         self.escapes: List[Dict[str, Any]] = []
@@ -517,6 +518,67 @@ def _eligible(f: "Facts", metric: str) -> Tuple[bool, bool]:
     }[metric]
 
 
+def assess_confounding(changes: Sequence[Change]) -> Dict[str, Any]:
+    """Fail-closed check for overlapping model/effort and harness/prompt changes in a report window.
+
+    Mixing legacy ``assign`` lines missing ``harness_sha256`` with newer lines (or across model/effort
+    comparisons) never passes as ``stable``: unknown harness state is treated as ``NO_ENTRY``.
+    """
+    known_revs = sorted({ch.harness_sha256 for ch in changes if ch.harness_sha256 is not None})
+    missing_count = sum(1 for ch in changes if ch.harness_sha256 is None)
+    roles = {ch.role for ch in changes}
+    model_effort_changed = any(
+        len({(ch.model, ch.effort) for ch in changes if ch.role == role}) > 1 for role in roles
+    )
+    if not changes:
+        harness_state = "none"
+    elif len(known_revs) > 1:
+        harness_state = "changed"
+    elif missing_count > 0 and known_revs:
+        harness_state = "unknown_mixed"
+    elif missing_count > 0:
+        harness_state = "unknown"
+    else:
+        harness_state = "stable"
+
+    if not changes:
+        confounded = False
+        proposal_action = "NO_ENTRY"
+        reason = "no changes in window"
+    elif model_effort_changed and harness_state != "stable":
+        confounded = True
+        proposal_action = "NO_ENTRY"
+        reason = (
+            f"model/effort changes overlap with harness state {harness_state!r} "
+            "(fail-closed: KEEP_BASE / exclude from routing proposals)"
+        )
+    elif harness_state in ("changed", "unknown_mixed"):
+        confounded = True
+        proposal_action = "NO_ENTRY"
+        reason = (
+            f"harness state {harness_state!r} in window (multiple harness digests or mixed legacy logs; "
+            "fail-closed: cannot verify unchanged harness)"
+        )
+    elif harness_state == "unknown":
+        confounded = False
+        proposal_action = "NO_ENTRY"
+        reason = "harness_sha256 absent on legacy telemetry lines (fail-closed: cannot certify harness stability)"
+    else:
+        confounded = False
+        proposal_action = "eligible"
+        reason = "single verified harness_sha256 across window"
+
+    return {
+        "confounded": confounded,
+        "harness_state": harness_state,
+        "model_effort_changed": model_effort_changed,
+        "harness_revisions": known_revs,
+        "missing_harness_digest": missing_count,
+        "proposal_action": proposal_action,
+        "reason": reason,
+    }
+
+
 def build_view(facts: Sequence[Facts], tier_of: Any) -> List[Dict[str, Any]]:
     agg = _Aggregates()
     members: Dict[Tuple[str, Tuple[str, str, str, str, str]], List[Facts]] = {}
@@ -567,6 +629,7 @@ def build_report(
             "immature": sum(1 for f in facts if f.immature),
             "escape_unknown": sum(1 for f in facts if f.unknown_escape),
         }),
+        "confounding": assess_confounding(changes),
         "views": {"final_tier": final_view, "expected_tier": expected_view},
     }
 
@@ -587,6 +650,12 @@ def render_text(report: Dict[str, Any]) -> str:
         f"abandon {p['abandon_days']}d): {report['changes']} change(s) in the window, "
         f"{report['store']['lines']} telemetry line(s)",
         "excluded: " + ", ".join(f"{k} {v}" for k, v in sorted(report["excluded"].items())),
+        (
+            f"confounding: confounded={str(report['confounding']['confounded']).lower()} "
+            f"harness={report['confounding']['harness_state']} "
+            f"proposal_action={report['confounding']['proposal_action']} "
+            f"({report['confounding']['reason']})"
+        ),
         "posterior means with 90% credible intervals (Beta-Binomial, prior = parent cell, strength 5); "
         "insufficient = fewer than 20 eligible changes",
     ]

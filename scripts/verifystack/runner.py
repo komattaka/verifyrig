@@ -69,13 +69,33 @@ from . import KIT_VERSION, findings, jsonschema_lite, patchid, profiles, review,
 
 EXTRACTORS = ("raw", "claude-json", "codex-last-message", "agy-json", "grok-json")
 RUNNER_KEYS = ("tool", "argv", "extract", "stdin", "model_family", "tiers", "timeout_seconds", "isolation",
-               "schema_dialect", "effort_from_slug")
+               "schema_dialect", "effort_from_slug", "env_allow")
 SCHEMA_DIALECTS = ("json-schema", "gemini")
 ISOLATION_KINDS = ("worktree", "clone")
 PLACEHOLDERS = ("worktree", "schema", "schema_json", "model", "effort", "prompt", "last_message", "settings")
 DEFAULT_TIMEOUT = 1800
 _PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _STRIP_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY")
+_BASE_ENV_ALLOW = (
+    # POSIX / cross-platform execution essentials
+    "PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "LC_MESSAGES",
+    "TERM", "COLORTERM", "NO_COLOR", "USER", "LOGNAME", "SHELL", "TZ",
+    "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
+    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
+    "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS",
+    "PYTHONUTF8", "PYTHONIOENCODING", "VIRTUAL_ENV",
+    # Windows process/CLI essentials
+    "SYSTEMROOT", "SYSTEMDRIVE", "COMSPEC", "WINDIR", "TEMP", "TMP", "PATHEXT",
+    "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH",
+    "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "COMMONPROGRAMFILES",
+    "NUMBER_OF_PROCESSORS", "OS", "PROCESSOR_ARCHITECTURE",
+)
+_TOOL_ENV_ALLOW = {
+    "claude-code": ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CONFIG_DIR"),
+    "codex": ("OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_HOME"),
+    "antigravity": ("GEMINI_API_KEY", "GOOGLE_API_KEY", "AGY_ACCOUNT", "AGY_CONFIG_DIR"),
+    "grok-build": ("XAI_API_KEY", "GROK_API_KEY"),
+}
 VS_RELPATH = Path(".verifystack") / "scripts" / "vs.py"
 
 
@@ -94,6 +114,7 @@ class RunnerConfig:
     isolation: str = "worktree"
     schema_dialect: str = "json-schema"
     effort_from_slug: bool = False
+    env_allow: List[str] = field(default_factory=list)
 
 
 def _err(message: str) -> verdict.ConfigError:
@@ -168,7 +189,19 @@ def parse_runner(raw: object) -> RunnerConfig:
     from_slug = raw.get("effort_from_slug", False)
     if not isinstance(from_slug, bool):
         raise _err("effort_from_slug must be true or false")
-    return RunnerConfig(tool, list(argv), extract, stdin, family, tiers, timeout, isolation, dialect, from_slug)
+    raw_env_allow = raw.get("env_allow", [])
+    if not isinstance(raw_env_allow, list) or not all(isinstance(v, str) for v in raw_env_allow):
+        raise _err("env_allow must be a list of environment variable names")
+    strip_upper = {k.upper() for k in _STRIP_ENV}
+    env_allow: List[str] = []
+    for item in raw_env_allow:
+        name = _non_empty_str(item, "env_allow[]")
+        if any(ch.isspace() or ch == "=" for ch in name):
+            raise _err(f"env_allow entry {name!r} must be a valid variable name without whitespace or '='")
+        if name.upper() in strip_upper:
+            raise _err(f"env_allow cannot permit stripped git variable {name!r}")
+        env_allow.append(name)
+    return RunnerConfig(tool, list(argv), extract, stdin, family, tiers, timeout, isolation, dialect, from_slug, env_allow)
 
 
 def load_runner(repo_root: Path) -> RunnerConfig:
@@ -801,17 +834,50 @@ class Launch:
     stderr: bytes
     timed_out: bool = False
     start_error: str = ""
+    env_keys_passed: List[str] = field(default_factory=list)
 
 
-def launch(argv: List[str], cwd: Path, stdin: Optional[bytes], timeout: int) -> Launch:
-    """Run the verifier. On a timeout only the process we started is killed, via its handle."""
-    env = dict(os.environ)
-    for key in _STRIP_ENV:
-        env.pop(key, None)
+def sanitize_env(
+    tool: Optional[str] = None,
+    extra_allow: Sequence[str] = (),
+    base_env: Optional[Dict[str, str]] = None,
+) -> Tuple[Dict[str, str], List[str]]:
+    """Build an allowlisted environment for the headless verifier subprocess.
+
+    Strips git overrides and unrelated credentials (cloud, VCS, third-party tokens) unless explicitly
+    permitted in ``_BASE_ENV_ALLOW``, the configured ``tool``'s minimal CLI allowlist, or ``extra_allow``.
+    Returns ``(env_dict, sorted_env_key_names)`` (never values in the audit list).
+    """
+    allowed_upper = {k.upper() for k in _BASE_ENV_ALLOW}
+    if tool:
+        allowed_upper.update(k.upper() for k in _TOOL_ENV_ALLOW.get(tool, ()))
+    allowed_upper.update(k.upper() for k in extra_allow)
+    strip_upper = {k.upper() for k in _STRIP_ENV}
+    source = os.environ if base_env is None else base_env
+    env: Dict[str, str] = {}
+    for key, value in source.items():
+        upper = key.upper()
+        if upper in strip_upper or upper not in allowed_upper:
+            continue
+        env[key] = value
     env["VERIFYSTACK_RUNNER"] = "1"
     if sys.executable:
         env["VERIFYSTACK_PYTHON"] = sys.executable
-    resolved_exe = shutil.which(argv[0], path=env.get("PATH"))
+    return env, sorted(env.keys())
+
+
+def launch(
+    argv: List[str],
+    cwd: Path,
+    stdin: Optional[bytes],
+    timeout: int,
+    tool: Optional[str] = None,
+    env_allow: Sequence[str] = (),
+) -> Launch:
+    """Run the verifier with an allowlisted environment. On a timeout only our process is killed."""
+    env, passed_keys = sanitize_env(tool=tool, extra_allow=env_allow)
+    path_val = next((v for k, v in env.items() if k.upper() == "PATH"), None)
+    resolved_exe = shutil.which(argv[0], path=path_val)
     launch_argv = [resolved_exe, *argv[1:]] if resolved_exe else list(argv)
     try:
         proc = subprocess.Popen(
@@ -823,14 +889,14 @@ def launch(argv: List[str], cwd: Path, stdin: Optional[bytes], timeout: int) -> 
             stderr=subprocess.PIPE,
         )
     except OSError as exc:
-        return Launch(None, b"", b"", start_error=f"cannot start {argv[0]!r}: {exc}")
+        return Launch(None, b"", b"", start_error=f"cannot start {argv[0]!r}: {exc}", env_keys_passed=passed_keys)
     try:
         out, err = proc.communicate(input=stdin, timeout=timeout)
     except subprocess.TimeoutExpired:
         proc.kill()
         out, err = proc.communicate()
-        return Launch(None, out or b"", err or b"", timed_out=True)
-    return Launch(proc.returncode, out or b"", err or b"")
+        return Launch(None, out or b"", err or b"", timed_out=True, env_keys_passed=passed_keys)
+    return Launch(proc.returncode, out or b"", err or b"", env_keys_passed=passed_keys)
 
 
 # --------------------------------------------------------------------------- vs review --runner
@@ -911,6 +977,8 @@ def write_attestation(
         "stderr_sha256": _sha(result.stderr),
         "last_message_sha256": _sha(last_bytes) if last_bytes is not None else None,
         "findings_sha256": findings_sha256,
+        "env_sanitized": True,
+        "env_keys_passed": list(result.env_keys_passed),
         "created_at": verdict._now(),
     }
     if "denials" in record:
@@ -1010,7 +1078,14 @@ def run(
             before = tree_snapshot(root)
             print(f"vs review --runner: launching {rcfg.tool} ({rcfg.extract}) in a disposable "
                   f"{isolation_kind(rcfg.isolation)}, tier {launch_tier}")
-            result = launch(argv, wt.path, brief.encode("utf-8") if rcfg.stdin == "brief" else None, rcfg.timeout_seconds)
+            result = launch(
+                argv,
+                wt.path,
+                brief.encode("utf-8") if rcfg.stdin == "brief" else None,
+                rcfg.timeout_seconds,
+                tool=rcfg.tool,
+                env_allow=rcfg.env_allow,
+            )
             after = tree_snapshot(root)
             try:
                 last_bytes: Optional[bytes] = last_message.read_bytes() if last_message.is_file() else None

@@ -775,6 +775,7 @@ class VerifyStackTests(unittest.TestCase):
             self.assertIn("services/eval/scripts/quality_gate.py", res["preserved"])
             self.assertTrue((repo / ".verifystack" / "scripts" / "preflight.py").is_file())
             self.assertTrue((repo / ".verifystack" / "scripts" / "run_replay.py").is_file())
+            self.assertTrue((repo / ".verifystack" / "scripts" / "replay_report.py").is_file())
             leaked_pyc = list((repo / ".verifystack").rglob("*.pyc")) + list((repo / ".verifystack").rglob("__pycache__"))
             self.assertEqual(leaked_pyc, [])
 
@@ -925,6 +926,52 @@ class VerifyStackTests(unittest.TestCase):
                 )
                 self.assertEqual(guard_proc.returncode, 3)
                 self.assertIn("Python 3.12+ is required", guard_proc.stderr)
+
+    def test_mutation_kill_orphan_skill_detected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            copy_root = Path(tmp) / "kit"
+            shutil.copytree(KIT_ROOT, copy_root, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+            ghost = copy_root / "skills" / "ghost-skill" / "SKILL.md"
+            ghost.parent.mkdir(parents=True)
+            ghost.write_text(
+                "---\ntype: skill\nname: ghost-skill\ndescription: Unused\naudience: [execution]\n"
+                "read_when: Never\n---\n# Ghost\n",
+                encoding="utf-8",
+            )
+            # Even if index.md mentions it, live wiring from AGENTS.md or playbooks/*.md is required.
+            idx = copy_root / "index.md"
+            idx.write_text(idx.read_text(encoding="utf-8") + "\n- [ghost-skill](skills/ghost-skill/SKILL.md)\n", encoding="utf-8")
+            ok, errors = validate_kit(copy_root)
+            self.assertFalse(ok, "Mutant (orphan skill) survived validate_kit!")
+            self.assertTrue(any("Orphan skill" in e and "ghost-skill" in e for e in errors), errors)
+
+    def test_mutation_kill_missing_script_reference_detected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            copy_root = Path(tmp) / "kit"
+            shutil.copytree(KIT_ROOT, copy_root, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+            pb = copy_root / "playbooks" / "ship.md"
+            pb.write_text(
+                pb.read_text(encoding="utf-8")
+                + "\n```bash\npython3 .verifystack/scripts/does_not_exist.py\npython3 scripts/<custom>.py\n```\n",
+                encoding="utf-8",
+            )
+            ok, errors = validate_kit(copy_root)
+            self.assertFalse(ok, "Mutant (missing script reference inside code fence) survived!")
+            self.assertTrue(any("does_not_exist.py" in e for e in errors), errors)
+            self.assertFalse(any("<custom>" in e for e in errors), errors)
+
+    def test_mutation_kill_agents_router_exactly_90_lines_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            copy_root = Path(tmp) / "kit"
+            shutil.copytree(KIT_ROOT, copy_root, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+            agents = copy_root / "AGENTS.md"
+            lines = agents.read_text(encoding="utf-8").splitlines()
+            lines.extend(f"<!-- pad {i} -->" for i in range(90 - len(lines)))
+            self.assertEqual(len(lines), 90)
+            agents.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            ok, errors = validate_kit(copy_root)
+            self.assertFalse(ok, "Mutant (AGENTS.md == 90 lines) survived!")
+            self.assertTrue(any("exceeds router budget" in e for e in errors), errors)
 
 
 if __name__ == "__main__":

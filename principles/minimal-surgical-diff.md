@@ -15,3 +15,4 @@ Small, focused diffs are easier to review, less likely to cause parallel merge c
 - Reuse existing project helpers, types, and abstractions before adding new layers.
 - Do not mix formatting-only sweeps, unrelated refactors, or uncommitted scratch files into a feature or bugfix commit.
 - Run [clean-diff](../skills/clean-diff/SKILL.md) before shipping to strip dead helpers, speculative fallbacks, and AI-slop boilerplate.
+- When promoting workflow rules, prefer `Skill (On-demand) -> Script (deterministic) -> Subagent -> Adapter/Hook -> Always-on text`; any Always-on addition must trim equal or greater redundant text.

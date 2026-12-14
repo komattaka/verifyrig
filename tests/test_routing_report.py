@@ -64,12 +64,16 @@ class Fixture(unittest.TestCase):
         exploration: bool = False,
         same_patch: bool = False,
         tamper_verdict: bool = False,
+        harness_sha256: Optional[str] = None,
     ) -> None:
         cid = (cid * 16)[:16] if len(cid) < 16 else cid
-        self.put(routing._base(
-            "assign", change_id=cid, role=role, task_class=task_class, area=list(areas), brief_sha256="b" * 64,
+        assign_fields: Dict[str, Any] = dict(
+            change_id=cid, role=role, task_class=task_class, area=list(areas), brief_sha256="b" * 64,
             base_sha=None, assigned={"model": model, "effort": effort}, harness="claude-code", exploration=exploration,
-        ), days_ago)
+        )
+        if harness_sha256 is not None:
+            assign_fields["harness_sha256"] = harness_sha256
+        self.put(routing._base("assign", **assign_fields), days_ago)
         last_patch = None
         for number, spec in enumerate(rounds, start=1):
             confirmed, author, cost = spec[:3]
@@ -452,7 +456,15 @@ class ReportCliTests(RoutingCase):
         proc = self.report("--json")
         self.assertEqual(proc.returncode, 0, self.out_text(proc))
         doc = json.loads(proc.stdout)
-        self.assertEqual(sorted(doc), ["changes", "excluded", "generated_at", "parameters", "schema", "store", "views"])
+        self.assertEqual(
+            sorted(doc),
+            ["changes", "confounding", "excluded", "generated_at", "parameters", "schema", "store", "views"],
+        )
+        self.assertEqual(
+            sorted(doc["confounding"]),
+            ["confounded", "harness_revisions", "harness_state", "missing_harness_digest",
+             "model_effort_changed", "proposal_action", "reason"],
+        )
         self.assertEqual(doc["schema"], "verifystack/routing-report@1")
         self.assertEqual(doc["parameters"], {"abandon_days": 14, "lag_days": 30, "window_days": 90})
         self.assertEqual(sorted(doc["store"]), ["exists", "head", "lines"])
@@ -482,12 +494,48 @@ class ReportCliTests(RoutingCase):
         text = self.report().stdout.decode("utf-8")
         self.assertIn("confirmed_rate", text)
         self.assertIn("cost_per_merge", text)
+        self.assertIn("confounding:", text)
 
     def test_bad_parameters_are_a_config_error(self) -> None:
         for args in (("--window-days", "0"), ("--abandon-days", "0"), ("--lag-days", "-1")):
             proc = self.report(*args)
             self.assertEqual(proc.returncode, 3, self.out_text(proc))
         self.assertEqual(self.report("--lag-days", "0").returncode, 0)
+
+
+class ConfoundingGuardTests(Fixture):
+    def test_stable_single_harness_allows_proposal_eligibility(self) -> None:
+        h1 = "1" * 64
+        self.change("c1", 20, rounds=[(0, SONNET, cost(1.0))], model="sonnet", effort="medium", harness_sha256=h1)
+        self.change("c2", 15, rounds=[(0, OPUS_HIGH, cost(2.0))], model="opus", effort="high", harness_sha256=h1)
+        conf = self.report()["confounding"]
+        self.assertEqual(conf["harness_state"], "stable")
+        self.assertFalse(conf["confounded"])
+        self.assertEqual(conf["proposal_action"], "eligible")
+
+    def test_overlapping_model_and_harness_change_fails_closed_confounded(self) -> None:
+        self.change("c1", 20, rounds=[(0, SONNET, cost(1.0))], model="sonnet", effort="medium", harness_sha256="1" * 64)
+        self.change("c2", 15, rounds=[(0, OPUS_HIGH, cost(2.0))], model="opus", effort="high", harness_sha256="2" * 64)
+        conf = self.report()["confounding"]
+        self.assertEqual(conf["harness_state"], "changed")
+        self.assertTrue(conf["confounded"])
+        self.assertEqual(conf["proposal_action"], "NO_ENTRY")
+
+    def test_mixed_legacy_and_new_logs_fail_closed_never_stable(self) -> None:
+        self.change("c1", 20, rounds=[(0, SONNET, cost(1.0))], model="sonnet", effort="medium", harness_sha256=None)
+        self.change("c2", 15, rounds=[(0, SONNET, cost(1.0))], model="sonnet", effort="medium", harness_sha256="1" * 64)
+        conf = self.report()["confounding"]
+        self.assertEqual(conf["harness_state"], "unknown_mixed")
+        self.assertTrue(conf["confounded"])
+        self.assertEqual(conf["proposal_action"], "NO_ENTRY")
+
+    def test_all_legacy_missing_harness_with_model_change_is_confounded(self) -> None:
+        self.change("c1", 20, rounds=[(0, SONNET, cost(1.0))], model="sonnet", effort="medium", harness_sha256=None)
+        self.change("c2", 15, rounds=[(0, OPUS_HIGH, cost(2.0))], model="opus", effort="high", harness_sha256=None)
+        conf = self.report()["confounding"]
+        self.assertEqual(conf["harness_state"], "unknown")
+        self.assertTrue(conf["confounded"])
+        self.assertEqual(conf["proposal_action"], "NO_ENTRY")
 
 
 if __name__ == "__main__":

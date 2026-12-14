@@ -26,6 +26,7 @@ Final preparation, verification, cleanup, commit, and push for any completed tas
    - **Meta-Change Auto-Trigger**: if an LLM model, `profiles/*.yaml`, `AGENTS.md`, an `enforcement: hard` principle, or `verify`/`trace-eval` spec changed, also run [trace-eval](../skills/trace-eval/SKILL.md) automatically.
 3. Inspect `git diff --cached` / `git status` and stage **only** files belonging to the active task (with `enforce_at: "commit"`, do this before step 2).
 4. Create granular conventional commit(s) and push without ever bypassing hooks (`--no-verify` is forbidden per [no-test-weakening.md](../principles/no-test-weakening.md)).
+5. If a recurring correction or escaped defect surfaced during the task, run [promote-feedback](../skills/promote-feedback/SKILL.md) instead of leaving prose notes in tool memory.
 
 ## Exit Gate
 - Both Layer 1 and Layer 2 gates PASS after the *final* edit; working tree clean of task leftovers; commit & push verified.

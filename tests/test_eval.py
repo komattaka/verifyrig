@@ -382,8 +382,29 @@ class HonestyAndReadWhenTests(unittest.TestCase):
         self.assertNotIn("criteria scores", arena)
         pf = KIT_ROOT / "skills" / "promote-feedback" / "SKILL.md"
         self.assertTrue(pf.is_file())
-        self.assertIn("read_when", pf.read_text(encoding="utf-8"))
-        self.assertLessEqual(len(pf.read_text(encoding="utf-8").splitlines()), 40)
+        pf_text = pf.read_text(encoding="utf-8")
+        self.assertIn("read_when", pf_text)
+        self.assertLessEqual(len(pf_text.splitlines()), 40)
+        for token in ("helped", "hurt", "no_observed_effect", "confounded", "NO_ENTRY", "KEEP_BASE", "promote-feedback.template.md"):
+            self.assertIn(token, pf_text)
+        tmpl = (KIT_ROOT / "templates" / "promote-feedback.template.md").read_text(encoding="utf-8")
+        for token in ("Workspace-Specific Facts", "Reusable General Procedure", "cue", "operation", "evidence", "NO_ENTRY", "KEEP_BASE"):
+            self.assertIn(token, tmpl)
+
+    def test_arena_compose_and_v06_benchmark_comparison(self) -> None:
+        arena = (KIT_ROOT / "skills" / "arena" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("CONFIRMED and PLAUSIBLE", arena)
+        self.assertNotIn("criteria scores", arena)
+        for token in (
+            "Selective Compose",
+            "Artifact Contract",
+            "failure-log evidence",
+            "KEEP_BASE",
+        ):
+            self.assertIn(token, arena)
+        bench = (KIT_ROOT / "docs" / "design" / "v0.6-benchmark.md").read_text(encoding="utf-8")
+        for token in ("escalation-ladder", "arena", "Quality", "Cost", "Rework rounds", "KEEP_BASE"):
+            self.assertIn(token, bench)
 
 
 if __name__ == "__main__":
