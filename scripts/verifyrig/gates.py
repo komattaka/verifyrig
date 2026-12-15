@@ -867,8 +867,23 @@ def _dirty_hint(staged_scope: bool) -> str:
     return "commit or stash, then re-run; a result on a dirty tree would not describe the patch-id"
 
 
+def _staged_under_push_note(repo_root: Path, scope: str) -> None:
+    """Warn when --staged is used under enforce_at=push because staged verdicts cannot link to a push/merge."""
+    if scope != "staged":
+        return
+    data, _ = load_config(repo_root)
+    verdict_sec = data.get("verdict")
+    enforce_at = verdict_sec.get("enforce_at", "push") if isinstance(verdict_sec, dict) else "push"
+    if enforce_at == "push":
+        sys.stderr.write(
+            "vr gate: note: --staged under verdict.enforce_at=push records a staged verdict that "
+            "`vr routing link` cannot match to a pushed/merged commit (use range scope for merge tracking).\n"
+        )
+
+
 def _run_full(repo_root: Path, staged: bool, base: Optional[str], static_only: bool) -> int:
     binding, _diff = patchid.compute(repo_root, staged=staged, base=base)
+    _staged_under_push_note(repo_root, binding.scope)
     dirty = tree_dirty_paths(repo_root, staged_scope=binding.scope == "staged")
     if dirty:
         shown = ", ".join(dirty[:5]) + (" ..." if len(dirty) > 5 else "")

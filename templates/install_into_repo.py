@@ -149,6 +149,8 @@ def install_into_repo(
                 continue
             if subdir == "templates" and item.name == "install_into_repo.py":
                 continue
+            if subdir == "adapters" and item.name == "trial_repo.py":
+                continue
             rel_inside = item.relative_to(src_dir)
             record_copy(item, vr_dir / subdir / rel_inside)
 

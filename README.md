@@ -6,8 +6,8 @@
 [![CI](https://github.com/komattaka/verifyrig/actions/workflows/ci.yml/badge.svg)](https://github.com/komattaka/verifyrig/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-Current version: **v0.5.0 "fusion"** (design: [docs/design/v0.5-fusion.md](docs/design/v0.5-fusion.md)).
-Next: v0.6 benchmark plan (draft): [docs/design/v0.6-benchmark.md](docs/design/v0.6-benchmark.md).
+Current version: **v0.8.0** (SemVer — v0.5 core + v0.6 benchmark harness + v0.7 measured routing steps 1–3; see [CHANGELOG.md](CHANGELOG.md)).
+Design docs: [v0.5 fusion](docs/design/v0.5-fusion.md) | [v0.6 benchmark](docs/design/v0.6-benchmark.md) | [v0.7 measured routing](docs/design/v0.7-measured-routing.md).
 One-page design overview: [English](docs/design-overview.md) / [日本語](docs/design-overview.ja.md).
 
 ---
@@ -48,12 +48,12 @@ flowchart LR
 | [adapters/](adapters/README.md) | Per-tool convenience files (Claude Code, Codex, Grok Build, Antigravity): runner argv, the `verifyrig-verifier` definition, a non-blocking end-of-turn hook | Same file set per tool; never a guarantee |
 | [principles/](principles/ledger-precedence.md) | 12 atomic engineering principles (`1 file = 1 rule`) | Frontmatter `id`, `read_when`, `enforcement: soft\|hard` (playbooks: `id`, `read_when`) |
 | [playbooks/](playbooks/bugfix.md) | 7 risk-tiered workflows | `investigate`, `bugfix`, `feature-light`, `feature-planned`, `refactor`, `experiment`, `ship` |
-| [skills/](skills/verify/SKILL.md) | 7 portable agent skills (`SKILL.md`) | `verify`, `clean-diff`, `how-why`, `blast-radius`, `arena`, `trace-eval` (2-mode behavioral eval, grader isolated from the agent), `promote-feedback` |
+| [skills/](skills/verify/SKILL.md) | 8 portable agent skills (`SKILL.md`) | `verify`, `clean-diff`, `how-why`, `blast-radius`, `arena`, `trace-eval` (2-mode behavioral eval, grader isolated from the agent), `promote-feedback`, `calibrate-routing` |
 | [templates/](templates/onboarding-prompt.md) | Ready-to-adopt Gate, Onboarding, Eval & Ledger templates | `onboarding-prompt.md`, `eval-benchmark.template.md`, `decision-ledger.md`, `verifier-brief.md`, `quality_gate`, non-destructive installer |
 | [schemas/](schemas/findings.schema.json) | `verifyrig/findings@1` (verifier output) and `verifyrig/verdict@1` (code output) | JSON Schema subset checked by `jsonschema_lite.py`; verdicts stay local and git-ignored by default |
 | [scripts/init_project.py](scripts/init_project.py) | Harness-agnostic project onboarding CLI | Auto-detects stack/commands/hubs & emits tailored onboarding brief |
 | [scripts/validate_kit.py](scripts/validate_kit.py) | Self-integrity validator (zero third-party deps) | Checks line budget, broken links, profile parity, zero leaked model IDs |
-| [scripts/vr.py](scripts/vr.py) | v0.5 portable core (installed to `.verifyrig/scripts/`) | `vr patch-id`, `vr diff` (pinned diff, `git patch-id --verbatim`), `vr gate --fast\|--full`, `vr review --prepare\|--runner`, `vr verdict record\|check`, `vr status`, `vr hooks install\|uninstall\|status`, `vr hook pre-commit\|pre-push`, `vr ci`, `vr revert-check --test-cmd ARGV` (new tests must fail on the base code), `vr decision add\|list\|show\|active\|check` (human decisions as data in `.verifyrig/decisions.jsonl`: an agent drafts with `--from FILE`, only a human at a terminal confirms; hash-chained, so a hand edit is INCONCLUSIVE; `vr gate --full` runs each active decision's scoped `check`), `vr routing assign\|link\|escape\|check\|report` (measured-routing telemetry in `.verifyrig/telemetry/routing.jsonl`, hash-chained, ids and counts only; recording never changes a verdict; `report` is read-only and states each metric's n and denominator; design [v0.7](docs/design/v0.7-measured-routing.md)); exit 0 PASS, 1 FAIL, 2 INCONCLUSIVE, 3 config error |
+| [scripts/vr.py](scripts/vr.py) | v0.5 portable core (installed to `.verifyrig/scripts/`) | `vr patch-id`, `vr diff` (pinned diff, `git patch-id --verbatim`), `vr gate --fast\|--full`, `vr review --prepare\|--runner`, `vr verdict record\|check`, `vr status`, `vr hooks install\|uninstall\|status`, `vr hook pre-commit\|pre-push`, `vr ci`, `vr revert-check --test-cmd ARGV` (new tests must fail on the base code), `vr decision add\|list\|show\|active\|check` (human decisions as data in `.verifyrig/decisions.jsonl`: an agent drafts with `--from FILE`, only a human at a terminal confirms; hash-chained, so a hand edit is INCONCLUSIVE; `vr gate --full` runs each active decision's scoped `check`), `vr routing assign\|link\|escape\|check\|report\|propose` (measured-routing telemetry in `.verifyrig/telemetry/routing.jsonl`, hash-chained, ids and counts only; recording never changes a verdict; `report` is read-only and states each metric's n and denominator; design [v0.7](docs/design/v0.7-measured-routing.md)); exit 0 PASS, 1 FAIL, 2 INCONCLUSIVE, 3 config error |
 
 ---
 

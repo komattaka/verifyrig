@@ -32,7 +32,7 @@ KIT = HERE.parents[1]
 
 # adapters/antigravity/trial_repo.py: fixtures and git helpers. Loaded by path under its own module
 # name, because both adapters ship a file called trial_repo.py.
-_spec = importlib.util.spec_from_file_location("_vs_antigravity_trial_repo", HERE.parent / "antigravity" / "trial_repo.py")
+_spec = importlib.util.spec_from_file_location("_vr_antigravity_trial_repo", HERE.parent / "antigravity" / "trial_repo.py")
 if _spec is None or _spec.loader is None:  # pragma: no cover
     raise SystemExit("trial_repo: adapters/antigravity/trial_repo.py is missing")
 _shared = importlib.util.module_from_spec(_spec)

@@ -416,9 +416,17 @@ VERIFIER_TOOL_PREFIXES = (
     "git", "python3", "python", "py",
     "ls", "cat", "head", "tail", "wc", "grep", "find", "diff",
 )
+VERIFIER_WINDOWS_TOOL_PREFIXES = (
+    "Get-ChildItem", "Get-Content", "Select-String", "dir", "type",
+)
 
 
-def verifier_settings(read_dirs: Sequence[Path] = (), write_dirs: Sequence[Path] = ()) -> str:
+def verifier_settings(
+    read_dirs: Sequence[Path] = (),
+    write_dirs: Sequence[Path] = (),
+    *,
+    include_windows: Optional[bool] = None,
+) -> str:
     """Inline ``--settings`` JSON: ``permissions.allow`` rules so a headless verifier can read and reproduce.
 
     Headless runs cannot prompt, so every command without a rule is denied automatically. Commands are
@@ -445,7 +453,9 @@ def verifier_settings(read_dirs: Sequence[Path] = (), write_dirs: Sequence[Path]
     ``write_file(<dir>)``, a prefix rule (owner run 2026-12-07: headless agy denies a write without a rule even
     inside the workspace). There is never a bare ``write_file`` and never a rule that covers the clone root.
     """
-    rules = list(VERIFIER_TOOL_PREFIXES)
+    if include_windows is None:
+        include_windows = os.name == "nt"
+    rules = list(VERIFIER_TOOL_PREFIXES) + (list(VERIFIER_WINDOWS_TOOL_PREFIXES) if include_windows else [])
     allow = [f"command({r})" for r in rules]
     seen: List[str] = []
     for d in read_dirs:

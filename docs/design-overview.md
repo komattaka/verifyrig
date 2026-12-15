@@ -1,7 +1,7 @@
 ---
 audience: readers who want a short picture of verifyrig's design
 read_when: you need the overall shape of the v0.5 design (details are in docs/design/v0.5-fusion.md)
-status: design overview of v0.5.0; parts marked "planned" are not implemented
+status: core design overview (v0.8.0 ships v0.5 core + v0.6 benchmark + v0.7 routing steps 1–3; parts marked "planned" remain future work)
 ---
 
 # verifyrig v0.5 design overview
@@ -72,4 +72,4 @@ portable core  vr.py: gate / patch-id / review / verdict      (guarantee; stdlib
 
 Details: [v0.5 design](design/v0.5-fusion.md) (decisions D1-D15 in §9).
 
-Next: [v0.6 benchmark plan](design/v0.6-benchmark.md) (draft).
+Next: [v0.6 benchmark plan](design/v0.6-benchmark.md) and [v0.7 measured routing](design/v0.7-measured-routing.md).

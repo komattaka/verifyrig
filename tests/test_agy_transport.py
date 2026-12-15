@@ -179,9 +179,10 @@ class AdapterConfigTests(unittest.TestCase):
 
 class VerifierSettingsTests(unittest.TestCase):
     PREFIXES = ["git", "python3", "python", "py", "ls", "cat", "head", "tail", "wc", "grep", "find", "diff"]
+    WINDOWS_PREFIXES = ["Get-ChildItem", "Get-Content", "Select-String", "dir", "type"]
 
-    def allow(self) -> List[str]:
-        raw = runner.verifier_settings()
+    def allow(self, *, include_windows: bool | None = None) -> List[str]:
+        raw = runner.verifier_settings(include_windows=include_windows)
         self.assertNotIn("\n", raw)
         data = json.loads(raw)
         self.assertEqual(list(data), ["permissions"])
@@ -189,12 +190,14 @@ class VerifierSettingsTests(unittest.TestCase):
         return data["permissions"]["allow"]
 
     def test_allow_by_tool_prefix(self) -> None:
-        allow = self.allow()
-        self.assertEqual(allow, [f"command({p})" for p in self.PREFIXES])
-        for rule in allow:
+        posix_allow = self.allow(include_windows=False)
+        self.assertEqual(posix_allow, [f"command({p})" for p in self.PREFIXES])
+        win_allow = self.allow(include_windows=True)
+        self.assertEqual(win_allow, [f"command({p})" for p in (self.PREFIXES + self.WINDOWS_PREFIXES)])
+        for rule in posix_allow + win_allow:
             for bad in ("unsandboxed", "--dangerously", "*", ";", "&", "|", "$("):
                 self.assertNotIn(bad, rule)
-        self.assertNotIn("read_file", allow)  # no bare read_file
+        self.assertNotIn("read_file", posix_allow)  # no bare read_file
 
     def test_read_rule_for_the_temp_dir_only(self) -> None:
         import tempfile
@@ -208,7 +211,7 @@ class VerifierSettingsTests(unittest.TestCase):
             self.assertTrue(all(r.startswith("read_file(") and r.endswith(")") and "*" not in r for r in reads), reads)
             self.assertNotIn("read_file", allow)  # never a bare tool
             self.assertNotIn(str(KIT_ROOT), raw)  # no rule for the author repo
-        self.assertFalse([r for r in self.allow() if r.startswith(("read_file", "unsandboxed"))])  # none without read_dirs
+        self.assertFalse([r for r in self.allow(include_windows=False) if r.startswith(("read_file", "unsandboxed"))])  # none without read_dirs
 
     def test_write_rule_for_the_probe_dir_only(self) -> None:
         import tempfile
@@ -224,7 +227,7 @@ class VerifierSettingsTests(unittest.TestCase):
             self.assertNotIn("write_file", allow)  # never a bare tool
             self.assertNotIn(f"write_file({Path(td)})", allow)  # nothing covers the clone root
             self.assertNotIn(f"write_file({Path(td).resolve()})", allow)
-        self.assertFalse([r for r in self.allow() if r.startswith("write_file")])  # none without write_dirs
+        self.assertFalse([r for r in self.allow(include_windows=False) if r.startswith("write_file")])  # none without write_dirs
 
     def test_placeholder_substitution_does_not_rescan_the_json(self) -> None:
         raw = runner.verifier_settings()

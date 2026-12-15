@@ -1,7 +1,7 @@
 ---
 audience: verifyrig の設計を短く把握したい読者
 read_when: v0.5 の設計の全体像を知りたいとき(詳細は docs/design/v0.5-fusion.md)
-status: v0.5.0 の設計概要。「次期設計」と明記した部分は未実装
+status: コア設計概要(v0.8.0 では v0.5 コア + v0.6 ベンチマーク + v0.7 ルーティング Step 1–3 を収録。「次期設計」と明記した部分は未実装)
 ---
 
 # verifyrig v0.5 設計概要
@@ -72,4 +72,4 @@ portable core  vr.py: gate / patch-id / review / verdict     (保証。stdlib Py
 
 詳細: [v0.5 設計書](design/v0.5-fusion.md)(決定 D1-D15 は §9)
 
-次: [v0.6 ベンチマーク計画](design/v0.6-benchmark.md)(ドラフト、英語)。
+次: [v0.6 ベンチマーク計画](design/v0.6-benchmark.md)・[v0.7 実測ルーティング設計](design/v0.7-measured-routing.md)(英語)。

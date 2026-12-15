@@ -421,6 +421,23 @@ class FullGateTests(GateCase):
         self.assertEqual(proc.returncode, gates.EXIT_PASS, proc.stdout + proc.stderr)
         self.assertIn("deprecated", proc.stdout)
 
+    def test_staged_under_enforce_at_push_emits_routing_link_note(self) -> None:
+        repo = self.make_repo({"quality_gate_commands": [[PY, "-c", "pass"]], "verdict": {"enforce_at": "push"}})
+        (repo / "x.txt").write_text("1\n", encoding="utf-8")
+        self.git(repo, "add", "x.txt")
+        rc, _, err = self.vr(repo, "gate", "--full", "--staged")
+        self.assertEqual(rc, gates.EXIT_PASS, err)
+        self.assertIn("vr routing link", err)
+
+        (repo / ".verifyrig" / "gates.json").write_text(
+            json.dumps({"quality_gate_commands": [[PY, "-c", "pass"]], "verdict": {"enforce_at": "commit"}}),
+            encoding="utf-8",
+        )
+        self.git(repo, "add", ".verifyrig/gates.json")
+        rc2, _, err2 = self.vr(repo, "gate", "--full", "--staged")
+        self.assertEqual(rc2, gates.EXIT_PASS, err2)
+        self.assertNotIn("--staged under verdict.enforce_at=push", err2)
+
 
 class LockTests(GateCase):
     def test_concurrent_gate_in_same_worktree_waits_then_reports_busy(self) -> None:

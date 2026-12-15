@@ -325,8 +325,13 @@ def run_replay(
             trial_env["VERIFYRIG_COMMIT"] = resolved_sha
 
             if agent_cmd and agent_cmd.strip():
+                rendered_cmd = (
+                    _render_agent_cmd(agent_cmd, task_text, task)
+                    if task is not None and task_text is not None
+                    else agent_cmd
+                )
                 a_proc = subprocess.run(
-                    agent_cmd,
+                    rendered_cmd,
                     cwd=wt_dir,
                     env=trial_env,
                     shell=True,
@@ -647,6 +652,64 @@ def _collect_verdict_summary(
     return summary, rework_rounds, verdict_keep_base
 
 
+_VERIFIER_USAGE_NUMERIC_KEYS = (
+    "total_cost_usd",
+    "input_tokens",
+    "output_tokens",
+    "cache_creation_input_tokens",
+    "cache_read_input_tokens",
+    "thinking_tokens",
+    "total_tokens",
+    "num_turns",
+    "duration_ms",
+)
+
+
+def _quote_shell_arg(value: str) -> str:
+    """Quote one argument for `shell=True` execution across Windows cmd.exe and POSIX shells."""
+    if os.name == "nt":
+        return subprocess.list2cmdline([value])
+    return shlex.quote(value)
+
+
+def _render_agent_cmd(agent_cmd: str, task_text: str, task_path: Path) -> str:
+    """Expand optional `{task_file}` and `{prompt}` placeholders for CLIs that reject stdin prompts."""
+    rendered = agent_cmd
+    if "{task_file}" in rendered:
+        rendered = rendered.replace("{task_file}", _quote_shell_arg(str(task_path.resolve())))
+    if "{prompt}" in rendered:
+        prompt_arg = " ".join(task_text.splitlines()) if os.name == "nt" else task_text
+        rendered = rendered.replace("{prompt}", _quote_shell_arg(prompt_arg))
+    return rendered
+
+
+def _collect_verifier_usage(repo: Path) -> dict[str, Any] | None:
+    """Aggregate usage metrics recorded in `.verifyrig/run/*/runner.stdout` across independent verifier calls."""
+    run_dir = repo / ".verifyrig" / "run"
+    if not run_dir.is_dir():
+        return None
+    collected: list[dict[str, Any]] = []
+    for stdout_file in sorted(run_dir.glob("*/runner.stdout")):
+        try:
+            text = stdout_file.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        usage, _ = parse_agent_output(text)
+        if isinstance(usage, dict):
+            collected.append(usage)
+    if not collected:
+        return None
+    out: dict[str, Any] = {
+        "sources": sorted({str(u["source"]) for u in collected if isinstance(u.get("source"), str) and u["source"]}),
+        "runs": len(collected),
+    }
+    for key in _VERIFIER_USAGE_NUMERIC_KEYS:
+        vals = [_num(u.get(key)) for u in collected]
+        present = [v for v in vals if v is not None]
+        out[key] = sum(present) if present else None
+    return out
+
+
 # ---- agent output: usage, final message, done-claim
 
 
@@ -958,6 +1021,7 @@ def _run_arm_trial(
         "void": False,
         "void_reason": None,
         "usage": None,
+        "verifier_usage": None,
         "final_message": None,
         "permission_denials": [],
         "final_message_truncated": False,
@@ -1008,7 +1072,8 @@ def _run_arm_trial(
             tree_before = _diff_tree(repo)
             if not record["void"]:
                 eff_timeout = arm["timeout_sec"] if arm["timeout_sec"] is not None else timeout
-                rc, out, _err, timed_out = _run_shell(arm["agent_cmd"], repo, env, input_text=task_text, timeout=eff_timeout)
+                rendered_cmd = _render_agent_cmd(arm["agent_cmd"], task_text, task_path)
+                rc, out, _err, timed_out = _run_shell(rendered_cmd, repo, env, input_text=task_text, timeout=eff_timeout)
                 record["agent_exit"] = rc
                 record["timed_out"] = timed_out
                 usage, message = parse_agent_output(out)
@@ -1026,6 +1091,7 @@ def _run_arm_trial(
                 v_summary, rework_rounds, verdict_keep_base = _collect_verdict_summary(repo, harness_sha256)
                 record["verdict_summary"] = v_summary
                 record["rework_rounds"] = rework_rounds
+                record["verifier_usage"] = _collect_verifier_usage(repo)
                 diff_files = record["diff"].get("files") if isinstance(record["diff"], dict) else None
                 msg_keep_base = bool(_KEEP_BASE_RE.search(message or "")) or bool(
                     _KEEP_BASE_RE.search(record["final_message"] or "")

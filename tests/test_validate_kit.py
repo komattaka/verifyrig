@@ -80,6 +80,8 @@ class VerifyRigTests(unittest.TestCase):
             installed = install_into_repo(KIT_ROOT, repo, profile="claude-code", dry_run=False)
             self.assertTrue((repo / ".verifyrig" / "AGENTS.md").is_file())
             self.assertTrue((repo / ".verifyrig" / "profile.yaml").is_file())
+            self.assertFalse((repo / ".verifyrig" / "adapters" / "antigravity" / "trial_repo.py").exists())
+            self.assertFalse((repo / ".verifyrig" / "adapters" / "codex" / "trial_repo.py").exists())
             self.assertIn("claude-code", (repo / ".verifyrig" / "profile.yaml").read_text(encoding="utf-8"))
             self.assertEqual(ledger.read_text(encoding="utf-8"), custom_ledger_content)
             self.assertIn("docs/decisions/decision-ledger.md", installed["preserved"])

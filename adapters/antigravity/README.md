@@ -29,7 +29,8 @@ Three opt-in keys of `runner.json` make the transport work with agy:
   can work (headless mode cannot prompt, a command without a rule is auto-denied). Commands are allowed by
   tool prefix, not by exact command: `command(git)`, `command(python3)`, `command(python)`, `command(py)`,
   `command(ls)`, `command(cat)`, `command(head)`, `command(tail)`, `command(wc)`, `command(grep)`,
-  `command(find)`, `command(diff)`, plus `read_file(<runner temp dir>)` (and its resolved form) so the verifier can read the schema copy, which lives in the runner temp dir outside the clone (the agy workspace). No `unsandboxed(...)` rule and no bare `read_file` is ever emitted. The argv is a list and no shell is involved (`runner.launch`), so the JSON
+  `command(find)`, `command(diff)` (plus Windows PowerShell/cmd read-only prefixes `Get-ChildItem`,
+  `Get-Content`, `Select-String`, `dir`, `type` when `os.name == "nt"`), plus `read_file(<runner temp dir>)` (and its resolved form) so the verifier can read the schema copy, which lives in the runner temp dir outside the clone (the agy workspace). No `unsandboxed(...)` rule and no bare `read_file` is ever emitted. The argv is a list and no shell is involved (`runner.launch`), so the JSON
   needs no extra quoting on Windows; `--settings` also accepts a file path (help), unused so far.
   **The command list is not the security boundary.** The boundary is (1) the disposable clone, with no remote
   and no alternates, (2) the tool's own sandbox, where present, and (3) the before/after snapshot of the author
@@ -94,6 +95,7 @@ recorded output of `vr review --runner` and plain `agy -p` calls on the owner's 
 | Admin-enforced sandbox (`sandbox_mode_enabled: true`, `outside_workspace_file_access_policy: ALWAYS_ASK`): a linked worktree's git dir is outside the workspace, so the verifier gets `not a git repository` and is denied; the adapter uses clone isolation (`"isolation": "clone"`) | verified | owner run 2026-12-07 |
 | Orchestrator planner check is never the verifier | by design (D8) | design |
 | `--sandbox` as a read-only isolation | not used (`--sandbox` did not block `python3` writes to `/tmp` on macOS; isolation relies on `DisposableClone` + author tree snapshot) | live run |
+| `run_replay.py` `agent_cmd` for `agy -p`: `-p` takes a prompt flag rather than stdin, so use `{prompt}` or `{task_file}` in `agent_cmd` (or a small wrapper) and set `isolate: false` when using local `agy` subscription auth instead of API keys | verified | live run |
 
 ## Runner verification (owner run, on a machine with your Antigravity licence)
 

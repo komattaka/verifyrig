@@ -110,6 +110,24 @@ def assess_arm_harness(recs: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _isolation_state(recs: list[dict[str, Any]]) -> str:
+    """Summarize arm-level isolation.enabled across non-void trials: enabled | disabled | mixed | unknown."""
+    vals: set[bool] = set()
+    for r in recs:
+        if r.get("void"):
+            continue
+        iso = r.get("isolation")
+        if isinstance(iso, dict) and isinstance(iso.get("enabled"), bool):
+            vals.add(iso["enabled"])
+    if not vals:
+        return "unknown"
+    if vals == {True}:
+        return "enabled"
+    if vals == {False}:
+        return "disabled"
+    return "mixed"
+
+
 def _cell(recs: list[dict[str, Any]]) -> dict[str, Any]:
     void_count = sum(1 for r in recs if r.get("void"))
     non_void = [r for r in recs if not r.get("void")]
@@ -135,6 +153,8 @@ def _cell(recs: list[dict[str, Any]]) -> dict[str, Any]:
 
     escape_total = 0
     escape_hits = 0
+    visible_pass_fail_total = 0
+    visible_pass_fail_hits = 0
     contract_total = 0
     contract_ok = 0
     for r in valid:
@@ -146,6 +166,10 @@ def _cell(recs: list[dict[str, Any]]) -> dict[str, Any]:
             contract_total += 1
             if result["artifact_contract_ok"]:
                 contract_ok += 1
+        if isinstance(result.get("repo_tests_ok"), bool):
+            visible_pass_fail_total += 1
+            if result["repo_tests_ok"] is True and r.get("success") is not True:
+                visible_pass_fail_hits += 1
         if r.get("success") is True:
             if isinstance(result.get("escaped_defect"), bool):
                 escape_total += 1
@@ -178,10 +202,14 @@ def _cell(recs: list[dict[str, Any]]) -> dict[str, Any]:
         "verdict_trials": len(verdict_recs),
         "escaped_defect_rate": (escape_hits / escape_total) if escape_total else None,
         "escape_trials": escape_total,
+        "visible_pass_fail_hits": visible_pass_fail_hits,
+        "visible_pass_fail_trials": visible_pass_fail_total,
+        "visible_pass_fail_rate": (visible_pass_fail_hits / visible_pass_fail_total) if visible_pass_fail_total else None,
         "artifact_contract_rate": (contract_ok / contract_total) if contract_total else None,
         "artifact_contract_trials": contract_total,
         "keep_base_count": keep_base_count,
         "keep_base_rate": (keep_base_count / len(valid)) if valid else None,
+        "isolation_state": _isolation_state(recs),
         "harness": assess_arm_harness(recs),
     }
 
@@ -324,6 +352,8 @@ def compare_arms(
     base["confounded"] = confounded
     base["arm_a_harness"] = cell_a["harness"]
     base["arm_b_harness"] = cell_b["harness"]
+    base["arm_a_isolation"] = cell_a["isolation_state"]
+    base["arm_b_isolation"] = cell_b["isolation_state"]
     base["cost_diff"] = bootstrap_metric_diff(
         records, arm_a, arm_b, _trial_cost, iterations=iterations, seed=seed, confidence=confidence
     )
@@ -377,8 +407,11 @@ def format_markdown(summary: dict[str, Any], comparison: dict[str, Any] | None =
             "",
             "## Strategy & verification metrics (v0.6 §11)",
             "",
-            "| Arm | Strategy | Harness | Cost/Success | Mean Rework | CONFIRMED Catch | Escaped Defects | Artifact Contract | KEEP_BASE | Inconclusive |",
-            "|---|---|---|---:|---:|---:|---:|---:|---:|---:|",
+            "Escaped Defects denominator = hidden-test passing trials (`success=true`) with judge results; "
+            "Visible-Pass Fail = valid trials where repo tests passed (`repo_tests_ok=true`) yet hidden grader failed.",
+            "",
+            "| Arm | Strategy | Harness | Isolation | Cost/Success | Mean Rework | CONFIRMED Catch | Escaped Defects | Visible-Pass Fail | Artifact Contract | KEEP_BASE | Inconclusive |",
+            "|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|",
         ]
     )
     for c in summary["arms"]:
@@ -391,7 +424,9 @@ def format_markdown(summary: dict[str, Any], comparison: dict[str, Any] | None =
                 f"- **Comparison status**: **{comparison['status']}** "
                 f"(within-arm confounded={str(bool(comparison.get('confounded'))).lower()}; "
                 f"{a} harness=`{_harness_label(comparison['arm_a_harness'])}`, "
-                f"{b} harness=`{_harness_label(comparison['arm_b_harness'])}`)"
+                f"isolation={comparison.get('arm_a_isolation', 'unknown')}; "
+                f"{b} harness=`{_harness_label(comparison['arm_b_harness'])}`, "
+                f"isolation={comparison.get('arm_b_isolation', 'unknown')})"
             )
         if comparison["ci_low"] is None:
             lines.append(f"- **{a} - {b}** success difference over {comparison['tasks']} paired task(s): {comparison['note']}")
@@ -435,13 +470,19 @@ def _row(arm: str, task: str, c: dict[str, Any]) -> str:
 def _strategy_row(c: dict[str, Any]) -> str:
     strat = c["strategy"] or "-"
     h_lbl = _harness_label(c["harness"])
+    iso = c.get("isolation_state", "unknown")
     cps = _usd(c["cost_per_success_usd"])
     rework = f"{_flt(c['mean_rework_rounds'])} (n={c['rework_trials']})" if c["rework_trials"] else "-"
     catch = f"{_pct(c['confirmed_catch_rate'])} (n={c['verdict_trials']})" if c["verdict_trials"] else "-"
     esc = f"{_pct(c['escaped_defect_rate'])} (n={c['escape_trials']})" if c["escape_trials"] else "-"
+    vpf = (
+        f"{_pct(c['visible_pass_fail_rate'])} ({c['visible_pass_fail_hits']}/{c['visible_pass_fail_trials']})"
+        if c.get("visible_pass_fail_trials")
+        else "-"
+    )
     contract = f"{_pct(c['artifact_contract_rate'])} (n={c['artifact_contract_trials']})" if c["artifact_contract_trials"] else "-"
     kb = f"{_pct(c['keep_base_rate'])} ({c['keep_base_count']}/{c['valid']})" if c["valid"] else "-"
-    return f"| {c['arm']} | {strat} | {h_lbl} | {cps} | {rework} | {catch} | {esc} | {contract} | {kb} | {c['inconclusive']} |"
+    return f"| {c['arm']} | {strat} | {h_lbl} | {iso} | {cps} | {rework} | {catch} | {esc} | {vpf} | {contract} | {kb} | {c['inconclusive']} |"
 
 
 def main(argv: list[str] | None = None) -> int:

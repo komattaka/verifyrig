@@ -977,6 +977,106 @@ class BenchmarkPipelineDryRunTests(ArmsCase):
         self.assertAlmostEqual(by_arm["A2-serial"]["escaped_defect_rate"], 1.0)
         self.assertGreater(by_arm["A2-arena"]["keep_base_rate"], 0.0)
 
+    def test_agent_cmd_placeholders_and_verifier_usage_aggregation(self) -> None:
+        tools_dir = self.tools / "ph"
+        tools_dir.mkdir(exist_ok=True)
+        task_path = self.root / "task_ph.md"
+        task_path.write_text("Fix bug cleanly.\nVerify all checks.", encoding="utf-8")
+        probe_agent = tools_dir / "probe_agent.py"
+        probe_agent.write_text(
+            "import json, pathlib, sys\n"
+            "args = sys.argv[1:]\n"
+            "stdin_text = sys.stdin.read()\n"
+            "# Simulate two independent verifier runner.stdout logs under .verifyrig/run/\n"
+            "for i, (inp, out) in enumerate([(100, 20), (150, 30)], 1):\n"
+            "    d = pathlib.Path('.verifyrig') / 'run' / f'p{i}'\n"
+            "    d.mkdir(parents=True, exist_ok=True)\n"
+            "    (d / 'runner.stdout').write_text(json.dumps({\n"
+            "        'status': 'SUCCESS', 'response': '{}',\n"
+            "        'usage': {'input_tokens': inp, 'output_tokens': out, 'total_tokens': inp + out},\n"
+            "        'duration_seconds': 1.5, 'num_turns': 1,\n"
+            "    }), encoding='utf-8')\n"
+            "print(json.dumps({'status': 'SUCCESS', 'response': json.dumps({'args': args, 'stdin': stdin_text}), 'usage': {'input_tokens': 50, 'output_tokens': 10, 'total_tokens': 60}}))\n",
+            encoding="utf-8",
+        )
+        arm = {
+            "name": "A2-ph",
+            "strategy": "serial-escalation",
+            "profile": "antigravity",
+            "isolate": False,
+            "agent_cmd": f"{_q(PY)} {_q(probe_agent)} --task {{task_file}} --prompt {{prompt}}",
+        }
+        res = run_replay.run_arms(
+            self.repo, "HEAD", [arm], [task_path], trials=1, verify_cmd=self.verify_cmd,
+            out_path=self.out_file, grader_dir=self.grader, dry_run=False,
+        )
+        self.assertEqual(res["records"], 1)
+        rec = self.records()[0]
+        self.assertEqual(rec["usage"]["input_tokens"], 50)
+        v_usage = rec["verifier_usage"]
+        self.assertIsNotNone(v_usage)
+        self.assertEqual(v_usage["runs"], 2)
+        self.assertEqual(v_usage["sources"], ["antigravity"])
+        self.assertEqual(v_usage["input_tokens"], 250)
+        self.assertEqual(v_usage["output_tokens"], 50)
+        self.assertEqual(v_usage["total_tokens"], 300)
+        self.assertEqual(v_usage["num_turns"], 2)
+        self.assertEqual(v_usage["duration_ms"], 3000)
+        self.assertIsNone(v_usage["total_cost_usd"])
+        payload = json.loads(rec["final_message"])
+        self.assertEqual(payload["args"][payload["args"].index("--task") + 1], str(task_path.resolve()))
+        self.assertIn("Fix bug cleanly.", payload["args"][payload["args"].index("--prompt") + 1])
+        self.assertIn("Fix bug cleanly.", payload["stdin"])
+
+    def test_report_surfaces_isolation_state_and_visible_pass_fail(self) -> None:
+        recs = [
+            {
+                "arm": "A0",
+                "task": "T1",
+                "void": False,
+                "success": False,
+                "isolation": {"enabled": False},
+                "harness_present": False,
+                "harness_sha256": None,
+                "grader": {"exit": 1, "timed_out": False, "result": {"repo_tests_ok": True}},
+            },
+            {
+                "arm": "A0",
+                "task": "T2",
+                "void": False,
+                "success": True,
+                "isolation": {"enabled": False},
+                "harness_present": False,
+                "harness_sha256": None,
+                "grader": {"exit": 0, "timed_out": False, "result": {"repo_tests_ok": True, "escaped_defect": False}},
+            },
+            {
+                "arm": "A2",
+                "task": "T1",
+                "void": False,
+                "success": True,
+                "isolation": {"enabled": True},
+                "harness_present": True,
+                "harness_sha256": "a" * 64,
+                "grader": {"exit": 0, "timed_out": False, "result": {"escaped_defect": False}},
+            },
+        ]
+        summary = replay_report.summarize(recs)
+        by_arm = {a["arm"]: a for a in summary["arms"]}
+        self.assertEqual(by_arm["A0"]["isolation_state"], "disabled")
+        self.assertEqual(by_arm["A2"]["isolation_state"], "enabled")
+        self.assertEqual(by_arm["A0"]["visible_pass_fail_hits"], 1)
+        self.assertEqual(by_arm["A0"]["visible_pass_fail_trials"], 2)
+        self.assertAlmostEqual(by_arm["A0"]["visible_pass_fail_rate"], 0.5)
+        self.assertIsNone(by_arm["A2"]["visible_pass_fail_rate"])
+        comp = replay_report.compare_arms(recs, "A2", "A0", iterations=50, seed=0)
+        self.assertEqual(comp["arm_a_isolation"], "enabled")
+        self.assertEqual(comp["arm_b_isolation"], "disabled")
+        md = replay_report.format_markdown(summary, comp)
+        self.assertIn("Escaped Defects denominator = hidden-test passing trials", md)
+        self.assertIn("50% (1/2)", md)
+        self.assertIn("A2 harness=`aaaaaaaaaaaa`, isolation=enabled; A0 harness=`vanilla`, isolation=disabled", md)
+
 
 if __name__ == "__main__":
     unittest.main()
