@@ -21,12 +21,14 @@ defined by both with different values is a configuration error (no silent winner
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from . import findings, miniyaml, profile_hashes
+from . import decisions, findings, miniyaml, profile_hashes
 
 PROFILE_RELPATH = Path(".verifyrig") / "profile.yaml"
 TIERS = ("light", "standard", "high")  # ordered low -> high; names fixed by the kit
@@ -36,6 +38,7 @@ ORCHESTRATION = "native"  # D8: the tool's own decomposition is used as it is
 TIER_RANK = {t: i for i, t in enumerate(TIERS)}
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.\-]*\Z")
 _EFFORT_SUFFIX = re.compile(r"-(low|medium|high|xhigh|max)\Z", re.IGNORECASE)
+_DECISION_ID = re.compile(r"^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}\Z")
 
 
 class ProfileError(Exception):
@@ -58,6 +61,7 @@ class Profile:
     model_order: Optional[List[str]] = None
     effort_order: Optional[List[str]] = None
     verifier_strength: Optional[Dict[str, Dict[str, str]]] = None
+    verifier_strength_decision: Optional[str] = None
 
 
 def norm(name: object) -> str:
@@ -132,6 +136,10 @@ def _strength_errors(data: Dict[str, Any]) -> List[str]:
                         errors.append(f"verifier_strength.{model}.{effort} must be one of {list(TIERS)}, found {rank!r}")
                     if efforts is not None and norm(effort) not in {norm(e) for e in efforts}:
                         errors.append(f"verifier_strength.{model}.{effort}: effort is not in effort_order")
+    if "verifier_strength_decision" in data:
+        dec_id = data.get("verifier_strength_decision")
+        if not isinstance(dec_id, str) or not _DECISION_ID.match(dec_id.strip()):
+            errors.append("verifier_strength_decision must be a vr decision id (YYYYMMDDTHHMMSSZ-xxxxxxxx)")
     return errors
 
 
@@ -205,6 +213,7 @@ def parse(text: str) -> Profile:
         parse_order(data["model_order"]) if "model_order" in data else None,
         parse_order(data["effort_order"]) if "effort_order" in data else None,
         {str(m): {str(e): str(r) for e, r in row.items()} for m, row in strength.items()} if strength else None,
+        str(data["verifier_strength_decision"]).strip() if "verifier_strength_decision" in data else None,
     )
 
 
@@ -292,13 +301,65 @@ def _lookup(table: Optional[Dict[str, Dict[str, str]]]) -> Dict[str, Dict[str, s
     return {norm(m): {norm(e): r for e, r in row.items()} for m, row in (table or {}).items()}
 
 
-def override_problems(repo: Profile, kit: Profile) -> List[str]:
+def strength_override_digest(repo: Profile) -> str:
+    """Deterministic sha256 binding ``harness``, ``model_order``, ``effort_order``, and ``verifier_strength``."""
+    payload = {
+        "harness": repo.harness,
+        "model_order": [norm(m) for m in repo.model_order] if repo.model_order is not None else None,
+        "effort_order": [norm(e) for e in repo.effort_order] if repo.effort_order is not None else None,
+        "verifier_strength": (
+            {
+                norm(m): {norm(e): r for e, r in sorted(row.items(), key=lambda kv: norm(kv[0]))}
+                for m, row in sorted(repo.verifier_strength.items(), key=lambda kv: norm(kv[0]))
+            }
+            if repo.verifier_strength is not None
+            else None
+        ),
+    }
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _decision_approval_problem(
+    repo: Profile, repo_root: Path, digest: str, now: Optional[datetime]
+) -> Optional[str]:
+    """Return None when ``repo.verifier_strength_decision`` is an active D16 decision binding ``digest``."""
+    dec_id = repo.verifier_strength_decision
+    assert dec_id is not None
+    try:
+        store = decisions.load_store(repo_root)
+    except (decisions.StoreError, decisions.DecisionError) as exc:
+        return f"verifier_strength_decision {dec_id} cannot be verified ({exc})"
+    at = now or decisions.utc_now()
+    by_id = {r["id"]: r for r in store.records}
+    rec = by_id.get(dec_id)
+    if rec is None:
+        return f"verifier_strength_decision {dec_id} was not found in .verifyrig/decisions.jsonl"
+    state = decisions.statuses(store.records, at).get(dec_id, "unknown")
+    if state != "active":
+        return f"verifier_strength_decision {dec_id} is {state}, not active"
+    if not decisions.scope_matches(rec, PROFILE_RELPATH.as_posix()):
+        return f"verifier_strength_decision {dec_id} scope {rec['scope']} does not cover {PROFILE_RELPATH.as_posix()}"
+    token = f"strength_sha256:{digest}"
+    if token not in rec["statement"]:
+        return f"verifier_strength_decision {dec_id} statement does not bind {token}"
+    return None
+
+
+def override_problems(
+    repo: Profile,
+    kit: Profile,
+    *,
+    repo_root: Optional[Path] = None,
+    now: Optional[datetime] = None,
+) -> List[str]:
     """Every way a repository profile raises verifier strength above the kit default.
 
     A new ``verifier_strength`` entry, a rank above the kit default, or a changed
-    ``model_order``/``effort_order`` is a verifier change. It needs ``trace-eval`` Mode B and a
-    recorded decision (linking is a later slice), so for now each one is refused. Lowering a rank
-    is allowed.
+    ``model_order``/``effort_order`` is a verifier change. It requires ``trace-eval`` Mode B
+    and an active D16 human decision referenced by ``verifier_strength_decision`` whose scope
+    covers ``.verifyrig/profile.yaml`` and whose statement includes ``strength_sha256:<digest>``.
+    Lowering a rank is allowed without a decision.
     """
     problems: List[str] = []
     base = _lookup(kit.verifier_strength)
@@ -313,25 +374,56 @@ def override_problems(repo: Profile, kit: Profile) -> List[str]:
         mine, theirs = getattr(repo, key), getattr(kit, key)
         if mine is not None and [norm(x) for x in mine] != [norm(x) for x in theirs or []]:
             problems.append(f"changes {key} (kit default: {' < '.join(theirs or [])})")
-    if problems:
-        shown = "; ".join(problems[:3]) + (f"; and {len(problems) - 3} more" if len(problems) > 3 else "")
+    if not problems:
+        return []
+    digest = strength_override_digest(repo)
+    shown = "; ".join(problems[:3]) + (f"; and {len(problems) - 3} more" if len(problems) > 3 else "")
+    if repo_root is not None and repo.verifier_strength_decision:
+        issue = _decision_approval_problem(repo, repo_root, digest, now)
+        if issue is None:
+            return []
         return [
-            f"the repository profile {shown}: a verifier-strength change needs trace-eval Mode B and a recorded "
-            "decision, which `vr verdict check` cannot link yet, so it is refused (remove it from "
-            ".verifyrig/profile.yaml, or lower the rank)"
+            f"the repository profile {shown}: {issue} (a verifier-strength change needs trace-eval Mode B "
+            f"and an active D16 decision binding strength_sha256:{digest})"
         ]
-    return []
+    return [
+        f"the repository profile {shown}: a verifier-strength change needs trace-eval Mode B and a recorded "
+        f"decision (`verifier_strength_decision` binding strength_sha256:{digest}), so it is refused "
+        "(remove it from .verifyrig/profile.yaml, lower the rank, or link an active D16 decision)"
+    ]
 
 
-def effective_strength(repo: Optional[Profile], kit: Profile) -> Dict[str, Dict[str, str]]:
-    """Kit default ranks, with the repository's lowered ranks applied (lookup keys normalised)."""
+def effective_strength(
+    repo: Optional[Profile], kit: Profile, *, approved: bool = False
+) -> Dict[str, Dict[str, str]]:
+    """Kit default ranks merged with repository overrides (all entries when ``approved``, else lower-only)."""
     table = _lookup(kit.verifier_strength)
     for model, row in _lookup(repo.verifier_strength if repo else None).items():
         for effort, rank in row.items():
             default = table.get(model, {}).get(effort)
-            if default is not None and TIER_RANK[rank] < TIER_RANK[default]:
-                table[model][effort] = rank
+            if approved or (default is not None and TIER_RANK[rank] < TIER_RANK[default]):
+                table.setdefault(model, {})[effort] = rank
     return table
+
+
+def effective_profile(repo: Optional[Profile], kit: Profile, *, approved: bool = False) -> Profile:
+    """Effective ``Profile`` combining the kit default with approved repository overrides."""
+    return Profile(
+        kit.harness,
+        dict(kit.tiers),
+        repo.cross_family if repo is not None else kit.cross_family,
+        kit.path,
+        dict(kit.data),
+        list(repo.model_order) if (approved and repo is not None and repo.model_order is not None) else list(kit.model_order or []),
+        list(repo.effort_order) if (approved and repo is not None and repo.effort_order is not None) else list(kit.effort_order or []),
+        effective_strength(repo, kit, approved=approved),
+        repo.verifier_strength_decision if repo is not None else None,
+    )
+
+
+def has_approved_override(repo: Profile, kit: Profile, repo_root: Path, now: Optional[datetime] = None) -> bool:
+    """True when ``repo`` has a valid D16-approved verifier-strength or order override."""
+    return bool(repo.verifier_strength_decision) and not override_problems(repo, kit, repo_root=repo_root, now=now)
 
 
 def effort_at_least(kit: Profile, effort: str, other_effort: str) -> Optional[bool]:

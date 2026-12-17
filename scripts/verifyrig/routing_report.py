@@ -676,7 +676,17 @@ def build_report(
     changes, excluded = assemble(root, store, now, window_days)
     try:
         repo_profile = profiles.load(root)
-        kit = profiles.load_kit_default(repo_profile.harness) if repo_profile is not None else None
+        raw_kit = profiles.load_kit_default(repo_profile.harness) if repo_profile is not None else None
+        if (
+            raw_kit is not None
+            and repo_profile is not None
+            and not profiles.override_problems(repo_profile, raw_kit, repo_root=root)
+        ):
+            kit: Optional[profiles.Profile] = profiles.effective_profile(
+                repo_profile, raw_kit, approved=bool(repo_profile.verifier_strength_decision)
+            )
+        else:
+            kit = raw_kit
     except profiles.ProfileError:
         kit = None
     facts = [Facts(ch, kit, now, lag_days, abandon_days) for ch in changes]

@@ -180,10 +180,12 @@ def strength_problems(
         return [f"verifier strength cannot be checked: {exc.message}"]
     if not kit.verifier_strength or not kit.model_order or not kit.effort_order:
         return [f"verifier strength cannot be checked: the kit default profile {kit.harness} has no verifier_strength/model_order/effort_order"]
-    refused = profiles.override_problems(repo_profile, kit)
+    refused = profiles.override_problems(repo_profile, kit, repo_root=repo_root)
     if refused:
         return refused
-    table = profiles.effective_strength(repo_profile, kit)
+    approved = bool(repo_profile.verifier_strength_decision)
+    eff_kit = profiles.effective_profile(repo_profile, kit, approved=approved)
+    table = eff_kit.verifier_strength or {}
 
     verifier, author = dict(doc.get("verifier") or {}), doc.get("author") or {}
     required = doc.get("required_tier")
@@ -256,7 +258,7 @@ def strength_problems(
             if a_problems:
                 continue
             am, ae = side.get("model"), side.get("effort")
-            ordered = profiles.at_least(kit, vm, ve, am, ae)
+            ordered = profiles.at_least(eff_kit, vm, ve, am, ae)
             if ordered is True:
                 continue
             if ordered is False:
@@ -268,15 +270,15 @@ def strength_problems(
             if vf and af and "unknown" not in (vf, af) and vf != af:  # cross-family: ranks, and effort on the shared order
                 if profiles.TIER_RANK[v_rank] < profiles.TIER_RANK[a_rank or "light"]:
                     problems.append(f"required tier high: verifier {vm}/{ve} ({v_rank}) is weaker than the {who} {am}/{ae} ({a_rank})")
-                effort_ok = profiles.effort_at_least(kit, ve, ae)
+                effort_ok = profiles.effort_at_least(eff_kit, ve, ae)
                 if effort_ok is False:
                     problems.append(f"required tier high: verifier effort {ve} is below the {who} effort {ae} (verifier {vm}, author {am})")
                 elif effort_ok is None:
-                    problems.append(f"required tier high: cannot order efforts {ve} and {ae} on the {kit.harness} effort_order")
+                    problems.append(f"required tier high: cannot order efforts {ve} and {ae} on the {eff_kit.harness} effort_order")
             else:
                 problems.append(
                     f"required tier high: cannot order {who} {am}/{ae} against verifier {vm}/{ve} on the "
-                    f"{kit.harness} model_order/effort_order (same or unknown family): add the model to the kit default order"
+                    f"{eff_kit.harness} model_order/effort_order (same or unknown family): add the model to the kit default order"
                 )
     return problems
 

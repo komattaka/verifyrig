@@ -9,6 +9,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from unittest import mock
@@ -20,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_verdict import RepoCase, _finding  # noqa: E402
 from validate_kit import validate_kit  # noqa: E402
-from verifyrig import findings, profiles, runner, verdict  # noqa: E402
+from verifyrig import decisions, findings, patchid, profiles, runner, verdict  # noqa: E402
 
 PROFILE_NAMES = ("generic", "antigravity", "claude-code", "codex", "grok-build")
 
@@ -566,6 +567,36 @@ class StrengthEndToEndTests(RepoCase):
         self.assertIn("sonnet/medium is strength light, below the required tier standard", self.out_text(chk))
         self.assertNotIn("trace-eval", self.out_text(chk))
 
+    def test_a_d16_approved_repository_override_passes_end_to_end(self) -> None:
+        base = _profile_text().replace(
+            "model_order: haiku < sonnet < opus",
+            "model_order: haiku < sonnet < opus < opus-next",
+        ).replace(
+            "verifier_strength:\n",
+            "verifier_strength:\n  opus-next: {medium: standard, high: high}\n",
+            1,
+        )
+        digest = profiles.strength_override_digest(profiles.parse(base))
+        draft = {
+            "statement": f"Approve opus-next in .verifyrig/profile.yaml strength_sha256:{digest}",
+            "scope": [".verifyrig/profile.yaml"],
+            "source": {"kind": "human-cli", "ref": "e2e", "utterance": "Approve opus-next"},
+        }
+        rec, _ = decisions.make_record(draft, datetime.now(timezone.utc).replace(microsecond=0))
+        run_dir = self.repo / ".verifyrig" / "run"
+        if run_dir.exists():
+            shutil.rmtree(run_dir)
+        self.git("checkout", "-q", "main")
+        stored = decisions.append_record(self.repo, rec)
+        self.write(".verifyrig/profile.yaml", (base + f"\nverifier_strength_decision: {stored['id']}\n").encode("utf-8"))
+        self.commit("approve opus-next via D16")
+        self.git("checkout", "-q", "feature")
+        self.git("rebase", "-q", "main")
+        self.gate()
+        proc = self.record_with("opus-next", "medium")
+        self.assertEqual(proc.returncode, 0, self.out_text(proc))
+        self.assertEqual(self.check().returncode, 0)
+
     def record_round(self, author: tuple, verifier: tuple, items: Optional[List[Dict[str, Any]]] = None) -> Any:
         doc = json.loads(self.findings_file(items, paths=["src/rate.py", "src/extra.py"]).read_text(encoding="utf-8"))
         doc["verifier"].update(model=verifier[0], tier="high")
@@ -777,6 +808,146 @@ class R4AutoRaiseTests(unittest.TestCase):
             ),
             ("gemini-4-neon", "high", False),
         )
+
+
+class D16StrengthApprovalTests(StrengthCase):
+    """D16-approved repository verifier_strength and model_order overrides (fail-closed otherwise)."""
+
+    def _override_profile(self, decision_id: Optional[str] = None, extra_line: str = "") -> str:
+        text = _profile_text("antigravity")
+        text = text.replace(
+            "model_order: gemini-4-hydrogen < gemini-4-carbon < gemini-4-neon",
+            "model_order: gemini-4-hydrogen < gemini-4-carbon < gemini-4-neon < gemini-5-nova",
+        )
+        text = text.replace(
+            "verifier_strength:\n",
+            "verifier_strength:\n  gemini-5-nova: {high: high, xhigh: high}\n" + extra_line,
+            1,
+        )
+        if decision_id:
+            text += f"\nverifier_strength_decision: {decision_id}\n"
+        return text
+
+    def _record_decision(
+        self,
+        statement: str,
+        *,
+        scope: Optional[List[str]] = None,
+        expires_at: Optional[str] = None,
+        supersedes: Optional[List[str]] = None,
+        offset_seconds: int = 0,
+    ) -> str:
+        now = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(seconds=offset_seconds)
+        draft: Dict[str, Any] = {
+            "statement": statement,
+            "scope": scope or [".verifyrig/profile.yaml"],
+            "source": {"kind": "human-cli", "ref": "test", "utterance": "Approve gemini-5-nova override"},
+        }
+        if expires_at is not None:
+            draft["expires_at"] = expires_at
+        if supersedes is not None:
+            draft["supersedes"] = supersedes
+        rec, _ = decisions.make_record(draft, now)
+        stored = decisions.append_record(self.root, rec)
+        return stored["id"]
+
+    def test_unapproved_new_model_is_refused_and_approved_d16_passes(self) -> None:
+        unapproved = self._override_profile()
+        doc = _doc(
+            "high",
+            {"model": "gemini-5-nova", "effort": "xhigh", "model_family": "gemini"},
+            {"model": "gemini-5-nova", "effort": "xhigh", "model_family": "gemini"},
+        )
+        out = self.problems(doc, unapproved)
+        self.assertEqual(len(out), 1, out)
+        self.assertIn("gemini-5-nova", out[0])
+
+        digest = profiles.strength_override_digest(profiles.parse(unapproved))
+        dec_id = self._record_decision(
+            f"Approve gemini-5-nova high/xhigh in .verifyrig/profile.yaml strength_sha256:{digest}"
+        )
+        approved = self._override_profile(decision_id=dec_id)
+        self.assertEqual(self.problems(doc, approved), [])
+
+        # R4 ordering also uses the approved repo model_order (gemini-4-neon < gemini-5-nova)
+        weaker_verifier = _doc(
+            "high",
+            {"model": "gemini-4-neon", "effort": "xhigh", "model_family": "gemini"},
+            {"model": "gemini-5-nova", "effort": "xhigh", "model_family": "gemini"},
+        )
+        r4_out = self.problems(weaker_verifier, approved)
+        self.assertEqual(len(r4_out), 1, r4_out)
+        self.assertIn("below the author gemini-5-nova/xhigh", r4_out[0])
+
+    def test_tampering_wrong_scope_expired_superseded_or_corrupt_store_refuses(self) -> None:
+        base_profile = self._override_profile()
+        digest = profiles.strength_override_digest(profiles.parse(base_profile))
+        dec_id = self._record_decision(f"Approve override strength_sha256:{digest}")
+
+        # 1. Tampering with profile after approval changes strength_sha256 -> refused
+        tampered = self._override_profile(decision_id=dec_id, extra_line="  rogue-model: {high: high}\n")
+        doc = _doc("high", {"model": "gemini-5-nova", "effort": "xhigh", "model_family": "gemini"})
+        out = self.problems(doc, tampered)
+        self.assertTrue(out and "does not bind strength_sha256:" in out[0], out)
+
+        # 2. Wrong scope -> refused
+        wrong_scope_id = self._record_decision(
+            f"Approve wrong scope strength_sha256:{digest}", scope=["src/**"], offset_seconds=1
+        )
+        out = self.problems(doc, self._override_profile(decision_id=wrong_scope_id))
+        self.assertTrue(out and "does not cover .verifyrig/profile.yaml" in out[0], out)
+
+        # 3. Expired decision -> refused
+        past = decisions.fmt_ts(datetime.now(timezone.utc).replace(microsecond=0) - timedelta(days=1))
+        # Ensure expires_at > created_at by putting created_at 2 days ago
+        old_now = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(days=2)
+        exp_draft = {
+            "statement": f"Expired override strength_sha256:{digest}",
+            "scope": [".verifyrig/profile.yaml"],
+            "source": {"kind": "human-cli", "ref": "test", "utterance": "old approval"},
+            "expires_at": past,
+        }
+        exp_rec, _ = decisions.make_record(exp_draft, old_now)
+        exp_id = decisions.append_record(self.root, exp_rec)["id"]
+        out = self.problems(doc, self._override_profile(decision_id=exp_id))
+        self.assertTrue(out and "expired" in out[0], out)
+
+        # 4. Superseded decision -> refused
+        sup_id = self._record_decision(
+            f"Supersede dec_id strength_sha256:{digest}", supersedes=[dec_id], offset_seconds=2
+        )
+        self.assertNotEqual(sup_id, dec_id)
+        out = self.problems(doc, self._override_profile(decision_id=dec_id))
+        self.assertTrue(out and "superseded" in out[0], out)
+
+        # 5. Corrupted decisions store -> fail-closed refused
+        (self.root / ".verifyrig" / "decisions.jsonl").write_text("{corrupt\n", encoding="utf-8")
+        out = self.problems(doc, self._override_profile(decision_id=sup_id))
+        self.assertTrue(out and "cannot be verified" in out[0], out)
+
+    def test_runner_r4_auto_raise_uses_d16_approved_model(self) -> None:
+        base_profile = self._override_profile()
+        digest = profiles.strength_override_digest(profiles.parse(base_profile))
+        dec_id = self._record_decision(f"Approve nova for R4 strength_sha256:{digest}")
+        self.install(self._override_profile(decision_id=dec_id))
+
+        rcfg = runner.RunnerConfig(
+            tool="antigravity", argv=["agy"], extract="agy-json", model_family="gemini", effort_from_slug=True
+        )
+        binding = patchid.Binding("range", "main", "a" * 40, "b" * 40, "c" * 40, "d" * 40, "e" * 40)
+        with mock.patch.object(verdict, "current_branch", return_value="feature"), mock.patch.object(
+            verdict, "earlier_authors", return_value=[]
+        ):
+            raised = runner._maybe_raise_r4_launch(
+                self.root,
+                binding,
+                rcfg,
+                {"model": "gemini-5-nova", "effort": "xhigh", "model_family": "gemini"},
+                "gemini-4-neon",
+                "high",
+                True,
+            )
+        self.assertEqual(raised, ("gemini-5-nova", "xhigh", True))
 
 
 if __name__ == "__main__":

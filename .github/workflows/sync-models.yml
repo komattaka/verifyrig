@@ -1,0 +1,49 @@
+name: Sync Model Catalog (Weekly Draft PR)
+
+on:
+  schedule:
+    - cron: "0 0 * * 1"
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  sync-models:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Fetch model catalog snapshot (zero dependencies)
+        id: sync
+        run: python scripts/sync_models.py --source openrouter --mode kit-sync --snapshot docs/model-catalog.json --report-out model-sync-report.md
+
+      - name: Create or update Draft PR when catalog changed
+        if: steps.sync.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          BRANCH="chore/sync-models"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          git add docs/model-catalog.json
+          if git diff --cached --quiet; then
+            echo "No staged changes in docs/model-catalog.json"
+            exit 0
+          fi
+          git commit -m "chore(catalog): sync model catalog snapshot"
+          git push --force-with-lease origin "$BRANCH"
+          EXISTING=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
+          if [ -n "$EXISTING" ]; then
+            gh pr edit "$EXISTING" --body-file model-sync-report.md
+          else
+            gh pr create --draft --base main --head "$BRANCH" --title "chore(catalog): weekly model catalog sync" --body-file model-sync-report.md
+          fi

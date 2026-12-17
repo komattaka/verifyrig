@@ -499,13 +499,15 @@ def _maybe_raise_r4_launch(
         return base_model, base_effort, False
     if not kit.verifier_strength or not kit.model_order or not kit.effort_order:
         return base_model, base_effort, False
-    if profiles.override_problems(repo_profile, kit):
+    if profiles.override_problems(repo_profile, kit, repo_root=root):
         return base_model, base_effort, False
-    table = profiles.effective_strength(repo_profile, kit)
+    approved = bool(repo_profile.verifier_strength_decision)
+    eff_kit = profiles.effective_profile(repo_profile, kit, approved=approved)
+    table = eff_kit.verifier_strength or {}
     earlier = verdict.earlier_authors(root, verdict.current_branch(root), binding.patch_id)
     r4_authors: List[Dict[str, Any]] = [author] + (list(earlier) if isinstance(earlier, list) else [])
     return resolve_r4_launch(
-        kit,
+        eff_kit,
         table,
         base_model,
         base_effort,

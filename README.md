@@ -6,7 +6,7 @@
 [![CI](https://github.com/komattaka/verifyrig/actions/workflows/ci.yml/badge.svg)](https://github.com/komattaka/verifyrig/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-Current version: **v0.8.0** (SemVer — v0.5 core + v0.6 benchmark harness + v0.7 measured routing steps 1–3; see [CHANGELOG.md](CHANGELOG.md)).
+Current version: **v0.8.1** (SemVer — v0.5 core + v0.6 benchmark harness + v0.7 measured routing steps 1–3 + D16 model overrides; see [CHANGELOG.md](CHANGELOG.md)).
 Design docs: [v0.5 fusion](docs/design/v0.5-fusion.md) | [v0.6 benchmark](docs/design/v0.6-benchmark.md) | [v0.7 measured routing](docs/design/v0.7-measured-routing.md).
 One-page design overview: [English](docs/design-overview.md) / [日本語](docs/design-overview.ja.md).
 
@@ -91,6 +91,7 @@ python3 scripts/init_project.py --target /path/to/your-repo --profile generic --
      | `grok-build` (alias `cursor`) | Grok Build (formerly Cursor) | `.agents/skills` *(or `.grok/skills`)* | [profiles/grok-build.yaml](profiles/grok-build.yaml) |
 
    - Use `python3 templates/install_into_repo.py --target /path/to/your-repo --profile <name>` directly for non-interactive upgrades/syncs (installing `.verifyrig/profile.yaml` inheriting strength maps from `.verifyrig/profiles/<harness>.yaml`; pass `--preserve-profile` on upgrades to keep repo-specific `tiers`/`cross_family` edits while syncing kit defaults), or add your own `profiles/<tool>.yaml` defining the 4 abstract roles, the `light`/`standard`/`high` `tiers`, `cross_family` and `orchestration: native` (read by the core with a strict YAML subset, `scripts/verifyrig/miniyaml.py`).
+   - Need a brand-new model locally without waiting for a kit update? Run `python3 .verifyrig/scripts/sync_models.py --mode d16-draft --model <base> --rank <tier> --efforts low,medium,high --out-draft draft.json`, confirm it at a terminal with `vr decision add --from draft.json`, and paste the returned ID into `verifier_strength_decision` in `.verifyrig/profile.yaml` (kit-side weekly catalog checks run via [sync_models.py](scripts/sync_models.py) and Draft PRs).
    - `gates.json` keeps the portable token `python` (or `python3`) as the first element of a command; `quality_gate.py` maps it to the interpreter running the gate (`sys.executable`), so the same file works on macOS, Linux and Windows.
    - `scripts/run_replay.py` runs `--agent-cmd` / `--verify-cmd` strings through the OS shell (`sh` on macOS/Linux, `cmd.exe` on Windows), so write them in that shell's syntax.
    - Add `--skills-dir .agents/skills` (the neutral default; or `.claude/skills`, `.grok/skills`) to mirror portable skills with rewritten links while preserving existing domain skills.

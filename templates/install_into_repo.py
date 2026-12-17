@@ -22,7 +22,7 @@ from pathlib import Path
 
 MANAGED_DIRS = ("profiles", "principles", "playbooks", "skills", "templates", "schemas", "adapters")
 PROFILE_ALIASES = {"cursor": "grok-build"}  # Grok Build was Cursor (design v0.5 D6)
-HELPER_SCRIPTS = ("preflight.py", "run_replay.py", "replay_report.py", "vr.py")
+HELPER_SCRIPTS = ("preflight.py", "run_replay.py", "replay_report.py", "sync_models.py", "vr.py")
 CORE_PACKAGE = "verifyrig"  # scripts/verifyrig/ -> .verifyrig/scripts/verifyrig/
 EXISTING_GATE_CANDIDATES = (
     "services/eval/scripts/quality_gate.py",

@@ -1,7 +1,7 @@
 ---
 audience: readers who want a short picture of verifyrig's design
 read_when: you need the overall shape of the v0.5 design (details are in docs/design/v0.5-fusion.md)
-status: core design overview (v0.8.0 ships v0.5 core + v0.6 benchmark + v0.7 routing steps 1–3; parts marked "planned" remain future work)
+status: core design overview (v0.8.1 ships v0.5 core + v0.6 benchmark + v0.7 routing steps 1–3; parts marked "planned" remain future work)
 ---
 
 # verifyrig v0.5 design overview
