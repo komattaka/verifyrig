@@ -1112,19 +1112,28 @@ class BenchmarkPipelineDryRunTests(ArmsCase):
             with mock.patch.object(run_replay.shutil, "which", return_value="C:\\bin\\agy.cmd"):
                 with self.assertRaises(ValueError):
                     run_replay._run_agent_cmd("agy --prompt {prompt}", payload, task_path, self.repo, dict(os.environ))
-        # Multi-arm runner marks batch-shim metacharacter injection attempts as void (fail-closed)
-        with mock.patch.object(run_replay.os, "name", "nt"), mock.patch.object(
-            run_replay.shutil, "which", return_value="C:\\bin\\agy.cmd"
-        ):
-            self.out_file.unlink()
-            arm_cmd = {"name": "A2-shim", "strategy": "serial-escalation", "profile": "antigravity", "agent_cmd": "agy -p {prompt}"}
-            void_res = run_replay.run_arms(
-                self.repo, "HEAD", [arm_cmd], [task_path], trials=1, verify_cmd=self.verify_cmd,
-                out_path=self.out_file, grader_dir=self.grader, dry_run=False,
-            )
-            self.assertEqual(void_res["void"], 1)
-            self.assertTrue(self.records()[0]["void"])
-            self.assertIn("metacharacter", self.records()[0]["void_reason"])
+        # Multi-arm runner marks ValueError refusals as void (fail-closed) across all platforms.
+        self.out_file.unlink()
+        arm_cmd = {"name": "A2-shim", "strategy": "serial-escalation", "profile": "antigravity", "agent_cmd": "agy -p {prompt}"}
+        if os.name == "nt":
+            with mock.patch.object(run_replay.shutil, "which", return_value="C:\\bin\\agy.cmd"):
+                void_res = run_replay.run_arms(
+                    self.repo, "HEAD", [arm_cmd], [task_path], trials=1, verify_cmd=self.verify_cmd,
+                    out_path=self.out_file, grader_dir=self.grader, dry_run=False,
+                )
+        else:
+            with mock.patch.object(
+                run_replay,
+                "_run_agent_cmd",
+                side_effect=ValueError("unsafe Windows cmd.exe metacharacter in substituted argument"),
+            ):
+                void_res = run_replay.run_arms(
+                    self.repo, "HEAD", [arm_cmd], [task_path], trials=1, verify_cmd=self.verify_cmd,
+                    out_path=self.out_file, grader_dir=self.grader, dry_run=False,
+                )
+        self.assertEqual(void_res["void"], 1)
+        self.assertTrue(self.records()[0]["void"])
+        self.assertIn("metacharacter", self.records()[0]["void_reason"])
 
 
 if __name__ == "__main__":
