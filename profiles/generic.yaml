@@ -19,17 +19,18 @@ tiers:  # ordered low -> high; names fixed by the kit
 model_order: default
 effort_order: low < medium < high < xhigh < max
 verifier_strength:
-  default: {low: light, medium: standard, high: high}
+  default: {low: light, medium: standard, high: high, xhigh: high, max: high}
   # other families' tier models (R5)
   haiku: {low: light}
   sonnet: {medium: standard}
-  opus: {high: high}
+  opus: {high: high, xhigh: high, max: high}
   gpt-6-luna: {low: light}
   gpt-6.2-sol: {medium: standard}
-  gpt-6.2-astra: {high: high}
+  gpt-6.2-astra: {high: high, xhigh: high}
   gemini-4-hydrogen-low: {low: light}
   gemini-4-neon-medium: {medium: standard}
   gemini-4-neon-high: {high: high}
+  gemini-4-neon-xhigh: {high: high, xhigh: high}
 
 roles:
   reasoning:

@@ -214,6 +214,49 @@ class StrengthRankTests(StrengthCase):
                 self.assertEqual(len(out), 1, out)
                 self.assertIn("verifier strength cannot be checked", out[0])
 
+    def test_antigravity_xhigh_models_and_r4_ordering(self) -> None:
+        agy = _profile_text("antigravity")
+        # gemini-4-neon-xhigh/xhigh passes high against gemini-4-neon-xhigh/xhigh and earlier gemini-4-neon-xhigh/high
+        ok = _doc(
+            "high",
+            {"model": "gemini-4-neon-xhigh", "effort": "xhigh", "model_family": "gemini"},
+            {"model": "gemini-4-neon-xhigh", "effort": "xhigh", "model_family": "gemini"},
+        )
+        ok["earlier_authors"] = [{"model": "gemini-4-neon-xhigh", "effort": "high", "model_family": "gemini"}]
+        self.assertEqual(self.problems(ok, agy), [])
+
+        # gemini-4-neon-high/high is below gemini-4-neon-xhigh/xhigh under R4
+        weaker_verifier = _doc(
+            "high",
+            {"model": "gemini-4-neon-high", "effort": "high", "model_family": "gemini"},
+            {"model": "gemini-4-neon-xhigh", "effort": "xhigh", "model_family": "gemini"},
+        )
+        out = self.problems(weaker_verifier, agy)
+        self.assertEqual(len(out), 1, out)
+        self.assertIn("below the author gemini-4-neon-xhigh/xhigh", out[0])
+
+        # gemini-4-hydrogen-xhigh/xhigh is mapped at `light` and refused at `standard`
+        light_only = _doc("standard", {"model": "gemini-4-hydrogen-xhigh", "effort": "xhigh", "model_family": "gemini"})
+        out = self.problems(light_only, agy)
+        self.assertEqual(len(out), 1, out)
+        self.assertIn("gemini-4-hydrogen-xhigh/xhigh is strength light, below the required tier standard", out[0])
+
+        # Cross-family under claude-code: gemini-4-neon-xhigh/xhigh passes against opus/xhigh; neon-high/high fails R4 effort
+        cross_ok = _doc(
+            "high",
+            {"model": "gemini-4-neon-xhigh", "effort": "xhigh", "model_family": "gemini"},
+            {"model": "opus", "effort": "xhigh", "model_family": "claude"},
+        )
+        self.assertEqual(self.problems(cross_ok), [])
+        cross_weak = _doc(
+            "high",
+            {"model": "gemini-4-neon-high", "effort": "high", "model_family": "gemini"},
+            {"model": "opus", "effort": "xhigh", "model_family": "claude"},
+        )
+        cross_out = self.problems(cross_weak)
+        self.assertEqual(len(cross_out), 1, cross_out)
+        self.assertIn("verifier effort high is below the author effort xhigh", cross_out[0])
+
 
 def _doc_for_compute(doc: Dict[str, Any]) -> Dict[str, Any]:
     """A full document for ``verdict.compute`` (everything else clean) carrying this verifier and author."""

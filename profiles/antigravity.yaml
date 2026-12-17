@@ -3,6 +3,7 @@
 # may decompose work natively; its planner reviewing its executor is never the verifier (D8).
 # Model names are `agy models` slugs (agy 1.5.4, 2026-12-04); the headless runner passes them to
 # `agy --model` and an unknown slug fails the run (INCONCLUSIVE), so set the ones your account offers.
+# `gemini-4-neon-xhigh` is mapped so repos authoring at `xhigh` can set `tiers.high: {model: gemini-4-neon-xhigh, effort: xhigh}`.
 harness: antigravity
 orchestration: native
 
@@ -18,19 +19,27 @@ tiers:  # ordered low -> high; names fixed by the kit
 # Other families are listed so a cross-family verifier (R5) can be compared. A repository's
 # .verifyrig/profile.yaml may only lower a rank here: adding an entry or raising a rank is a
 # verifier change (trace-eval Mode B and a decision) and `vr verdict check` refuses it.
-model_order: gemini-4-hydrogen-low < gemini-4-neon-medium < gemini-4-neon-high
+model_order: gemini-4-hydrogen-low < gemini-4-hydrogen-medium < gemini-4-hydrogen-high < gemini-4-hydrogen-xhigh < gemini-4-carbon-low < gemini-4-carbon-medium < gemini-4-carbon-high < gemini-4-neon-low < gemini-4-neon-medium < gemini-4-neon-high < gemini-4-neon-xhigh
 effort_order: low < medium < high < xhigh < max
 verifier_strength:
   gemini-4-hydrogen-low: {low: light}
+  gemini-4-hydrogen-medium: {medium: light}
+  gemini-4-hydrogen-high: {high: light}
+  gemini-4-hydrogen-xhigh: {xhigh: light}
+  gemini-4-carbon-low: {low: standard}
+  gemini-4-carbon-medium: {medium: standard}
+  gemini-4-carbon-high: {high: high}
+  gemini-4-neon-low: {low: standard}
   gemini-4-neon-medium: {medium: standard}
   gemini-4-neon-high: {high: high}
+  gemini-4-neon-xhigh: {high: high, xhigh: high}
   # other families' tier models (R5)
   haiku: {low: light}
   sonnet: {medium: standard}
-  opus: {high: high}
+  opus: {high: high, xhigh: high, max: high}
   gpt-6-luna: {low: light}
   gpt-6.2-sol: {medium: standard}
-  gpt-6.2-astra: {high: high}
+  gpt-6.2-astra: {high: high, xhigh: high}
 
 roles:
   reasoning:

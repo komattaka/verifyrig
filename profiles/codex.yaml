@@ -28,10 +28,11 @@ verifier_strength:
   # other families' tier models (R5)
   haiku: {low: light}
   sonnet: {medium: standard}
-  opus: {high: high}
+  opus: {high: high, xhigh: high, max: high}
   gemini-4-hydrogen-low: {low: light}
   gemini-4-neon-medium: {medium: standard}
   gemini-4-neon-high: {high: high}
+  gemini-4-neon-xhigh: {high: high, xhigh: high}
 
 roles:
   reasoning:
