@@ -186,6 +186,75 @@ class SyncModelsTests(unittest.TestCase):
                 pass
             self.assertEqual(verdict.strength_problems(repo, check_doc), [])
 
+    def test_kit_sync_six_decimal_price_is_idempotent_across_reruns(self) -> None:
+        fixture = {
+            "data": [
+                {
+                    "id": "google/gemini-4-precision",
+                    "name": "Precision",
+                    "pricing": {"prompt": "0.00000012345", "completion": "0.00000098765"},
+                    "supported_parameters": ["reasoning"],
+                }
+            ]
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            feed = root / "feed.json"
+            feed.write_text(json.dumps(fixture), encoding="utf-8")
+            snap = root / "catalog.json"
+            gh1 = root / "gh1.txt"
+            gh2 = root / "gh2.txt"
+            self.assertEqual(sync_models.main(["--source", "json", "--input", str(feed), "--mode", "kit-sync", "--snapshot", str(snap), "--github-output", str(gh1)]), 0)
+            self.assertIn("changed=true", gh1.read_text(encoding="utf-8"))
+            self.assertEqual(sync_models.main(["--source", "json", "--input", str(feed), "--mode", "kit-sync", "--snapshot", str(snap), "--github-output", str(gh2)]), 0)
+            gh2_text = gh2.read_text(encoding="utf-8")
+            self.assertIn("changed=false", gh2_text)
+            self.assertIn("updated=0", gh2_text)
+
+    def test_benchmark_zero_preserved_and_non_finite_rejected(self) -> None:
+        bmap = sync_models._extract_benchmark_map({
+            "data": [
+                {"model_id": "m/zero", "scores": {"coding_index": 0.0, "coding_score": 88.5, "agentic_index": 0, "intelligence_index": "inf"}}
+            ]
+        })
+        self.assertEqual(bmap["m/zero"]["coding_score"], 0.0)
+        self.assertEqual(bmap["m/zero"]["agentic_score"], 0.0)
+        self.assertIsNone(bmap["m/zero"]["intelligence_score"])
+        self.assertIsNone(sync_models._to_float("inf"))
+        self.assertIsNone(sync_models._to_float("-inf"))
+        self.assertIsNone(sync_models._to_float("nan"))
+
+    def test_catalog_efforts_type_and_bad_cli_cmd_fail_cleanly_with_exit_3(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for bad_eff in ("high", 123, ["high", 1]):
+                bad_file = root / "bad.json"
+                bad_file.write_text(json.dumps({"models": [{"id": "google/x", "efforts": bad_eff}]}), encoding="utf-8")
+                with self.assertRaises(sync_models.SyncError):
+                    sync_models.normalize_catalog_payload(json.loads(bad_file.read_text(encoding="utf-8")))
+                rc = sync_models.main(["--source", "json", "--input", str(bad_file)])
+                self.assertEqual(rc, 3)
+
+            rc_bad_cli = sync_models.main(["--source", "local-cli", "--cli-cmd", 'agy "unclosed'])
+            self.assertEqual(rc_bad_cli, 3)
+
+    def test_local_cli_resolves_executable_via_shutil_which(self) -> None:
+        from unittest import mock
+
+        captured: list[list[str]] = []
+
+        def fake_run(cmd, **_kwargs):
+            captured.append(list(cmd))
+            return subprocess.CompletedProcess(cmd, 0, stdout=SAMPLE_AGY_MODELS, stderr="")
+
+        with mock.patch.object(sync_models.shutil, "which", return_value="C:\\bin\\agy.CMD") as which_mock, mock.patch.object(
+            sync_models.subprocess, "run", side_effect=fake_run
+        ):
+            models = sync_models.fetch_models(sync_models._build_parser().parse_args(["--source", "local-cli", "--cli-cmd", "agy models"]))
+        which_mock.assert_called_once_with("agy")
+        self.assertEqual(captured, [["C:\\bin\\agy.CMD", "models"]])
+        self.assertTrue(any(m["id"] == "gemini-4-neon" for m in models))
+
 
 if __name__ == "__main__":
     unittest.main()

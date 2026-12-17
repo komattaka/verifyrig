@@ -683,7 +683,7 @@ def build_report(
             and not profiles.override_problems(repo_profile, raw_kit, repo_root=root)
         ):
             kit: Optional[profiles.Profile] = profiles.effective_profile(
-                repo_profile, raw_kit, approved=bool(repo_profile.verifier_strength_decision)
+                repo_profile, raw_kit, approved=profiles.has_approved_override(repo_profile, raw_kit, root)
             )
         else:
             kit = raw_kit

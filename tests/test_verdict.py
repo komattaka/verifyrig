@@ -19,7 +19,7 @@ KIT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(KIT_ROOT / "scripts"))
 sys.path.insert(0, str(KIT_ROOT / "templates"))
 
-from verifyrig import findings, jsonschema_lite, verdict  # noqa: E402
+from verifyrig import findings, jsonschema_lite, patchid, verdict  # noqa: E402
 from install_into_repo import install_into_repo  # noqa: E402
 
 VR = KIT_ROOT / "scripts" / "vr.py"
@@ -686,6 +686,73 @@ class PrepareAndInstallTests(RepoCase):
         # The install touches hub files (AGENTS.md), so the required tier is standard: PASS with a standard verifier.
         self.assertEqual(proc.returncode, 0, self.out_text(proc))
         self.assertEqual(self.git("status", "--porcelain", "--", ".verifyrig/verdicts", ".verifyrig/run"), "")
+
+    def test_trunk_advance_scopes_round_while_feature_rebase_preserves_ladder(self) -> None:
+        # Simulate trunk development on main against origin/main
+        remote = self.root / "origin.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True, capture_output=True)
+        self.git("checkout", "-q", "main")
+        self.write(".verifyrig/.gitignore", b"run/\nverdicts/\ntelemetry/\n")
+        self.commit("ignore local verifyrig state")
+        self.git("remote", "add", "origin", str(remote))
+        self.git("push", "-q", "-u", "origin", "main")
+
+        # 1. Fail on main at origin/main = sha1
+        self.write("src/rate.py", b"def rate(x):\n    return round(x, 1)\n")
+        self.commit("trunk fail candidate")
+        self.gate("--base", "origin/main")
+        item = _finding(status="CONFIRMED", path="src/rate.py", line=2)
+        proc = self.record(self.findings_file([item]), "--base", "origin/main")
+        self.assertEqual(proc.returncode, 1, self.out_text(proc))
+        st1 = json.loads(self.vr("status", "--json", "--base", "origin/main").stdout.decode("utf-8"))
+        self.assertEqual(st1["failed_rounds"], 1)
+        self.assertEqual(len(st1["failed_verdicts"]), 1)
+        st1_txt = self.out_text(self.vr("status", "--base", "origin/main"))
+        self.assertIn("failed verdict(s):", st1_txt)
+
+        # 2. Advance origin/main to sha2 (same branch name `main` against `origin/main`):
+        # old sha1 FAIL must not pollute next push cycle on sha2.
+        self.git("push", "-q", "origin", "main")
+        self.write("src/rate.py", b"def rate(x):\n    return round(x, 3)\n")
+        self.commit("new trunk cycle")
+        st2 = json.loads(self.vr("status", "--json", "--base", "origin/main").stdout.decode("utf-8"))
+        self.assertEqual(st2["failed_rounds"], 0)
+        self.assertEqual(st2["round"], 1)
+
+        # 3. Current v0.8.2 verdict on sha2 verifies with scoped empty earlier_authors,
+        # and an authentic legacy v0.8.1 verdict (carrying pre-scope earlier_authors) also stays verifiable.
+        legacy_pid = patchid.compute(self.repo, base="origin/main")[0].patch_id
+        self.gate("--base", "origin/main")
+        p_rec = self.record(self.findings_file([_finding(status="CONFIRMED", path="src/rate.py", line=2)]), "--base", "origin/main")
+        self.assertEqual(p_rec.returncode, 1)
+        binding2 = patchid.compute(self.repo, base="origin/main")[0]
+        self.assertEqual(verdict.verify(self.repo, binding2).problems, [])
+        vpath = self.repo / ".verifyrig" / "verdicts" / f"{legacy_pid}.json"
+        vdoc = json.loads(vpath.read_text(encoding="utf-8"))
+        self.assertEqual(vdoc["earlier_authors"], [])
+        vdoc["kit_version"] = "0.8.1"
+        vdoc["earlier_authors"] = verdict.earlier_authors(self.repo, "main", legacy_pid, vdoc["created_at"])
+        self.assertEqual(len(vdoc["earlier_authors"]), 1)
+        vpath.write_text(json.dumps(vdoc, indent=2), encoding="utf-8")
+        self.assertEqual(verdict.verify(self.repo, binding2).problems, [])
+
+        # 4. Feature branch against origin/main MUST retain prior FAIL across rebases onto newer origin/main!
+        self.git("checkout", "-q", "-b", "feat/work", "origin/main")
+        self.write("src/feat.py", b"def f():\n    return 1\n")
+        self.commit("feat c1")
+        self.gate("--base", "origin/main")
+        f_fail = self.record(self.findings_file([_finding(status="CONFIRMED", path="src/feat.py", line=2)], paths=["src/feat.py"]), "--base", "origin/main")
+        self.assertEqual(f_fail.returncode, 1, self.out_text(f_fail))
+        # Advance origin/main and rebase feat/work
+        self.git("checkout", "-q", "main")
+        self.write("docs/up.md", b"upstream\n")
+        self.commit("upstream commit")
+        self.git("push", "-q", "origin", "main")
+        self.git("checkout", "-q", "feat/work")
+        self.git("rebase", "-q", "origin/main")
+        st_feat = json.loads(self.vr("status", "--json", "--base", "origin/main").stdout.decode("utf-8"))
+        self.assertEqual(st_feat["failed_rounds"], 1)
+        self.assertEqual(st_feat["round"], 2)
 
 
 if __name__ == "__main__":

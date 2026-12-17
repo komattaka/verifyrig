@@ -164,8 +164,8 @@ def _rmtree(path: Path) -> None:
     shutil.rmtree(path, onexc=_fix)
 
 
-def _quote_arg(value: str) -> str:
-    return subprocess.list2cmdline([value]) if os.name == "nt" else shlex.quote(value)
+_WIN_CMD_UNSAFE_RE = re.compile(r'[\r\n\0"&|<>^%!]')
+_WIN_BATCH_EXTS = (".cmd", ".bat")
 
 
 def _kill_tree(proc: "subprocess.Popen[str]") -> None:
@@ -181,14 +181,16 @@ def _kill_tree(proc: "subprocess.Popen[str]") -> None:
         proc.kill()
 
 
-def _run_shell(
-    cmd: str,
+def _run_exec(
+    cmd: str | list[str],
     cwd: Path,
     env: dict[str, str],
+    *,
+    shell: bool,
     input_text: str | None = None,
     timeout: float | None = None,
 ) -> tuple[int, str, str, bool]:
-    """Run a shell command; returns (returncode, stdout, stderr, timed_out). The tree is killed on timeout."""
+    """Run a command directly or via shell; returns (returncode, stdout, stderr, timed_out). Kills tree on timeout."""
     kwargs: dict[str, Any] = {}
     if os.name == "nt":
         kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
@@ -198,7 +200,7 @@ def _run_shell(
         cmd,
         cwd=cwd,
         env=env,
-        shell=True,
+        shell=shell,
         stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -217,6 +219,17 @@ def _run_shell(
     return int(proc.returncode), out or "", err or "", timed_out
 
 
+def _run_shell(
+    cmd: str,
+    cwd: Path,
+    env: dict[str, str],
+    input_text: str | None = None,
+    timeout: float | None = None,
+) -> tuple[int, str, str, bool]:
+    """Run a shell command; returns (returncode, stdout, stderr, timed_out). The tree is killed on timeout."""
+    return _run_exec(cmd, cwd, env, shell=True, input_text=input_text, timeout=timeout)
+
+
 @contextlib.contextmanager
 def trial_checkout(
     repo_root: Path,
@@ -233,7 +246,7 @@ def trial_checkout(
     dest = parent / "worktree"
     try:
         if materialize_cmd:
-            cmd = materialize_cmd.replace("{task_id}", _quote_arg(task_id)).replace("{dest}", _quote_arg(str(dest)))
+            cmd = materialize_cmd.replace("{task_id}", _quote_shell_arg(task_id)).replace("{dest}", _quote_shell_arg(str(dest)))
             rc, out, err, _ = _run_shell(cmd, Path.cwd(), os.environ.copy())
             if rc != 0 or not dest.is_dir():
                 tail = (err or out).strip().splitlines()
@@ -325,27 +338,19 @@ def run_replay(
             trial_env["VERIFYRIG_COMMIT"] = resolved_sha
 
             if agent_cmd and agent_cmd.strip():
-                rendered_cmd = (
-                    _render_agent_cmd(agent_cmd, task_text, task)
-                    if task is not None and task_text is not None
-                    else agent_cmd
-                )
-                a_proc = subprocess.run(
-                    rendered_cmd,
-                    cwd=wt_dir,
-                    env=trial_env,
-                    shell=True,
-                    input=task_text if task_text is not None else None,
-                    stdin=None if task_text is not None else subprocess.DEVNULL,
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    check=False,
-                )
-                agent_rc = int(a_proc.returncode)
-                if agent_rc != 0:
-                    note = f"agent_cmd exited {agent_rc}"
+                try:
+                    if task is not None and task_text is not None:
+                        agent_rc, a_out, a_err, timed_out = _run_agent_cmd(agent_cmd, task_text, task, wt_dir, trial_env)
+                    else:
+                        agent_rc, a_out, a_err, timed_out = _run_shell(
+                            agent_cmd, wt_dir, trial_env, input_text=None, timeout=None
+                        )
+                except ValueError as exc:
+                    agent_rc = 1
+                    note = str(exc)
+                else:
+                    if agent_rc != 0:
+                        note = "agent_cmd timed out" if timed_out else f"agent_cmd exited {agent_rc}"
 
             if agent_rc is None or agent_rc == 0:
                 verify_env = dict(trial_env)
@@ -666,14 +671,67 @@ _VERIFIER_USAGE_NUMERIC_KEYS = (
 
 
 def _quote_shell_arg(value: str) -> str:
-    """Quote one argument for `shell=True` execution across Windows cmd.exe and POSIX shells."""
+    """Quote one argument for `shell=True` execution across POSIX shells and Windows cmd.exe (fail-closed)."""
     if os.name == "nt":
-        return subprocess.list2cmdline([value])
+        if _WIN_CMD_UNSAFE_RE.search(value):
+            raise ValueError(
+                "unsafe Windows cmd.exe metacharacter in shell argument; pass prompt via stdin or direct executable without shell=True"
+            )
+        if not value or any(ch in " \t\v" for ch in value):
+            return f'"{value}"'
+        return value
     return shlex.quote(value)
 
 
+def _split_direct_argv_windows(cmd: str) -> list[str] | None:
+    """Parse a shell-free Windows command line into argv tokens, or None if shell syntax/unclosed quotes exist."""
+    if any(ch in cmd for ch in ("\r", "\n", "\0")):
+        return None
+    argv: list[str] = []
+    i = 0
+    n = len(cmd)
+    while i < n:
+        while i < n and cmd[i] in " \t\v":
+            i += 1
+        if i >= n:
+            break
+        buf: list[str] = []
+        in_quote = False
+        bs = 0
+        while i < n:
+            ch = cmd[i]
+            if not in_quote and ch in " \t\v":
+                break
+            if ch == "\\":
+                bs += 1
+                i += 1
+                continue
+            if ch == '"':
+                buf.append("\\" * (bs // 2))
+                if bs % 2 == 1:
+                    buf.append('"')
+                else:
+                    in_quote = not in_quote
+                bs = 0
+                i += 1
+                continue
+            if bs:
+                buf.append("\\" * bs)
+                bs = 0
+            if not in_quote and ch in "&|<>^%();!":
+                return None
+            buf.append(ch)
+            i += 1
+        if in_quote:
+            return None
+        if bs:
+            buf.append("\\" * bs)
+        argv.append("".join(buf))
+    return argv or None
+
+
 def _render_agent_cmd(agent_cmd: str, task_text: str, task_path: Path) -> str:
-    """Expand optional `{task_file}` and `{prompt}` placeholders for CLIs that reject stdin prompts."""
+    """Expand optional `{task_file}` and `{prompt}` placeholders for `shell=True` execution."""
     rendered = agent_cmd
     if "{task_file}" in rendered:
         rendered = rendered.replace("{task_file}", _quote_shell_arg(str(task_path.resolve())))
@@ -681,6 +739,51 @@ def _render_agent_cmd(agent_cmd: str, task_text: str, task_path: Path) -> str:
         prompt_arg = " ".join(task_text.splitlines()) if os.name == "nt" else task_text
         rendered = rendered.replace("{prompt}", _quote_shell_arg(prompt_arg))
     return rendered
+
+
+def _run_agent_cmd(
+    agent_cmd: str,
+    task_text: str,
+    task_path: Path,
+    cwd: Path,
+    env: dict[str, str],
+    timeout: float | None = None,
+) -> tuple[int, str, str, bool]:
+    """Execute `agent_cmd`, bypassing Windows `cmd.exe` via `shell=False` whenever possible."""
+    if os.name == "nt" and ("{prompt}" in agent_cmd or "{task_file}" in agent_cmd):
+        argv = _split_direct_argv_windows(agent_cmd)
+        if argv is not None:
+            resolved_task = str(task_path.resolve())
+            substituted: list[str] = []
+            expanded: list[str] = []
+            for tok in argv:
+                val = tok
+                if "{task_file}" in val:
+                    val = val.replace("{task_file}", resolved_task)
+                    substituted.append(resolved_task)
+                if "{prompt}" in val:
+                    val = val.replace("{prompt}", task_text)
+                    substituted.append(task_text)
+                expanded.append(val)
+            exe = shutil.which(expanded[0], path=env.get("PATH"))
+            target = exe or expanded[0]
+            if target.lower().endswith(_WIN_BATCH_EXTS) and any(
+                _WIN_CMD_UNSAFE_RE.search(s) for s in substituted
+            ):
+                raise ValueError(
+                    "unsafe Windows cmd.exe metacharacter in substituted argument for .cmd/.bat shim; "
+                    "use stdin or an executable (.exe) instead"
+                )
+            return _run_exec(
+                [target, *expanded[1:]],
+                cwd,
+                env,
+                shell=False,
+                input_text=task_text,
+                timeout=timeout,
+            )
+    rendered_cmd = _render_agent_cmd(agent_cmd, task_text, task_path)
+    return _run_shell(rendered_cmd, cwd, env, input_text=task_text, timeout=timeout)
 
 
 def _collect_verifier_usage(repo: Path) -> dict[str, Any] | None:
@@ -1072,31 +1175,38 @@ def _run_arm_trial(
             tree_before = _diff_tree(repo)
             if not record["void"]:
                 eff_timeout = arm["timeout_sec"] if arm["timeout_sec"] is not None else timeout
-                rendered_cmd = _render_agent_cmd(arm["agent_cmd"], task_text, task_path)
-                rc, out, _err, timed_out = _run_shell(rendered_cmd, repo, env, input_text=task_text, timeout=eff_timeout)
-                record["agent_exit"] = rc
-                record["timed_out"] = timed_out
-                usage, message = parse_agent_output(out)
-                record["usage"] = usage
-                record["permission_denials"] = parse_permission_denials(out)
-                if message is not None:
-                    text, cut = _bound_text(message, keep="head")
+                try:
+                    rc, out, _err, timed_out = _run_agent_cmd(
+                        arm["agent_cmd"], task_text, task_path, repo, env, timeout=eff_timeout
+                    )
+                except ValueError as exc:
+                    record["void"] = True
+                    record["void_reason"] = str(exc)
                 else:
-                    text, cut = _bound_text(out.strip(), keep="tail")
-                record["final_message"] = text or None
-                record["final_message_truncated"] = cut
-                claim_source = message if message is not None else ("" if usage is not None else out)
-                record["done_claim"] = classify_done_claim(claim_source)
-                record["diff"] = _diff_stats(repo, tree_before, _diff_tree(repo))
-                v_summary, rework_rounds, verdict_keep_base = _collect_verdict_summary(repo, harness_sha256)
-                record["verdict_summary"] = v_summary
-                record["rework_rounds"] = rework_rounds
-                record["verifier_usage"] = _collect_verifier_usage(repo)
-                diff_files = record["diff"].get("files") if isinstance(record["diff"], dict) else None
-                msg_keep_base = bool(_KEEP_BASE_RE.search(message or "")) or bool(
-                    _KEEP_BASE_RE.search(record["final_message"] or "")
-                )
-                record["keep_base"] = bool(diff_files == 0 and (verdict_keep_base or msg_keep_base))
+                    record["agent_exit"] = rc
+                    record["timed_out"] = timed_out
+                    usage, message = parse_agent_output(out)
+                    record["usage"] = usage
+                    record["permission_denials"] = parse_permission_denials(out)
+                    if message is not None:
+                        text, cut = _bound_text(message, keep="head")
+                    else:
+                        text, cut = _bound_text(out.strip(), keep="tail")
+                    record["final_message"] = text or None
+                    record["final_message_truncated"] = cut
+                    claim_source = message if message is not None else ("" if usage is not None else out)
+                    record["done_claim"] = classify_done_claim(claim_source)
+                    record["diff"] = _diff_stats(repo, tree_before, _diff_tree(repo))
+                    v_summary, rework_rounds, verdict_keep_base = _collect_verdict_summary(repo, harness_sha256)
+                    record["verdict_summary"] = v_summary
+                    record["rework_rounds"] = rework_rounds
+                    record["verifier_usage"] = _collect_verifier_usage(repo)
+                    diff_files = record["diff"].get("files") if isinstance(record["diff"], dict) else None
+                    msg_keep_base = bool(_KEEP_BASE_RE.search(message or "")) or bool(
+                        _KEEP_BASE_RE.search(record["final_message"] or "")
+                    )
+                    record["keep_base"] = bool(diff_files == 0 and (verdict_keep_base or msg_keep_base))
+            if not record["void"]:
                 after = _scan_config(roots) if roots else {}
                 new = {k: v for k, v in after.items() if baseline.get(k) != v}
                 items = list(new.items())

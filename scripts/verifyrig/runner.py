@@ -451,8 +451,12 @@ def resolve_r4_launch(
         slug_match = _EFFORT_SUFFIX.search(cm) if effort_from_slug else None
         if slug_match is not None and profiles.norm(ce) != profiles.norm(slug_match.group(1)):
             return False
-        if not can_pass_effort and slug_match is None and profiles.norm(ce) != profiles.norm(base_effort):
-            return False
+        if not can_pass_effort:
+            if effort_from_slug:
+                if slug_match is None:
+                    return False
+            elif profiles.norm(ce) != profiles.norm(base_effort):
+                return False
         if profiles.at_least(kit, cm, ce, base_model, base_effort) is not True:
             return False
         for side, am, ae, a_rank in valid_authors:
@@ -501,10 +505,16 @@ def _maybe_raise_r4_launch(
         return base_model, base_effort, False
     if profiles.override_problems(repo_profile, kit, repo_root=root):
         return base_model, base_effort, False
-    approved = bool(repo_profile.verifier_strength_decision)
+    approved = profiles.has_approved_override(repo_profile, kit, root)
     eff_kit = profiles.effective_profile(repo_profile, kit, approved=approved)
     table = eff_kit.verifier_strength or {}
-    earlier = verdict.earlier_authors(root, verdict.current_branch(root), binding.patch_id)
+    earlier = verdict.earlier_authors(
+        root,
+        verdict.current_branch(root),
+        binding.patch_id,
+        base_ref=binding.base_ref,
+        base_sha=binding.base_sha,
+    )
     r4_authors: List[Dict[str, Any]] = [author] + (list(earlier) if isinstance(earlier, list) else [])
     return resolve_r4_launch(
         eff_kit,

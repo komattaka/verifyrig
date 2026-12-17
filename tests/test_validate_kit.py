@@ -1021,6 +1021,24 @@ class VerifyRigTests(unittest.TestCase):
             self.assertFalse(ok, "Mutant (AGENTS.md == 90 lines) survived!")
             self.assertTrue(any("exceeds router budget" in e for e in errors), errors)
 
+    def test_kit_version_matches_changelog_and_replay_shell_quote_avoids_list2cmdline(self) -> None:
+        import re as _re
+        import ast as _ast
+        from verifyrig import KIT_VERSION
+
+        changelog = (KIT_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        m = _re.search(r"^##\s+\[([0-9]+\.[0-9]+\.[0-9]+)\]", changelog, _re.MULTILINE)
+        self.assertIsNotNone(m)
+        assert m is not None
+        self.assertEqual(m.group(1), KIT_VERSION)
+
+        src = (KIT_ROOT / "scripts" / "run_replay.py").read_text(encoding="utf-8")
+        tree = _ast.parse(src)
+        for node in tree.body:
+            if isinstance(node, _ast.FunctionDef) and node.name in ("_quote_shell_arg", "_quote_arg"):
+                seg = _ast.get_source_segment(src, node) or ""
+                self.assertNotIn("list2cmdline", seg)
+
 
 if __name__ == "__main__":
     unittest.main()

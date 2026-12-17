@@ -3,6 +3,22 @@
 All notable changes to **verifyrig** are documented in this file.
 The project adopts [Semantic Versioning](https://semver.org/) starting at `0.8.0`.
 
+## [0.8.2] - 2026-12-18
+
+### Security & Safety
+- **Windows `cmd.exe` injection guard in `scripts/run_replay.py`**: Bypassed `cmd.exe` via `shell=False` (`_run_agent_cmd` / `_split_direct_argv_windows`) for direct executables when expanding `{prompt}` / `{task_file}`, replaced `subprocess.list2cmdline` inside `_quote_shell_arg()` with fail-closed metacharacter rejection (`"&|<>^%!`), and blocked metacharacter expansion through `.cmd`/`.bat` shims.
+- **Verifier strength & routing safety fixes**:
+  - `runner.py` (`resolve_r4_launch`): Prevented R4 auto-raise from dropping to bare slugs when `effort_from_slug=True` and CLI `argv` lacks `{effort}` (avoiding `rec_effort=None` / `INCONCLUSIVE`).
+  - `profiles.py` (`has_approved_override`, `effective_profile`): Stopped failing open when no raise/order override exists with a corrupt/unknown `verifier_strength_decision`; switched `kit.tiers` / `kit.data` copies to `copy.deepcopy`.
+  - `routing_propose.py` (`validate_proposal_safety`): Canonicalized effort-suffixed slugs before equality comparison so `('gemini-4-neon-medium','medium') -> ('gemini-4-neon','medium')` no-ops are rejected.
+
+### Model Sync & Workflow Bugfixes
+- **`scripts/sync_models.py`**: Unified OpenRouter vs catalog snapshot price rounding to 6 decimals for `kit-sync` idempotency; preserved numeric `0`/`0.0` benchmark scores via `is not None`; rejected non-finite floats (`inf`/`-inf`) with `math.isfinite` and `allow_nan=False`; validated `models[].efforts` types as `SyncError` (exit 3); resolved `.cmd`/`.bat` shims via `shutil.which` for `--source local-cli`; handled malformed `--cli-cmd` quotes cleanly; aligned `User-Agent` to `KIT_VERSION`.
+- **`gates.py`**: Persisted full output of failing checks under `.verifyrig/run/<patch-id>/gate-*.log` (and `.verifyrig/run/fast/gate-*.log` for `--fast`) and printed head 10 + omitted count + tail 15 lines plus the log path.
+- **`hooks.py`**: Warned in `vr hooks install --chain` and `vr hooks status` when `pre-commit.local` invokes the same command already configured in `.verifyrig/gates.json` (`tier: fast`).
+- **`ladder.py`, `verdict.py`, `status.py`**: Scoped trunk/same-branch remote base (`main` vs `origin/main`) verdict history by `base.sha` across push cycles while retaining full branch history on feature branches across rebases; listed active failing verdicts in `vr status`.
+- **`routing.py` (`brief_area`)**: Restricted scope token extraction to valid path tokens so inline code expressions and CLI flags are excluded.
+
 ## [0.8.1] - 2026-12-17
 
 ### Changed & Added

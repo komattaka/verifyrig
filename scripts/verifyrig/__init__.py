@@ -3,4 +3,4 @@
 Entry point: ``scripts/vr.py`` (installed as ``.verifyrig/scripts/vr.py``).
 """
 
-KIT_VERSION = "0.8.1"
+KIT_VERSION = "0.8.2"

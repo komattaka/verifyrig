@@ -91,7 +91,10 @@ def validate_proposal_safety(
         return f"role {role!r} is outside author roles {list(routing.ROLES)} (NG1: verifier is out of routing reach)"
     if profiles.at_least(kit, proposed[0], proposed[1], current[0], current[1]) is not True:
         return f"proposed {(proposed[0], proposed[1])} lowers or is unordered against {(current[0], current[1])} (NG1)"
-    if (profiles.norm(proposed[0]), profiles.norm(proposed[1])) == (profiles.norm(current[0]), profiles.norm(current[1])):
+    models = [profiles.norm(m) for m in kit.model_order or []]
+    cur_model = profiles.canonical_model(current[0], current[1], models) or profiles.norm(current[0])
+    prop_model = profiles.canonical_model(proposed[0], proposed[1], models) or profiles.norm(proposed[0])
+    if (prop_model, profiles.norm(proposed[1])) == (cur_model, profiles.norm(current[1])):
         return "proposed model/effort equals current assignment"
     return None
 
@@ -134,7 +137,7 @@ def build_proposals(
             and not profiles.override_problems(repo_profile, raw_kit, repo_root=root)
         ):
             kit: Optional[profiles.Profile] = profiles.effective_profile(
-                repo_profile, raw_kit, approved=bool(repo_profile.verifier_strength_decision)
+                repo_profile, raw_kit, approved=profiles.has_approved_override(repo_profile, raw_kit, root)
             )
         else:
             kit = raw_kit

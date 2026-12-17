@@ -231,6 +231,20 @@ def change_id_for(brief: str, base_sha: Optional[str]) -> str:
 
 _SCOPE_LINE = re.compile(r"^\W*scope\W*:\s*(.+)$", re.IGNORECASE | re.MULTILINE)
 _CLASS_LINE = re.compile(r"^\W*task[_ ]class\W*:\s*([A-Za-z]+)", re.IGNORECASE | re.MULTILINE)
+_SCOPE_PATH_TOKEN = re.compile(r"^[A-Za-z0-9_.\-*]+(?:/[A-Za-z0-9_.\-*]+)*/?\Z")
+
+
+def _scope_top(raw: str) -> Optional[str]:
+    cleaned = raw.strip().rstrip(",;")
+    if not cleaned or cleaned.startswith("-"):
+        return None
+    path = findings.normalize_path(cleaned)
+    if not path or not _SCOPE_PATH_TOKEN.match(path):
+        return None
+    top = path.split("/", 1)[0]
+    if not top or top in (".", "..", "*"):
+        return None
+    return top
 
 
 def brief_area(brief: str) -> List[str]:
@@ -239,12 +253,11 @@ def brief_area(brief: str) -> List[str]:
     if not match:
         return ["unknown"]
     text = match.group(1)
-    tokens = re.findall(r"`([^`]+)`", text) or re.findall(r"[^\s,;]+/[^\s,;]*", text)
-    tops = set()
-    for token in tokens:
-        path = findings.normalize_path(token.strip())
-        if path and re.match(r"^[A-Za-z0-9_.\-][A-Za-z0-9_.\-*]*", path):
-            tops.add(path.split("/")[0])
+    backticked = re.findall(r"`([^`]+)`", text)
+    slash_paths = re.findall(r"[^\s,;]+/[^\s,;]*", text)
+    tops = {t for tok in backticked if (t := _scope_top(tok)) is not None}
+    if not tops:
+        tops = {t for tok in slash_paths if (t := _scope_top(tok)) is not None}
     return sorted(tops)[:20] or ["unknown"]
 
 

@@ -140,6 +140,26 @@ class AssignTests(RoutingCase):
         }
         self.assertEqual(routing.validate_record(legacy_assign, schema), [])
 
+    def test_brief_area_ignores_code_expressions_and_flags(self) -> None:
+        noisy = (
+            "# Brief\n"
+            '- **Goal**: test filter\n'
+            '- **Scope**: `allow_spinning="0"`, `max_abs_diff = 0.00e+00`, `--fast`, `.`, `src/rate.py`, `tests/`\n'
+        )
+        self.assertEqual(routing.brief_area(noisy), ["src", "tests"])
+        expr_only = (
+            "# Brief\n"
+            '- **Goal**: test fallback\n'
+            '- **Scope**: `allow_spinning="0"`, `max_abs_diff = 0.00e+00`\n'
+        )
+        self.assertEqual(routing.brief_area(expr_only), ["unknown"])
+        mixed_fallback = (
+            "# Brief\n"
+            '- **Goal**: test slash fallback\n'
+            '- **Scope**: `allow_spinning="0"` in frontend/app.tsx\n'
+        )
+        self.assertEqual(routing.brief_area(mixed_fallback), ["frontend"])
+
 
 class RoundTests(RoutingCase):
     def test_a_recorded_verdict_appends_a_round_line_bound_to_the_assignment(self) -> None:

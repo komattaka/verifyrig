@@ -949,6 +949,75 @@ class D16StrengthApprovalTests(StrengthCase):
             )
         self.assertEqual(raised, ("gemini-5-nova", "xhigh", True))
 
+    def test_r4_launch_does_not_drop_slug_effort_when_cli_lacks_effort_flag(self) -> None:
+        kit_suffixed = profiles.Profile(
+            "antigravity",
+            {"light": {"model": "gemini-4-hydrogen", "effort": "low"}},
+            False,
+            None,
+            {},
+            ["gemini-4-carbon-high", "gemini-4-neon-high"],
+            ["low", "medium", "high", "xhigh"],
+            {
+                "gemini-4-carbon-high": {"high": "high"},
+                "gemini-4-neon-high": {"high": "high"},
+            },
+        )
+        m, e, raised = runner.resolve_r4_launch(
+            kit_suffixed,
+            kit_suffixed.verifier_strength or {},
+            "gemini-4-carbon-high",
+            "high",
+            [{"model": "gemini-4-neon-high", "effort": "high", "model_family": "gemini"}],
+            "gemini",
+            effort_from_slug=True,
+            can_pass_effort=False,
+        )
+        self.assertEqual((m, e, raised), ("gemini-4-neon-high", "high", True))
+
+        kit_bare = profiles.Profile(
+            "antigravity",
+            {"light": {"model": "gemini-4-hydrogen", "effort": "low"}},
+            False,
+            None,
+            {},
+            ["gemini-4-carbon-high", "gemini-4-neon"],
+            ["low", "medium", "high", "xhigh"],
+            {
+                "gemini-4-carbon-high": {"high": "high"},
+                "gemini-4-neon": {"high": "high"},
+            },
+        )
+        m2, e2, raised2 = runner.resolve_r4_launch(
+            kit_bare,
+            kit_bare.verifier_strength or {},
+            "gemini-4-carbon-high",
+            "high",
+            [{"model": "gemini-4-neon", "effort": "high", "model_family": "gemini"}],
+            "gemini",
+            effort_from_slug=True,
+            can_pass_effort=False,
+        )
+        self.assertEqual((m2, e2, raised2), ("gemini-4-carbon-high", "high", False))
+
+    def test_has_approved_override_fails_closed_without_override_and_corrupt_store(self) -> None:
+        self.install(_profile_text("antigravity") + "\nverifier_strength_decision: 20260101T000000Z-deadbeef\n")
+        (self.root / ".verifyrig" / "decisions.jsonl").write_text("{corrupt\n", encoding="utf-8")
+        repo_prof = profiles.load(self.root)
+        kit = profiles.load_kit_default("antigravity")
+        self.assertIsNotNone(repo_prof)
+        assert repo_prof is not None
+        self.assertFalse(profiles.has_approved_override(repo_prof, kit, self.root))
+
+    def test_effective_profile_deep_copies_kit_dicts(self) -> None:
+        kit = profiles.load_kit_default("antigravity")
+        orig_high_model = kit.tiers["high"]["model"]
+        eff = profiles.effective_profile(None, kit, approved=False)
+        eff.tiers["high"]["model"] = "mutated-model"
+        eff.data["mutated_key"] = "oops"
+        self.assertEqual(kit.tiers["high"]["model"], orig_high_model)
+        self.assertNotIn("mutated_key", kit.data)
+
 
 if __name__ == "__main__":
     unittest.main()

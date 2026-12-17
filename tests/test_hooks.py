@@ -504,6 +504,36 @@ class WorseTests(unittest.TestCase):
         self.assertEqual(hooks.worse(0, 7), 7)
 
 
+class ChainedOverlapTests(HookRepoCase):
+    def test_install_and_status_warn_on_chained_fast_gate_overlap(self) -> None:
+        self.write("scripts/check.py", b"print('ok')\n")
+        self.write_gates(
+            quality_gate_commands=[{"command": ["python", "scripts/check.py"], "tier": "fast"}],
+        )
+        self.commit("add fast gate command")
+        pc = self.hooks_dir() / "pre-commit"
+        pc.parent.mkdir(parents=True, exist_ok=True)
+        pc.write_text("#!/bin/sh\npython scripts/check.py\n", encoding="utf-8")
+        if not IS_WINDOWS:
+            pc.chmod(0o755)
+
+        inst_out = self.ok(self.vr("hooks", "install", "--pre-commit", "--chain"))
+        self.assertIn("warning: pre-commit.local and .verifyrig/gates.json (tier: fast)", inst_out)
+        self.assertIn("scripts/check.py", inst_out)
+
+        status_out = self.ok(self.vr("hooks", "status"))
+        self.assertIn("warning: pre-commit.local and .verifyrig/gates.json (tier: fast)", status_out)
+
+        # Also detects pre_commit_commands fast entries.
+        self.write_gates(pre_commit_commands=[["python", "scripts/check.py"]])
+        self.assertIn("warning: pre-commit.local", self.ok(self.vr("hooks", "status")))
+
+        # Removing the duplicate line clears the warning.
+        (self.hooks_dir() / "pre-commit.local").write_text("#!/bin/sh\necho only-other-hook\n", encoding="utf-8")
+        status_clean = self.ok(self.vr("hooks", "status"))
+        self.assertNotIn("warning: pre-commit.local", status_clean)
+
+
 # --------------------------------------------------------------------------- Windows: no bash on PATH
 
 

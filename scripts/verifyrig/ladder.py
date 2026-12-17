@@ -59,8 +59,32 @@ def root_causes(doc: Dict[str, Any]) -> List[str]:
     return sorted(set(causes))
 
 
-def history(repo_root: Path, branch: Optional[str], exclude_patch: Optional[str] = None) -> List[Dict[str, Any]]:
-    """The schema-valid verdicts recorded for ``branch``, oldest first (empty without a branch)."""
+def is_same_branch_remote_base(branch: Optional[str], base_ref: Optional[str]) -> bool:
+    """True when ``base_ref`` is the remote-tracking ref of ``branch`` itself (e.g. ``origin/main`` on ``main``)."""
+    if not branch or not base_ref:
+        return False
+    ref = base_ref.strip()
+    if ref.startswith("refs/remotes/"):
+        rest = ref[len("refs/remotes/"):]
+        return "/" in rest and rest.split("/", 1)[1] == branch
+    return "/" in ref and not ref.startswith("refs/") and ref.split("/", 1)[1] == branch
+
+
+def history(
+    repo_root: Path,
+    branch: Optional[str],
+    exclude_patch: Optional[str] = None,
+    *,
+    base_ref: Optional[str] = None,
+    base_sha: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """The schema-valid verdicts recorded for ``branch``, oldest first (empty without a branch).
+
+    When working directly on a trunk/same-named branch against its own remote tracking ref
+    (e.g. ``branch == 'main'`` and ``base_ref == 'origin/main'``), scope to ``base_sha`` so old
+    failed verdicts from previous push cycles before ``origin/main`` advanced do not accumulate forever.
+    Feature branches keep full branch history across rebases so R4 cannot be bypassed by rebasing.
+    """
     if not branch:
         return []
     vdir = Path(repo_root) / ".verifyrig" / "verdicts"
@@ -68,6 +92,7 @@ def history(repo_root: Path, branch: Optional[str], exclude_patch: Optional[str]
         return []
     from . import verdict  # late: verdict imports this module's siblings only at use time
 
+    scope_to_base = bool(base_sha) and is_same_branch_remote_base(branch, base_ref)
     schema = findings.load_schema(findings.VERDICT_SCHEMA_FILE)
     docs: List[Tuple[str, int, str, Dict[str, Any]]] = []
     for path in sorted(vdir.glob("*.json")):
@@ -77,6 +102,8 @@ def history(repo_root: Path, branch: Optional[str], exclude_patch: Optional[str]
         if not isinstance(doc, dict) or jsonschema_lite.validate(doc, schema):
             continue
         if doc.get("branch") != branch:
+            continue
+        if scope_to_base and (doc.get("base") or {}).get("sha") != base_sha:
             continue
         try:
             mtime = path.stat().st_mtime_ns  # created_at has one-second resolution; mtime orders ties
@@ -96,8 +123,16 @@ def since_last_pass(docs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return docs[last + 1 :]
 
 
-def failed_rounds_before(repo_root: Path, branch: Optional[str], exclude_patch: Optional[str] = None) -> int:
-    return sum(1 for d in since_last_pass(history(repo_root, branch, exclude_patch)) if d.get("verdict") == "FAIL")
+def failed_rounds_before(
+    repo_root: Path,
+    branch: Optional[str],
+    exclude_patch: Optional[str] = None,
+    *,
+    base_ref: Optional[str] = None,
+    base_sha: Optional[str] = None,
+) -> int:
+    docs = history(repo_root, branch, exclude_patch, base_ref=base_ref, base_sha=base_sha)
+    return sum(1 for d in since_last_pass(docs) if d.get("verdict") == "FAIL")
 
 
 def derive(docs: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -127,4 +162,12 @@ def derive(docs: List[Dict[str, Any]]) -> Dict[str, Any]:
         "implementer_at_top_tier": top,
         "step": step,
         "action": ACTIONS[step],
+        "failed_verdicts": [
+            {
+                "patch_id": d.get("patch_id"),
+                "created_at": d.get("created_at"),
+                "base_sha": (d.get("base") or {}).get("sha"),
+            }
+            for d in fails
+        ],
     }

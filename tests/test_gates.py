@@ -552,6 +552,40 @@ class LockTests(GateCase):
         self.assertEqual(rc_fail, gates.EXIT_FAIL, out_fail)
         self.assertIn("bypass_scan", out_fail)
 
+    def test_failed_gate_writes_full_log_and_prints_head_and_tail_summary(self) -> None:
+        noisy = "import sys; print('\\n'.join(f'LINE {i:02d} ' + 'x'*55 for i in range(1, 61))); sys.exit(1)"
+        repo = self.make_repo(
+            {
+                "quality_gate_commands": [{"command": [PY, "-c", noisy], "tier": "fast"}],
+            }
+        )
+        rc_fast, out_fast, err_fast = self.vr(repo, "gate", "--fast")
+        self.assertEqual(rc_fast, gates.EXIT_FAIL, (out_fast, err_fast))
+        self.assertIn("LINE 01", out_fast)
+        self.assertIn("LINE 10", out_fast)
+        self.assertIn("lines omitted", out_fast)
+        self.assertIn("LINE 60", out_fast)
+        self.assertIn("full output: .verifyrig/run/fast/gate-", out_fast)
+        fast_logs = list((repo / ".verifyrig" / "run" / "fast").glob("gate-*.log"))
+        self.assertEqual(len(fast_logs), 1)
+        fast_log_text = fast_logs[0].read_text(encoding="utf-8")
+        self.assertIn("LINE 01", fast_log_text)
+        self.assertIn("LINE 30", fast_log_text)
+        self.assertIn("LINE 60", fast_log_text)
+
+        rc_full, out_full, err_full = self.vr(repo, "gate", "--full", "--base", "main")
+        self.assertEqual(rc_full, gates.EXIT_FAIL, (out_full, err_full))
+        self.assertIn("LINE 01", out_full)
+        self.assertIn("lines omitted", out_full)
+        self.assertIn("LINE 60", out_full)
+        self.assertIn("full output: .verifyrig/run/", out_full)
+        full_logs = [p for p in (repo / ".verifyrig" / "run").glob("*/gate-*.log") if p.parent.name != "fast"]
+        self.assertTrue(full_logs)
+        full_log_text = full_logs[0].read_text(encoding="utf-8")
+        self.assertIn("LINE 01", full_log_text)
+        self.assertIn("LINE 30", full_log_text)
+        self.assertIn("LINE 60", full_log_text)
+
 
 if __name__ == "__main__":
     unittest.main()

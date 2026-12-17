@@ -268,6 +268,10 @@ class SafetyAndConfoundingGuardTests(ProposeFixture):
         self.assertIsNotNone(rp.validate_proposal_safety(kit, "execution", ("sonnet", "medium"), ("sonnet", "low")))
         self.assertIsNotNone(rp.validate_proposal_safety(kit, "execution", ("sonnet", "high"), ("opus", "low")))
         self.assertIsNone(rp.validate_proposal_safety(kit, "execution", ("sonnet", "max"), ("opus", "max")))
+        ag_kit = profiles.load_kit_default("antigravity")
+        err_noop = rp.validate_proposal_safety(ag_kit, "execution", ("gemini-4-neon-medium", "medium"), ("gemini-4-neon", "medium"))
+        self.assertIsNotNone(err_noop)
+        self.assertIn("equals current", err_noop or "")
 
         # Even huge cost difference ($10 -> $0.01) across cells NEVER emits a lower proposal.
         for i in range(25):

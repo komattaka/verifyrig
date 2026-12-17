@@ -16,9 +16,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import urllib.error
@@ -29,7 +31,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from verifyrig import decisions, profiles  # noqa: E402
+from verifyrig import KIT_VERSION, decisions, profiles  # noqa: E402
 
 CATALOG_SCHEMA = "verifyrig/model-catalog@1"
 OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models"
@@ -67,7 +69,14 @@ def _to_float(value: Any) -> Optional[float]:
         num = float(value)
     except (TypeError, ValueError):
         return None
-    return num if num == num else None
+    return num if math.isfinite(num) else None
+
+
+def _round_price(value: Any) -> Optional[float]:
+    num = _to_float(value)
+    if num is None or num < 0:
+        return None
+    return round(num, 6)
 
 
 def _price_per_1m(value: Any) -> Optional[float]:
@@ -98,12 +107,20 @@ def _provider_filter(raw: Optional[str]) -> Optional[set[str]]:
     return {p.strip().lower() for p in text.split(",") if p.strip()}
 
 
+def _first_not_none(mapping: Dict[str, Any], *keys: str) -> Any:
+    for key in keys:
+        val = mapping.get(key)
+        if val is not None:
+            return val
+    return None
+
+
 def _fetch_json(url: str, timeout: int = 30) -> Any:
     req = urllib.request.Request(
         url,
         headers={
             "Accept": "application/json",
-            "User-Agent": "verifyrig-sync-models/0.8.1",
+            "User-Agent": f"verifyrig-sync-models/{KIT_VERSION}",
         },
     )
     try:
@@ -134,9 +151,9 @@ def _extract_benchmark_map(raw: Any) -> Dict[str, Dict[str, Optional[float]]]:
             continue
         scores = row.get("scores") if isinstance(row.get("scores"), dict) else row
         out[mid] = {
-            "coding_score": _round_score(scores.get("coding_index") or scores.get("coding_score")),
-            "agentic_score": _round_score(scores.get("agentic_index") or scores.get("agentic_score")),
-            "intelligence_score": _round_score(scores.get("intelligence_index") or scores.get("intelligence_score")),
+            "coding_score": _round_score(_first_not_none(scores, "coding_index", "coding_score")),
+            "agentic_score": _round_score(_first_not_none(scores, "agentic_index", "agentic_score")),
+            "intelligence_score": _round_score(_first_not_none(scores, "intelligence_index", "intelligence_score")),
         }
     return out
 
@@ -225,18 +242,25 @@ def normalize_catalog_payload(
             if providers is not None and provider not in providers:
                 continue
             seen.add(mid)
+            raw_efforts = row.get("efforts")
+            if raw_efforts is None:
+                efforts: List[str] = []
+            elif isinstance(raw_efforts, list) and all(isinstance(e, str) for e in raw_efforts):
+                efforts = _sort_efforts(raw_efforts)
+            else:
+                raise SyncError(f"catalog model {mid!r} field 'efforts' must be a list of strings")
             models.append(
                 {
                     "id": mid,
                     "provider": provider,
                     "harness_hint": row.get("harness_hint") or PROVIDER_HARNESS_HINTS.get(provider),
                     "name": str(row.get("name") or mid).strip(),
-                    "efforts": _sort_efforts(row.get("efforts") or []),
+                    "efforts": efforts,
                     "coding_score": _round_score(row.get("coding_score")),
                     "agentic_score": _round_score(row.get("agentic_score")),
                     "intelligence_score": _round_score(row.get("intelligence_score")),
-                    "prompt_price_per_1m": _round_score(row.get("prompt_price_per_1m")),
-                    "completion_price_per_1m": _round_score(row.get("completion_price_per_1m")),
+                    "prompt_price_per_1m": _round_price(row.get("prompt_price_per_1m")),
+                    "completion_price_per_1m": _round_price(row.get("completion_price_per_1m")),
                     "source": str(row.get("source") or source_name),
                 }
             )
@@ -311,9 +335,15 @@ def fetch_models(args: argparse.Namespace) -> List[Dict[str, Any]]:
         return normalize_catalog_payload(payload, providers=providers, source_name="json")
 
     if args.source == "local-cli":
-        cmd = shlex.split(args.cli_cmd, posix=(os.name != "nt"))
+        try:
+            cmd = shlex.split(args.cli_cmd, posix=(os.name != "nt"))
+        except ValueError as exc:
+            raise SyncError(f"invalid --cli-cmd {args.cli_cmd!r}: {exc}") from exc
         if not cmd:
             raise SyncError("--cli-cmd must not be empty")
+        resolved = shutil.which(cmd[0])
+        if resolved:
+            cmd = [resolved, *cmd[1:]]
         try:
             proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, check=False)
         except (OSError, subprocess.SubprocessError) as exc:
@@ -407,7 +437,7 @@ def _write_github_output(path_str: Optional[str], changed: bool, added: int, rem
 
 def run_report(models: List[Dict[str, Any]], as_json: bool) -> int:
     if as_json:
-        print(json.dumps({"schema": CATALOG_SCHEMA, "count": len(models), "models": models}, indent=2, sort_keys=True))
+        print(json.dumps({"schema": CATALOG_SCHEMA, "count": len(models), "models": models}, indent=2, sort_keys=True, allow_nan=False))
         return 0
     print(f"verifyrig model catalog ({len(models)} models):")
     for m in models:
@@ -432,7 +462,7 @@ def run_kit_sync(args: argparse.Namespace, models: List[Dict[str, Any]]) -> int:
         snap_path.parent.mkdir(parents=True, exist_ok=True)
         doc = _catalog_doc(models, args.source, ts)
         with open(str(snap_path), "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(json.dumps(doc, indent=2, sort_keys=True, ensure_ascii=True) + "\n")
+            fh.write(json.dumps(doc, indent=2, sort_keys=True, ensure_ascii=True, allow_nan=False) + "\n")
     report_text = render_kit_sync_report(diff, args.source, ts, len(models))
     if args.report_out:
         out_path = Path(args.report_out)
@@ -566,11 +596,11 @@ def run_d16_draft(args: argparse.Namespace) -> int:
         out_path = Path(args.out_draft)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         with open(str(out_path), "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(json.dumps(res["draft"], indent=2, ensure_ascii=True) + "\n")
+            fh.write(json.dumps(res["draft"], indent=2, ensure_ascii=True, allow_nan=False) + "\n")
         print(f"wrote D16 draft: {out_path}")
     else:
         print("# D16 draft JSON:")
-        print(json.dumps(res["draft"], indent=2, ensure_ascii=True))
+        print(json.dumps(res["draft"], indent=2, ensure_ascii=True, allow_nan=False))
     print("\n# Add/update in .verifyrig/profile.yaml (after confirming via `vr decision add --from <draft.json>`):")
     print(res["profile_snippet"])
     if args.out_draft:

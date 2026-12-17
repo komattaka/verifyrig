@@ -171,6 +171,76 @@ def _config_exit(cmd: str, exc: Exception) -> int:
 # --------------------------------------------------------------------------- vr hooks
 
 
+def _command_signatures(argv: Sequence[str]) -> List[str]:
+    """Identify script/binary tokens of a gate command for overlap detection with chained hooks."""
+    sigs: List[str] = []
+    for tok in argv:
+        norm = tok.strip().replace("\\", "/")
+        if not norm or norm.startswith("-"):
+            continue
+        if norm.lower().endswith((".py", ".sh", ".bash", ".ps1", ".js", ".ts", ".mjs", ".rb", ".pl")) or "/" in norm:
+            cleaned = norm[2:] if norm.startswith("./") else norm
+            sigs.append(cleaned)
+            base = cleaned.rsplit("/", 1)[-1]
+            if base and base != cleaned:
+                sigs.append(base)
+    if not sigs and argv:
+        sigs.append(" ".join(argv[:2]) if len(argv) >= 2 else argv[0])
+    return sigs
+
+
+def detect_chained_fast_overlaps(root: Path) -> List[str]:
+    """Warn-only detection of `pre-commit.local` invoking the same command as `gates.json` `tier: fast`."""
+    local = hooks_dir(root) / ("pre-commit" + LOCAL_SUFFIX)
+    if not os.path.lexists(str(local)):
+        return []
+    try:
+        local_text = local.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    active_lines = [
+        ln.strip().replace("\\", "/")
+        for ln in local_text.splitlines()
+        if ln.strip() and not ln.lstrip().startswith("#")
+    ]
+    if not active_lines:
+        return []
+    body = "\n".join(active_lines)
+    data, err = gates.load_config(root)
+    if err or not isinstance(data, dict):
+        return []
+    overlaps: List[str] = []
+    for name, entry, msg in gates.plan_entries(data):
+        if entry is None or msg or entry.tier != "fast":
+            continue
+        matched: List[str] = []
+        for sig in _command_signatures(entry.command):
+            if os.name == "nt":
+                hit = re.search(rf"(?<![A-Za-z0-9_./-]){re.escape(sig)}(?![A-Za-z0-9_.-])", body, re.IGNORECASE)
+            else:
+                hit = re.search(rf"(?<![A-Za-z0-9_./-]){re.escape(sig)}(?![A-Za-z0-9_.-])", body)
+            if hit:
+                matched.append(sig)
+        if matched:
+            overlaps.append(f"{name} ({matched[0]})")
+    return overlaps
+
+
+def _warn_chained_fast_overlaps(root: Path) -> None:
+    overlaps = detect_chained_fast_overlaps(root)
+    if not overlaps:
+        return
+    joined = ", ".join(overlaps)
+    print(
+        f"vr hooks: warning: pre-commit.local and {patchid.GATES_RELPATH.as_posix()} (tier: fast) "
+        f"both appear to run {joined}; commits will run them twice"
+    )
+    print(
+        f"vr hooks: hint: consolidate into {patchid.GATES_RELPATH.as_posix()} (single source of truth) "
+        "and remove the duplicate invocation from pre-commit.local (or uninstall pre-commit.local)"
+    )
+
+
 def install(cwd: Path, pre_commit: bool = False, pre_push: bool = False, chain: bool = False) -> int:
     """`vr hooks install`: opt-in. Refuses on an existing hook or a set core.hooksPath."""
     try:
@@ -214,6 +284,7 @@ def install(cwd: Path, pre_commit: bool = False, pre_push: bool = False, chain: 
     except (HookError, patchid.PatchIdError) as exc:
         return _config_exit("hooks install", exc)
     print("vr hooks: pre-commit runs `vr gate --fast`; pre-push requires a valid PASS verdict for each pushed ref")
+    _warn_chained_fast_overlaps(root)
     return EXIT_PASS
 
 
@@ -261,6 +332,7 @@ def status(cwd: Path) -> int:
         chained = f"; chained {local.name} runs first" if os.path.lexists(str(local)) else ""
         print(f"{name}: {state}{chained}")
     print("hooks are opt-in: `vr hooks install [--pre-commit] [--pre-push] [--chain]`")
+    _warn_chained_fast_overlaps(root)
     return EXIT_PASS
 
 

@@ -20,6 +20,7 @@ defined by both with different values is a configuration error (no silent winner
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import re
@@ -346,6 +347,24 @@ def _decision_approval_problem(
     return None
 
 
+def _override_reasons(repo: Profile, kit: Profile) -> List[str]:
+    """Every raw addition, rank raise, or order change requested by ``repo`` over ``kit``."""
+    reasons: List[str] = []
+    base = _lookup(kit.verifier_strength)
+    for model, row in (repo.verifier_strength or {}).items():
+        for effort, rank in row.items():
+            default = base.get(norm(model), {}).get(norm(effort))
+            if default is None:
+                reasons.append(f"adds verifier_strength {model}/{effort}: {rank} (not in the kit default)")
+            elif TIER_RANK[rank] > TIER_RANK[default]:
+                reasons.append(f"raises verifier_strength {model}/{effort} to {rank} (kit default: {default})")
+    for key in ("model_order", "effort_order"):
+        mine, theirs = getattr(repo, key), getattr(kit, key)
+        if mine is not None and [norm(x) for x in mine] != [norm(x) for x in theirs or []]:
+            reasons.append(f"changes {key} (kit default: {' < '.join(theirs or [])})")
+    return reasons
+
+
 def override_problems(
     repo: Profile,
     kit: Profile,
@@ -361,19 +380,7 @@ def override_problems(
     covers ``.verifyrig/profile.yaml`` and whose statement includes ``strength_sha256:<digest>``.
     Lowering a rank is allowed without a decision.
     """
-    problems: List[str] = []
-    base = _lookup(kit.verifier_strength)
-    for model, row in (repo.verifier_strength or {}).items():
-        for effort, rank in row.items():
-            default = base.get(norm(model), {}).get(norm(effort))
-            if default is None:
-                problems.append(f"adds verifier_strength {model}/{effort}: {rank} (not in the kit default)")
-            elif TIER_RANK[rank] > TIER_RANK[default]:
-                problems.append(f"raises verifier_strength {model}/{effort} to {rank} (kit default: {default})")
-    for key in ("model_order", "effort_order"):
-        mine, theirs = getattr(repo, key), getattr(kit, key)
-        if mine is not None and [norm(x) for x in mine] != [norm(x) for x in theirs or []]:
-            problems.append(f"changes {key} (kit default: {' < '.join(theirs or [])})")
+    problems = _override_reasons(repo, kit)
     if not problems:
         return []
     digest = strength_override_digest(repo)
@@ -410,10 +417,10 @@ def effective_profile(repo: Optional[Profile], kit: Profile, *, approved: bool =
     """Effective ``Profile`` combining the kit default with approved repository overrides."""
     return Profile(
         kit.harness,
-        dict(kit.tiers),
+        copy.deepcopy(kit.tiers),
         repo.cross_family if repo is not None else kit.cross_family,
         kit.path,
-        dict(kit.data),
+        copy.deepcopy(kit.data),
         list(repo.model_order) if (approved and repo is not None and repo.model_order is not None) else list(kit.model_order or []),
         list(repo.effort_order) if (approved and repo is not None and repo.effort_order is not None) else list(kit.effort_order or []),
         effective_strength(repo, kit, approved=approved),
@@ -422,8 +429,13 @@ def effective_profile(repo: Optional[Profile], kit: Profile, *, approved: bool =
 
 
 def has_approved_override(repo: Profile, kit: Profile, repo_root: Path, now: Optional[datetime] = None) -> bool:
-    """True when ``repo`` has a valid D16-approved verifier-strength or order override."""
-    return bool(repo.verifier_strength_decision) and not override_problems(repo, kit, repo_root=repo_root, now=now)
+    """True only when ``repo`` has a verifier-strength/order override backed by a valid active D16 decision."""
+    if not repo.verifier_strength_decision:
+        return False
+    if not _override_reasons(repo, kit):
+        return False
+    digest = strength_override_digest(repo)
+    return _decision_approval_problem(repo, repo_root, digest, now) is None
 
 
 def effort_at_least(kit: Profile, effort: str, other_effort: str) -> Optional[bool]:

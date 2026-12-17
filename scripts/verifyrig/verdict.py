@@ -183,7 +183,7 @@ def strength_problems(
     refused = profiles.override_problems(repo_profile, kit, repo_root=repo_root)
     if refused:
         return refused
-    approved = bool(repo_profile.verifier_strength_decision)
+    approved = profiles.has_approved_override(repo_profile, kit, repo_root)
     eff_kit = profiles.effective_profile(repo_profile, kit, approved=approved)
     table = eff_kit.verifier_strength or {}
 
@@ -284,7 +284,13 @@ def strength_problems(
 
 
 def earlier_authors(
-    repo_root: Path, branch: Optional[str], patch_id: str, not_after: Optional[str] = None
+    repo_root: Path,
+    branch: Optional[str],
+    patch_id: str,
+    not_after: Optional[str] = None,
+    *,
+    base_ref: Optional[str] = None,
+    base_sha: Optional[str] = None,
 ) -> Optional[List[Dict[str, Optional[str]]]]:
     """Model and effort of the author of each earlier failed round on this branch (since the last PASS).
 
@@ -301,7 +307,9 @@ def earlier_authors(
     def keep(d: Dict[str, Any]) -> bool:
         return not_after is None or str(d.get("created_at")) <= not_after
 
-    history = [d for d in ladder.history(repo_root, branch, patch_id) if keep(d)]
+    history = [
+        d for d in ladder.history(repo_root, branch, patch_id, base_ref=base_ref, base_sha=base_sha) if keep(d)
+    ]
     rounds = [d for d in ladder.since_last_pass(history) if d.get("verdict") == "FAIL"]
     out: List[Dict[str, Optional[str]]] = []
     for d in rounds:
@@ -801,7 +809,9 @@ def build_document(
         "required_tier_reasons": tier_reasons,
         "cross_family_required": cross_family_required(repo_root),
         "author": dict(author),
-        "earlier_authors": earlier_authors(repo_root, branch, binding.patch_id),
+        "earlier_authors": earlier_authors(
+            repo_root, branch, binding.patch_id, base_ref=binding.base_ref, base_sha=binding.base_sha
+        ),
         "verifier": {
             "tool": ver.get("tool"),
             "model": ver.get("model"),
@@ -813,7 +823,9 @@ def build_document(
             "attested_by": attested_by,
         },
         "runner": runner,
-        "round": ladder.failed_rounds_before(repo_root, branch, binding.patch_id) + 1,
+        "round": ladder.failed_rounds_before(
+            repo_root, branch, binding.patch_id, base_ref=binding.base_ref, base_sha=binding.base_sha
+        ) + 1,
         "threat_model_sha256": read_threat_model_sha(repo_root, binding.patch_id),
         "layer1": read_layer1(repo_root, binding.patch_id, verdict_schema),
         "findings_document": {"valid": fdoc.valid, "errors": list(fdoc.errors), "sha256": fdoc.sha256},
@@ -915,6 +927,14 @@ def _kit_supported(version: str) -> bool:
     except ValueError:
         return False
     return (major, minor) in SUPPORTED_KIT
+
+
+def _version_at_least(version: str, target: Tuple[int, int, int]) -> bool:
+    try:
+        parts = tuple(int(x) for x in version.split(".")[:3])
+        return len(parts) == 3 and parts >= target
+    except ValueError:
+        return False
 
 
 # Fields of the verdict's runner record that must equal the attestation record (D12).
@@ -1096,7 +1116,18 @@ def verify(repo_root: Path, binding: patchid.Binding) -> CheckResult:
 
     citer = Citations(repo_root, binding, stats.paths, cfg)
     if "earlier_authors" in doc:  # recompute what was true at record time (R4 at high reads the stored list)
-        fresh_rounds = earlier_authors(repo_root, doc["branch"], patch, doc["created_at"])
+        base_info = doc.get("base") if isinstance(doc.get("base"), dict) else {}
+        if _version_at_least(str(doc.get("kit_version", "")), (0, 8, 2)):
+            fresh_rounds = earlier_authors(
+                repo_root,
+                doc["branch"],
+                patch,
+                doc["created_at"],
+                base_ref=base_info.get("ref"),
+                base_sha=base_info.get("sha"),
+            )
+        else:
+            fresh_rounds = earlier_authors(repo_root, doc["branch"], patch, doc["created_at"])
         if not jsonschema_lite.json_equal(fresh_rounds, doc["earlier_authors"]):
             problems.append("stored earlier_authors does not match the branch's earlier verdicts: the verdict is stale or was edited")
     launched = attestation_launched(repo_root, doc, cfg) if doc["verifier"]["attested_by"] == "vr" else None

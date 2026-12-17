@@ -30,9 +30,16 @@ def _next(scope: List[str]) -> List[str]:
     ]
 
 
-def _add_ladder(state: Dict[str, Any], root: Path) -> None:
+def _add_ladder(state: Dict[str, Any], root: Path, binding: patchid.Binding) -> None:
     try:
-        derived = ladder.derive(ladder.history(root, verdict.current_branch(root)))
+        derived = ladder.derive(
+            ladder.history(
+                root,
+                verdict.current_branch(root),
+                base_ref=binding.base_ref,
+                base_sha=binding.base_sha,
+            )
+        )
     except Exception as exc:  # noqa: BLE001 - a reminder never crashes; the round is simply unknown
         state["problems"].append(f"escalation ladder unavailable: {exc.__class__.__name__}: {exc}")
         return
@@ -41,6 +48,7 @@ def _add_ladder(state: Dict[str, Any], root: Path) -> None:
             "round": derived["round"],
             "failed_rounds": derived["failed_rounds"],
             "repeated_root_causes": derived["repeated_root_causes"],
+            "failed_verdicts": derived.get("failed_verdicts", []),
             "ladder": {"step": derived["step"], "action": derived["action"]},
         }
     )
@@ -50,7 +58,7 @@ def derive(cwd: Path, staged: bool = False, base: Optional[str] = None, range_sc
     state: Dict[str, Any] = {
         "state": "unknown", "patch_id": None, "scope": None, "verdict": None,
         "attested_by": None, "round": None, "failed_rounds": None, "repeated_root_causes": [],
-        "ladder": None, "problems": [], "next": [],
+        "failed_verdicts": [], "ladder": None, "problems": [], "next": [],
     }
     try:
         root = patchid.repo_toplevel(cwd)
@@ -61,7 +69,7 @@ def derive(cwd: Path, staged: bool = False, base: Optional[str] = None, range_sc
         return state
     scope = ["--staged"] if binding.scope == "staged" else ["--base", binding.base_ref]
     state.update({"patch_id": binding.patch_id, "scope": binding.scope})
-    _add_ladder(state, root)
+    _add_ladder(state, root, binding)
     if binding.patch_id == patchid.EMPTY:
         state["state"] = "empty"
         return state
@@ -119,8 +127,8 @@ def run(
         state = derive(cwd, staged=staged, base=base, range_scope=range_scope)
     except Exception as exc:  # noqa: BLE001 - a reminder never crashes the caller's hook
         state = {"state": "unknown", "patch_id": None, "scope": None, "verdict": None, "attested_by": None,
-                 "round": None, "failed_rounds": None, "repeated_root_causes": [], "ladder": None,
-                 "problems": [f"{exc.__class__.__name__}: {exc}"], "next": []}
+                 "round": None, "failed_rounds": None, "repeated_root_causes": [], "failed_verdicts": [],
+                 "ladder": None, "problems": [f"{exc.__class__.__name__}: {exc}"], "next": []}
     if as_json:
         print(json.dumps(state, indent=2, sort_keys=True))
         return 0
@@ -133,6 +141,13 @@ def run(
             print(f"  ladder: {lad['action']}")
             if state["repeated_root_causes"]:
                 print(f"  repeated root cause(s): {', '.join(state['repeated_root_causes'])}")
+            if state.get("failed_verdicts"):
+                items = [
+                    f"{str(v.get('patch_id') or '?')[:12]} ({v.get('created_at') or '?'})"
+                    for v in state["failed_verdicts"][:5]
+                ]
+                extra = f" (+{len(state['failed_verdicts']) - 5} more)" if len(state["failed_verdicts"]) > 5 else ""
+                print(f"  failed verdict(s): {', '.join(items)}{extra}")
         for n in state["next"]:
             print(f"  next: {n}")
     return 0

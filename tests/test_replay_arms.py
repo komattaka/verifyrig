@@ -1077,6 +1077,55 @@ class BenchmarkPipelineDryRunTests(ArmsCase):
         self.assertIn("50% (1/2)", md)
         self.assertIn("A2 harness=`aaaaaaaaaaaa`, isolation=enabled; A0 harness=`vanilla`, isolation=disabled", md)
 
+    def test_prompt_shell_metacharacters_cannot_inject_commands(self) -> None:
+        payload = 'Say "hi & echo INJECTED_1 > injected.txt & echo %PATH% | findstr x'
+        task_path = self.root / "task_inject.md"
+        task_path.write_text(payload, encoding="utf-8")
+        echo_agent = self.tools / "echo_argv.py"
+        echo_agent.write_text(
+            "import json, sys\n"
+            "stdin_text = sys.stdin.read()\n"
+            "print(json.dumps({'status': 'SUCCESS', 'response': json.dumps({'argv': sys.argv[1:], 'stdin': stdin_text})}))\n",
+            encoding="utf-8",
+        )
+        arm = {
+            "name": "A2-inj",
+            "strategy": "serial-escalation",
+            "profile": "antigravity",
+            "isolate": False,
+            "agent_cmd": f"{_q(PY)} {_q(echo_agent)} --prompt {{prompt}}",
+        }
+        res = run_replay.run_arms(
+            self.repo, "HEAD", [arm], [task_path], trials=1, verify_cmd=self.verify_cmd,
+            out_path=self.out_file, grader_dir=self.grader, dry_run=False,
+        )
+        self.assertEqual(res["records"], 1)
+        rec = self.records()[0]
+        self.assertFalse(rec["void"], rec["void_reason"])
+        seen = json.loads(rec["final_message"])
+        self.assertEqual(seen["argv"], ["--prompt", payload])
+        self.assertFalse((self.repo / "injected.txt").exists())
+
+        with mock.patch.object(run_replay.os, "name", "nt"):
+            with self.assertRaises(ValueError):
+                run_replay._quote_shell_arg(payload)
+            with mock.patch.object(run_replay.shutil, "which", return_value="C:\\bin\\agy.cmd"):
+                with self.assertRaises(ValueError):
+                    run_replay._run_agent_cmd("agy --prompt {prompt}", payload, task_path, self.repo, dict(os.environ))
+        # Multi-arm runner marks batch-shim metacharacter injection attempts as void (fail-closed)
+        with mock.patch.object(run_replay.os, "name", "nt"), mock.patch.object(
+            run_replay.shutil, "which", return_value="C:\\bin\\agy.cmd"
+        ):
+            self.out_file.unlink()
+            arm_cmd = {"name": "A2-shim", "strategy": "serial-escalation", "profile": "antigravity", "agent_cmd": "agy -p {prompt}"}
+            void_res = run_replay.run_arms(
+                self.repo, "HEAD", [arm_cmd], [task_path], trials=1, verify_cmd=self.verify_cmd,
+                out_path=self.out_file, grader_dir=self.grader, dry_run=False,
+            )
+            self.assertEqual(void_res["void"], 1)
+            self.assertTrue(self.records()[0]["void"])
+            self.assertIn("metacharacter", self.records()[0]["void_reason"])
+
 
 if __name__ == "__main__":
     unittest.main()

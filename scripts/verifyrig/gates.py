@@ -109,6 +109,7 @@ class CheckResult:
     tests_ran: Optional[int] = None
     skipped: bool = False
     output: str = ""
+    full_output: str = ""
 
 
 @dataclass
@@ -604,6 +605,7 @@ def run_entry(repo_root: Path, name: str, entry: Entry, paths: Sequence[str]) ->
         extra = f"; kind={entry.kind} (zero-test guard not applied)"
     else:
         extra = "; zero-test guard not applied (unrecognised runner)"
+    combined = (stdout + stderr).strip()
     return CheckResult(
         name,
         passed,
@@ -611,7 +613,8 @@ def run_entry(repo_root: Path, name: str, entry: Entry, paths: Sequence[str]) ->
         command=cmd,
         exit=proc.returncode,
         tests_ran=_tests_ran(kind, output),
-        output=(stdout + stderr).strip()[-2000:],
+        output=combined[-2000:],
+        full_output=combined,
     )
 
 
@@ -780,14 +783,61 @@ def gate_lock(lock_dir: Path, wait_seconds: float, poll: float = 0.05) -> Iterat
 # --------------------------------------------------------------------------- reporting
 
 
-def _print_checks(title: str, checks: Sequence[CheckResult], verdict: str) -> None:
+_HEAD_PREVIEW_LINES = 10
+_TAIL_PREVIEW_LINES = 15
+
+
+def _safe_log_slug(name: str) -> str:
+    slug = re.sub(r"[^a-z0-9_-]+", "-", name.lower()).strip("-")
+    return (slug[:40] or "check")
+
+
+def _write_failed_logs(log_dir: Path, checks: Sequence[CheckResult]) -> Dict[int, Path]:
+    """Write full output for failed checks under ``log_dir`` (best-effort)."""
+    paths: Dict[int, Path] = {}
+    for idx, c in enumerate(checks):
+        text = c.full_output or c.output
+        if c.passed or not text:
+            continue
+        target = log_dir / f"gate-{idx + 1}-{_safe_log_slug(c.name)}.log"
+        try:
+            log_dir.mkdir(parents=True, exist_ok=True)
+            with open(str(target), "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(text if text.endswith("\n") else text + "\n")
+            paths[idx] = target
+        except OSError:
+            continue
+    return paths
+
+
+def _print_checks(
+    title: str,
+    checks: Sequence[CheckResult],
+    verdict: str,
+    log_paths: Optional[Dict[int, Path]] = None,
+    repo_root: Optional[Path] = None,
+) -> None:
     print(f"# Quality Gate ({title})")
     print(f"- Result: {verdict}")
-    for c in checks:
+    for idx, c in enumerate(checks):
         print(f"  - [{'PASS' if c.passed else 'FAIL'}] {c.name}: {c.detail}")
-        if not c.passed and c.output:
-            for line in c.output.splitlines()[-15:]:
-                print(f"      | {line}")
+        text = c.full_output or c.output
+        if not c.passed and text:
+            lines = text.splitlines()
+            if len(lines) <= (_HEAD_PREVIEW_LINES + _TAIL_PREVIEW_LINES + 5):
+                for line in lines:
+                    print(f"      | {line}")
+            else:
+                for line in lines[:_HEAD_PREVIEW_LINES]:
+                    print(f"      | {line}")
+                omitted = len(lines) - _HEAD_PREVIEW_LINES - _TAIL_PREVIEW_LINES
+                print(f"      | ... ({omitted} lines omitted) ...")
+                for line in lines[-_TAIL_PREVIEW_LINES:]:
+                    print(f"      | {line}")
+            if log_paths and idx in log_paths:
+                log_path = log_paths[idx]
+                rel = log_path.relative_to(repo_root).as_posix() if repo_root is not None else log_path.as_posix()
+                print(f"      full output: {rel}")
 
 
 def _inconclusive(message: str, hint: str = "") -> int:
@@ -843,7 +893,8 @@ def run_gate(
             if mode == "fast":
                 checks = evaluate_fast(repo_root)
                 verdict = verdict_of(checks)
-                _print_checks("tier=fast", checks, verdict)
+                log_paths = _write_failed_logs(repo_root / ".verifyrig" / "run" / "fast", checks)
+                _print_checks("tier=fast", checks, verdict, log_paths=log_paths, repo_root=repo_root)
                 return EXIT_PASS if verdict == "PASS" else EXIT_FAIL
             return _run_full(repo_root, staged, base, static_only)
     except GateBusy as exc:
@@ -905,7 +956,14 @@ def _run_full(repo_root: Path, staged: bool, base: Optional[str], static_only: b
             + ", and re-run",
         )
     verdict = verdict_of(checks)
-    _print_checks(f"tier=full{', static-only' if static_only else ''}; patch-id {binding.patch_id}", checks, verdict)
+    log_paths = _write_failed_logs(repo_root / ".verifyrig" / "run" / binding.patch_id, checks)
+    _print_checks(
+        f"tier=full{', static-only' if static_only else ''}; patch-id {binding.patch_id}",
+        checks,
+        verdict,
+        log_paths=log_paths,
+        repo_root=repo_root,
+    )
     if not static_only:
         out = write_layer1(repo_root, binding, checks, True, gates_sha)
         print(f"- layer1: {out.relative_to(repo_root).as_posix()}")
