@@ -215,7 +215,7 @@ def strength_problems(
                 f"{who} effort is missing (model {model}): it cannot be mapped to a strength rank; {fix}"
                 + (" (a verdict recorded before v0.7 carries none: re-run the review)" if who == "verifier" and not attested else "")
             ]
-        rank = table.get(profiles.norm(model), {}).get(profiles.norm(effort))
+        rank = profiles.lookup_rank(table, model, effort)
         if rank is None:
             return None, [
                 f"{who} {model}/{effort} is not in verifier_strength of the {kit.harness} kit default profile: it is "

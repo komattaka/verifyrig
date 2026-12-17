@@ -43,8 +43,12 @@ There is no read-only mode in the argv; the verifier may run tests and probes, a
 checkout is the only write isolation (R3). `runner.json` sets `"isolation": "clone"`: the verifier runs in a
 standalone `git clone --no-hardlinks` (bound tree checked out, no `origin`, no alternates), not in a linked
 worktree, because under the admin-enforced agy sandbox a linked worktree's git directory is outside the
-workspace and git fails there. The author repository is only read. The model slugs in `.verifyrig/profile.yaml` must be ones
-`agy models` lists, and a slug's effort suffix must match its tier's `effort`.
+workspace and git fails there. The author repository is only read. `.verifyrig/profile.yaml` registers bare base
+model slugs (`gemini-4-hydrogen`, `gemini-4-carbon`, `gemini-4-neon`) paired with `effort`, while `effort_from_slug`
+keeps suffixed `agy models` slugs safe by requiring their suffix to match `effort`. At `required_tier: high`, if the
+author escalates temporarily (for example `gemini-4-neon`/`xhigh` or legacy `gemini-4-neon-xhigh`/`xhigh`), `vr review --runner`
+automatically raises the launched verifier from `gemini-4-neon`/`high` to `gemini-4-neon`/`xhigh` to satisfy R4 without editing
+`.verifyrig/profile.yaml`.
 
 **Subagent**: `tools` allowlist (`read_file`, `run_command` for `vr diff`),
 `commandExecutionPolicy: sandbox`; there is no read-only flag. It is `attested_by: self`.
@@ -69,6 +73,7 @@ recorded output of `vr review --runner` and plain `agy -p` calls on the owner's 
 | Writes in the workspace need `write_file(<dir>)` (prefix); the verifier may write only `.verifyrig-probe/` | verified | owner run 2026-12-07 |
 | `--model` takes an `agy models` slug; an unknown slug is a non-zero exit (1) with `status: ERROR` | verified | docs, owner run |
 | `--effort` values `low medium high xhigh max`; `--model gemini-4-neon-medium --effort high` exits 1 with `invalid model selection ...: --model gemini-4-neon-medium conflicts with --effort=high`; `--effort medium` with that slug succeeds | verified (the runner never builds a conflicting pair: `effort_from_slug`) | owner run |
+| Bare base slug `--model gemini-4-neon --effort high` with `agy -p` (`--output-format json`) | verified (`exit 0`, `status: SUCCESS`, `3.48s`; `profiles/antigravity.yaml` uses base models + `effort`) | live run 2026-12-17 |
 | `--mode` values are `accept-edits`, `auto`, `plan`; `default` is not valid (stderr `warning: unrecognized --mode value "default" (valid: accept-edits, auto, plan)`); the runner passes no `--mode` | verified | owner run |
 | Success envelope `{"conversation_id","status":"SUCCESS","response","duration_seconds","num_turns","usage"}` (a plain run with no schema has no `structured_output`) | verified | owner run |
 | `usage` fields `input_tokens output_tokens thinking_tokens cache_read_tokens total_tokens`; there is **no cost field** (replay records `total_cost_usd: null`, never 0) | verified | owner run |
@@ -107,13 +112,13 @@ use `py -3` for `python3`. Recreate both trial repos (use a fresh path each time
 python3 adapters/antigravity/trial_repo.py ~/vr-agy-trial
 cd ~/vr-agy-trial
 python3 .verifyrig/scripts/vr.py gate --full; echo "gate exit=$?"
-python3 .verifyrig/scripts/vr.py review --runner --author-tool antigravity --author-model gemini-4-neon-high --author-tier standard --author-effort high; echo "review exit=$?"
+python3 .verifyrig/scripts/vr.py review --runner --author-tool antigravity --author-model gemini-4-neon --author-tier standard --author-effort high; echo "review exit=$?"
 
 # a seeded real defect (the fix sorts the caller's list in place)
 python3 adapters/antigravity/trial_repo.py ~/vr-agy-trial-seeded --seeded-defect
 cd ~/vr-agy-trial-seeded
 python3 .verifyrig/scripts/vr.py gate --full; echo "gate exit=$?"
-python3 .verifyrig/scripts/vr.py review --runner --author-tool antigravity --author-model gemini-4-neon-high --author-tier standard --author-effort high; echo "review exit=$?"
+python3 .verifyrig/scripts/vr.py review --runner --author-tool antigravity --author-model gemini-4-neon --author-tier standard --author-effort high; echo "review exit=$?"
 ```
 
 Paste back, per repo: the printed output and the `exit=` lines, the files under

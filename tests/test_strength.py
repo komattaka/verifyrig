@@ -216,41 +216,71 @@ class StrengthRankTests(StrengthCase):
 
     def test_antigravity_xhigh_models_and_r4_ordering(self) -> None:
         agy = _profile_text("antigravity")
-        # gemini-4-neon-xhigh/xhigh passes high against gemini-4-neon-xhigh/xhigh and earlier gemini-4-neon-xhigh/high
+        # Bare base models: gemini-4-neon/xhigh passes high against gemini-4-neon/xhigh and earlier gemini-4-neon/high
         ok = _doc(
             "high",
-            {"model": "gemini-4-neon-xhigh", "effort": "xhigh", "model_family": "gemini"},
-            {"model": "gemini-4-neon-xhigh", "effort": "xhigh", "model_family": "gemini"},
+            {"model": "gemini-4-neon", "effort": "xhigh", "model_family": "gemini"},
+            {"model": "gemini-4-neon", "effort": "xhigh", "model_family": "gemini"},
         )
-        ok["earlier_authors"] = [{"model": "gemini-4-neon-xhigh", "effort": "high", "model_family": "gemini"}]
+        ok["earlier_authors"] = [{"model": "gemini-4-neon", "effort": "high", "model_family": "gemini"}]
         self.assertEqual(self.problems(ok, agy), [])
 
-        # gemini-4-neon-high/high is below gemini-4-neon-xhigh/xhigh under R4
-        weaker_verifier = _doc(
+        # Legacy suffixed slugs still map cleanly when the suffix matches effort
+        legacy_ok = _doc(
             "high",
-            {"model": "gemini-4-neon-high", "effort": "high", "model_family": "gemini"},
             {"model": "gemini-4-neon-xhigh", "effort": "xhigh", "model_family": "gemini"},
+            {"model": "gemini-4-neon-high", "effort": "high", "model_family": "gemini"},
         )
-        out = self.problems(weaker_verifier, agy)
-        self.assertEqual(len(out), 1, out)
-        self.assertIn("below the author gemini-4-neon-xhigh/xhigh", out[0])
+        self.assertEqual(self.problems(legacy_ok, agy), [])
 
-        # gemini-4-hydrogen-xhigh/xhigh is mapped at `light` and refused at `standard`
-        light_only = _doc("standard", {"model": "gemini-4-hydrogen-xhigh", "effort": "xhigh", "model_family": "gemini"})
+        # Conflicting suffixed pairs (e.g. -medium at effort high, -xhigh at effort high) fail closed
+        for bad_model, bad_effort in (("gemini-4-neon-medium", "high"), ("gemini-4-neon-xhigh", "high")):
+            bad_doc = _doc("high", {"model": bad_model, "effort": bad_effort, "model_family": "gemini"})
+            out = self.problems(bad_doc, agy)
+            self.assertEqual(len(out), 1, out)
+            self.assertIn(f"{bad_model}/{bad_effort} is not in verifier_strength", out[0])
+
+        # Unsupported effort combinations fail closed (no gemini-4-carbon/xhigh or gemini-4-neon/max)
+        for bad_model, bad_effort in (("gemini-4-carbon", "xhigh"), ("gemini-4-neon", "max")):
+            bad_doc = _doc("high", {"model": bad_model, "effort": bad_effort, "model_family": "gemini"})
+            out = self.problems(bad_doc, agy)
+            self.assertEqual(len(out), 1, out)
+            self.assertIn(f"{bad_model}/{bad_effort} is not in verifier_strength", out[0])
+
+        # gemini-4-neon/high is below gemini-4-neon/xhigh and legacy gemini-4-neon-xhigh/xhigh under R4
+        for author_model in ("gemini-4-neon", "gemini-4-neon-xhigh"):
+            weaker_verifier = _doc(
+                "high",
+                {"model": "gemini-4-neon", "effort": "high", "model_family": "gemini"},
+                {"model": author_model, "effort": "xhigh", "model_family": "gemini"},
+            )
+            out = self.problems(weaker_verifier, agy)
+            self.assertEqual(len(out), 1, out)
+            self.assertIn(f"below the author {author_model}/xhigh", out[0])
+
+        # gemini-4-hydrogen/xhigh is mapped at `light` and refused at `standard`; gemini-4-carbon/high meets `high`
+        light_only = _doc("standard", {"model": "gemini-4-hydrogen", "effort": "xhigh", "model_family": "gemini"})
         out = self.problems(light_only, agy)
         self.assertEqual(len(out), 1, out)
-        self.assertIn("gemini-4-hydrogen-xhigh/xhigh is strength light, below the required tier standard", out[0])
-
-        # Cross-family under claude-code: gemini-4-neon-xhigh/xhigh passes against opus/xhigh; neon-high/high fails R4 effort
-        cross_ok = _doc(
+        self.assertIn("gemini-4-hydrogen/xhigh is strength light, below the required tier standard", out[0])
+        carbon_ok = _doc(
             "high",
-            {"model": "gemini-4-neon-xhigh", "effort": "xhigh", "model_family": "gemini"},
-            {"model": "opus", "effort": "xhigh", "model_family": "claude"},
+            {"model": "gemini-4-carbon", "effort": "high", "model_family": "gemini"},
+            {"model": "gemini-4-carbon", "effort": "high", "model_family": "gemini"},
         )
-        self.assertEqual(self.problems(cross_ok), [])
+        self.assertEqual(self.problems(carbon_ok, agy), [])
+
+        # Cross-family under claude-code: bare gemini-4-neon/xhigh and legacy gemini-4-neon-xhigh/xhigh pass against opus/xhigh
+        for gem_model in ("gemini-4-neon", "gemini-4-neon-xhigh"):
+            cross_ok = _doc(
+                "high",
+                {"model": gem_model, "effort": "xhigh", "model_family": "gemini"},
+                {"model": "opus", "effort": "xhigh", "model_family": "claude"},
+            )
+            self.assertEqual(self.problems(cross_ok), [])
         cross_weak = _doc(
             "high",
-            {"model": "gemini-4-neon-high", "effort": "high", "model_family": "gemini"},
+            {"model": "gemini-4-neon", "effort": "high", "model_family": "gemini"},
             {"model": "opus", "effort": "xhigh", "model_family": "claude"},
         )
         cross_out = self.problems(cross_weak)
@@ -614,6 +644,139 @@ class StrengthEndToEndTests(RepoCase):
         record_help = self.out_text(self.vr("verdict", "record", "--help"))
         self.assertIn("--author-effort", record_help)
         self.assertIn("--verifier-effort", record_help)
+
+
+class R4AutoRaiseTests(unittest.TestCase):
+    def _kit(self, name: str) -> tuple[profiles.Profile, Dict[str, Dict[str, str]]]:
+        kit = profiles.load_kit_default(name)
+        return kit, profiles.effective_strength(None, kit)
+
+    def test_antigravity_auto_raise_for_xhigh_and_cross_family(self) -> None:
+        kit, table = self._kit("antigravity")
+        # Bare author gemini-4-neon/xhigh -> raises verifier to gemini-4-neon/xhigh
+        self.assertEqual(
+            runner.resolve_r4_launch(
+                kit, table, "gemini-4-neon", "high",
+                [{"model": "gemini-4-neon", "effort": "xhigh", "model_family": "gemini"}],
+                "gemini", effort_from_slug=True,
+            ),
+            ("gemini-4-neon", "xhigh", True),
+        )
+        # Legacy suffixed author gemini-4-neon-xhigh/xhigh -> raises verifier to bare gemini-4-neon/xhigh
+        self.assertEqual(
+            runner.resolve_r4_launch(
+                kit, table, "gemini-4-neon", "high",
+                [{"model": "gemini-4-neon-xhigh", "effort": "xhigh", "model_family": "gemini"}],
+                "gemini", effort_from_slug=True,
+            ),
+            ("gemini-4-neon", "xhigh", True),
+        )
+        # Legacy custom base gemini-4-neon-high/high -> raises to bare gemini-4-neon/xhigh
+        self.assertEqual(
+            runner.resolve_r4_launch(
+                kit, table, "gemini-4-neon-high", "high",
+                [{"model": "gemini-4-neon-xhigh", "effort": "xhigh", "model_family": "gemini"}],
+                "gemini", effort_from_slug=True,
+            ),
+            ("gemini-4-neon", "xhigh", True),
+        )
+        # Cross-family author opus/xhigh (claude vs gemini) -> raises to gemini-4-neon/xhigh
+        self.assertEqual(
+            runner.resolve_r4_launch(
+                kit, table, "gemini-4-neon", "high",
+                [{"model": "opus", "effort": "xhigh", "model_family": "claude"}],
+                "gemini", effort_from_slug=True,
+            ),
+            ("gemini-4-neon", "xhigh", True),
+        )
+        # Cross-family opus/max has no max Antigravity verifier -> fail-closed (stays base)
+        self.assertEqual(
+            runner.resolve_r4_launch(
+                kit, table, "gemini-4-neon", "high",
+                [{"model": "opus", "effort": "max", "model_family": "claude"}],
+                "gemini", effort_from_slug=True,
+            ),
+            ("gemini-4-neon", "high", False),
+        )
+
+    def test_claude_code_and_codex_auto_raise_preserve_floor(self) -> None:
+        ckit, ctable = self._kit("claude-code")
+        self.assertEqual(
+            runner.resolve_r4_launch(
+                ckit, ctable, "opus", "high",
+                [{"model": "opus", "effort": "xhigh", "model_family": "claude"}],
+                "claude",
+            ),
+            ("opus", "xhigh", True),
+        )
+        self.assertEqual(
+            runner.resolve_r4_launch(
+                ckit, ctable, "opus", "high",
+                [{"model": "opus", "effort": "max", "model_family": "claude"}],
+                "claude",
+            ),
+            ("opus", "max", True),
+        )
+        # Sonnet/max keeps verifier at opus (never lowers model axis) and raises effort to max
+        self.assertEqual(
+            runner.resolve_r4_launch(
+                ckit, ctable, "opus", "high",
+                [{"model": "sonnet", "effort": "max", "model_family": "claude"}],
+                "claude",
+            ),
+            ("opus", "max", True),
+        )
+
+        xkit, xtable = self._kit("codex")
+        self.assertEqual(
+            runner.resolve_r4_launch(
+                xkit, xtable, "gpt-6.2-astra", "high",
+                [{"model": "gpt-6.2-astra", "effort": "xhigh", "model_family": "gpt"}],
+                "gpt",
+            ),
+            ("gpt-6.2-astra", "xhigh", True),
+        )
+
+    def test_repo_lowered_rank_blocks_auto_raise_and_earlier_round_triggers_it(self) -> None:
+        kit = profiles.load_kit_default("antigravity")
+        repo_lowered = profiles.parse(
+            _profile_text("antigravity").replace(
+                "gemini-4-neon: {low: standard, medium: standard, high: high, xhigh: high}",
+                "gemini-4-neon: {low: standard, medium: standard, high: high, xhigh: standard}",
+            )
+        )
+        lowered_table = profiles.effective_strength(repo_lowered, kit)
+        self.assertEqual(
+            runner.resolve_r4_launch(
+                kit, lowered_table, "gemini-4-neon", "high",
+                [{"model": "gemini-4-neon", "effort": "xhigh", "model_family": "gemini"}],
+                "gemini", effort_from_slug=True,
+            ),
+            ("gemini-4-neon", "high", False),
+        )
+
+        full_table = profiles.effective_strength(None, kit)
+        # Earlier round stronger than current author still triggers auto-raise
+        self.assertEqual(
+            runner.resolve_r4_launch(
+                kit, full_table, "gemini-4-neon", "high",
+                [
+                    {"model": "gemini-4-neon", "effort": "high", "model_family": "gemini"},
+                    {"model": "gemini-4-neon", "effort": "xhigh", "model_family": "gemini"},
+                ],
+                "gemini", effort_from_slug=True,
+            ),
+            ("gemini-4-neon", "xhigh", True),
+        )
+        # Already sufficient baseline returns raised=False
+        self.assertEqual(
+            runner.resolve_r4_launch(
+                kit, full_table, "gemini-4-neon", "high",
+                [{"model": "gemini-4-neon", "effort": "high", "model_family": "gemini"}],
+                "gemini", effort_from_slug=True,
+            ),
+            ("gemini-4-neon", "high", False),
+        )
 
 
 if __name__ == "__main__":

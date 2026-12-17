@@ -108,6 +108,60 @@ def resolve_profile(profile: str) -> str:
     return PROFILE_ALIASES.get(profile, profile)
 
 
+def _existing_profile_harness(path: Path) -> str | None:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    match = re.search(r"(?m)^harness:\s*([^\s#]+)", text)
+    return match.group(1) if match else None
+
+
+def render_repo_profile(profile_text: str, harness: str) -> str:
+    """Render a repository ``.verifyrig/profile.yaml`` that inherits kit-owned strength maps."""
+    lines = profile_text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    out: list[str] = []
+    note = [
+        "# Verifier strength (model_order, effort_order, verifier_strength) is inherited from",
+        f"# .verifyrig/profiles/{harness}.yaml (the hash-verified kit default). Add verifier_strength:",
+        "# here only if this repository lowers a rank.",
+    ]
+    note_added = False
+    in_strength_block = False
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if in_strength_block:
+            if line.startswith((" ", "\t")):
+                i += 1
+                continue
+            in_strength_block = False
+        if line.startswith("# Verifier strength"):
+            while i < len(lines) and lines[i].startswith("#"):
+                i += 1
+            if not note_added:
+                out.extend(note)
+                note_added = True
+            continue
+        if line.startswith(("model_order:", "effort_order:")):
+            if not note_added:
+                out.extend(note)
+                note_added = True
+            i += 1
+            continue
+        if line.startswith("verifier_strength:"):
+            if not note_added:
+                out.extend(note)
+                note_added = True
+            in_strength_block = True
+            i += 1
+            continue
+        out.append(line)
+        i += 1
+    rendered = "\n".join(out).rstrip("\n") + "\n"
+    return re.sub(r"\n{3,}", "\n\n", rendered)
+
+
 def install_into_repo(
     kit_root: Path,
     target_repo: Path,
@@ -115,6 +169,7 @@ def install_into_repo(
     skills_dir: str | None = None,
     dry_run: bool = False,
     skip_starter_gate: bool = False,
+    preserve_profile: bool = False,
 ) -> dict[str, list[str]]:
     kit_root = kit_root.resolve()
     target_repo = target_repo.resolve()
@@ -140,7 +195,20 @@ def install_into_repo(
     record_copy(kit_root / "AGENTS.md", vr_dir / "AGENTS.md")
     if (kit_root / "index.md").is_file():
         record_copy(kit_root / "index.md", vr_dir / "index.md")
-    record_copy(profile_src, vr_dir / "profile.yaml")
+    profile_dst = vr_dir / "profile.yaml"
+    if (
+        preserve_profile
+        and profile_dst.is_file()
+        and _existing_profile_harness(profile_dst) == profile
+    ):
+        plan["preserved"].append(profile_dst.relative_to(target_repo).as_posix())
+    else:
+        plan["copied"].append(profile_dst.relative_to(target_repo).as_posix())
+        if not dry_run:
+            profile_dst.parent.mkdir(parents=True, exist_ok=True)
+            rendered_profile = render_repo_profile(profile_src.read_text(encoding="utf-8"), profile)
+            with open(str(profile_dst), "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(rendered_profile)
 
     for subdir in MANAGED_DIRS:
         src_dir = kit_root / subdir
@@ -239,6 +307,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Skip creating starter .verifyrig/quality_gate.py",
     )
+    parser.add_argument(
+        "--preserve-profile",
+        action="store_true",
+        help="Keep an existing .verifyrig/profile.yaml when the selected --profile harness matches",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Print planned changes without writing")
     args = parser.parse_args(argv)
 
@@ -250,6 +323,7 @@ def main(argv: list[str] | None = None) -> int:
         skills_dir=args.skills_dir,
         dry_run=args.dry_run,
         skip_starter_gate=args.skip_starter_gate,
+        preserve_profile=args.preserve_profile,
     )
     mode = "DRY-RUN" if args.dry_run else "INSTALLED"
     print(f"[verifyrig:{mode}] profile={args.profile} target={args.target.resolve()}")

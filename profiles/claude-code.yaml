@@ -26,10 +26,8 @@ verifier_strength:
   gpt-6-luna: {low: light}
   gpt-6.2-sol: {medium: standard}
   gpt-6.2-astra: {high: high, xhigh: high}
-  gemini-4-hydrogen-low: {low: light}
-  gemini-4-neon-medium: {medium: standard}
-  gemini-4-neon-high: {high: high}
-  gemini-4-neon-xhigh: {high: high, xhigh: high}
+  gemini-4-hydrogen: {low: light}
+  gemini-4-neon: {medium: standard, high: high, xhigh: high}
 
 roles:
   reasoning:

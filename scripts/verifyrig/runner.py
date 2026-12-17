@@ -412,6 +412,111 @@ def reconcile_effort(model: Optional[str], effort: Optional[str]) -> Optional[st
     return match.group(1)
 
 
+def resolve_r4_launch(
+    kit: profiles.Profile,
+    table: Dict[str, Dict[str, str]],
+    base_model: str,
+    base_effort: Optional[str],
+    authors: Sequence[Dict[str, Any]],
+    verifier_family: Optional[str],
+    *,
+    fallback_author_family: str = "",
+    effort_from_slug: bool = False,
+    can_pass_effort: bool = True,
+) -> Tuple[str, Optional[str], bool]:
+    """Minimal ``(model, effort, raised)`` satisfying R4 at ``high`` for every round's author."""
+    if base_effort is None or not kit.model_order or not kit.effort_order:
+        return base_model, base_effort, False
+    valid_authors: List[Tuple[Dict[str, Any], str, str, str]] = []
+    for side in authors:
+        if not isinstance(side, dict) or side.get("unreadable"):
+            continue
+        am, ae = side.get("model"), side.get("effort")
+        if not isinstance(am, str) or not am.strip() or not isinstance(ae, str) or not ae.strip():
+            continue
+        a_rank = profiles.lookup_rank(table, am, ae)
+        if a_rank is None:
+            continue
+        valid_authors.append((side, am.strip(), ae.strip(), a_rank))
+    if not valid_authors:
+        return base_model, base_effort, False
+
+    vf = (verifier_family or "").strip().lower()
+    default_af = fallback_author_family.strip().lower()
+
+    def _pair_ok(cm: str, ce: str) -> bool:
+        c_rank = profiles.lookup_rank(table, cm, ce)
+        if c_rank is None or profiles.TIER_RANK[c_rank] < profiles.TIER_RANK["high"]:
+            return False
+        slug_match = _EFFORT_SUFFIX.search(cm) if effort_from_slug else None
+        if slug_match is not None and profiles.norm(ce) != profiles.norm(slug_match.group(1)):
+            return False
+        if not can_pass_effort and slug_match is None and profiles.norm(ce) != profiles.norm(base_effort):
+            return False
+        if profiles.at_least(kit, cm, ce, base_model, base_effort) is not True:
+            return False
+        for side, am, ae, a_rank in valid_authors:
+            ordered = profiles.at_least(kit, cm, ce, am, ae)
+            if ordered is True:
+                continue
+            if ordered is False:
+                return False
+            af = str(side.get("model_family") or default_af).strip().lower()
+            if vf and af and "unknown" not in (vf, af) and vf != af:
+                if profiles.TIER_RANK[c_rank] < profiles.TIER_RANK[a_rank]:
+                    return False
+                if profiles.effort_at_least(kit, ce, ae) is not True:
+                    return False
+            else:
+                return False
+        return True
+
+    if _pair_ok(base_model, base_effort):
+        return base_model, base_effort, False
+    for m in kit.model_order:
+        for e in kit.effort_order:
+            if _pair_ok(m, e):
+                return m, e, True
+    return base_model, base_effort, False
+
+
+def _maybe_raise_r4_launch(
+    root: Path,
+    binding: patchid.Binding,
+    rcfg: RunnerConfig,
+    author: Dict[str, Any],
+    base_model: str,
+    base_effort: Optional[str],
+    can_pass_effort: bool,
+) -> Tuple[str, Optional[str], bool]:
+    """Raise the high-tier verifier when a stronger kit-default pair satisfies R4 for all rounds."""
+    try:
+        repo_profile = profiles.load(root)
+        if repo_profile is None or repo_profile.harness != rcfg.tool:
+            return base_model, base_effort, False
+        kit = profiles.load_kit_default(repo_profile.harness)
+    except profiles.ProfileError:
+        return base_model, base_effort, False
+    if not kit.verifier_strength or not kit.model_order or not kit.effort_order:
+        return base_model, base_effort, False
+    if profiles.override_problems(repo_profile, kit):
+        return base_model, base_effort, False
+    table = profiles.effective_strength(repo_profile, kit)
+    earlier = verdict.earlier_authors(root, verdict.current_branch(root), binding.patch_id)
+    r4_authors: List[Dict[str, Any]] = [author] + (list(earlier) if isinstance(earlier, list) else [])
+    return resolve_r4_launch(
+        kit,
+        table,
+        base_model,
+        base_effort,
+        r4_authors,
+        rcfg.model_family,
+        fallback_author_family=str(author.get("model_family") or ""),
+        effort_from_slug=rcfg.effort_from_slug,
+        can_pass_effort=can_pass_effort,
+    )
+
+
 VERIFIER_TOOL_PREFIXES = (
     "git", "python3", "python", "py",
     "ls", "cat", "head", "tail", "wc", "grep", "find", "diff",
@@ -1046,6 +1151,27 @@ def run(
         # Record only what vr actually passes to the tool: a profile tier names a model and effort, but the
         # launched tool uses them only as the value of its model/effort flag (or an effort carried by the slug).
         used = passed_placeholders(rcfg.argv)
+        r4_note: Optional[str] = None
+        if (
+            required == "high"
+            and launch_tier == "high"
+            and spec
+            and launch_model
+            and launch_effort
+            and "model" in used
+            and ("effort" in used or rcfg.effort_from_slug)
+        ):
+            orig_model, orig_effort = launch_model, launch_effort
+            launch_model, launch_effort, r4_raised = _maybe_raise_r4_launch(
+                root, binding, rcfg, author, launch_model, launch_effort, "effort" in used
+            )
+            if r4_raised:
+                if rcfg.effort_from_slug and launch_model:
+                    launch_effort = reconcile_effort(launch_model, launch_effort)
+                r4_note = (
+                    f"vr review --runner: R4 raised verifier from {orig_model}/{orig_effort} "
+                    f"to {launch_model}/{launch_effort} to match author strength"
+                )
         rec_model = launch_model if spec and "model" in used else None
         slug_effort = bool(rcfg.effort_from_slug and rec_model and _EFFORT_SUFFIX.search(rec_model))
         rec_effort = launch_effort if spec and ("effort" in used or slug_effort) else None
@@ -1090,6 +1216,8 @@ def run(
             }
             argv = render_argv(rcfg.argv, values)
             before = tree_snapshot(root)
+            if r4_note:
+                print(r4_note)
             print(f"vr review --runner: launching {rcfg.tool} ({rcfg.extract}) in a disposable "
                   f"{isolation_kind(rcfg.isolation)}, tier {launch_tier}")
             result = launch(

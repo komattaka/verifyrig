@@ -209,11 +209,16 @@ def raise_state(kit: Optional[profiles.Profile], change: Change) -> Optional[boo
         return False
     if kit is None:
         return None
-    am, ae = _order_index(kit.model_order, change.model), _order_index(kit.effort_order, change.effort)
+    models = kit.model_order or []
+    am_key = profiles.canonical_model(change.model, change.effort, models)
+    am, ae = _order_index(models, am_key), _order_index(kit.effort_order, change.effort)
     unknown = False
     for rnd in change.rounds[1:]:
         author = rnd["author"]
-        m, e = _order_index(kit.model_order, author["model"]), _order_index(kit.effort_order, author["effort"])
+        rm = author.get("model")
+        re_eff = author.get("effort")
+        rm_key = profiles.canonical_model(rm, re_eff, models) if isinstance(rm, str) else None
+        m, e = _order_index(models, rm_key), _order_index(kit.effort_order, re_eff)
         if None in (am, ae, m, e):
             unknown = True
             continue

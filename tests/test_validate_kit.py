@@ -120,6 +120,52 @@ class VerifyRigTests(unittest.TestCase):
             broken_links = check_markdown_links(repo)
             self.assertEqual(broken_links, [], f"Broken synced skill links detected: {broken_links}")
 
+    def test_installer_strips_kit_strength_and_preserve_profile_flag(self) -> None:
+        sys.path.insert(0, str(KIT_ROOT / "scripts"))
+        from verifyrig import profiles as prof_mod
+
+        for name in ("generic", "antigravity", "claude-code", "codex", "grok-build"):
+            with self.subTest(profile=name), tempfile.TemporaryDirectory() as tmp:
+                repo = Path(tmp) / f"app_{name}"
+                repo.mkdir()
+                install_into_repo(KIT_ROOT, repo, profile=name, dry_run=False)
+                installed_text = (repo / ".verifyrig" / "profile.yaml").read_text(encoding="utf-8")
+                self.assertNotRegex(installed_text, r"(?m)^verifier_strength:")
+                self.assertNotRegex(installed_text, r"(?m)^model_order:")
+                self.assertNotRegex(installed_text, r"(?m)^effort_order:")
+                self.assertIn(f".verifyrig/profiles/{name}.yaml", installed_text)
+                parsed = prof_mod.parse(installed_text)
+                self.assertEqual(parsed.harness, name)
+                self.assertIsNone(parsed.verifier_strength)
+                self.assertIsNone(parsed.model_order)
+                self.assertIsNone(parsed.effort_order)
+                kit_copy = (repo / ".verifyrig" / "profiles" / f"{name}.yaml").read_text(encoding="utf-8")
+                self.assertIn("verifier_strength:", kit_copy)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "upgrade_app"
+            repo.mkdir()
+            install_into_repo(KIT_ROOT, repo, profile="antigravity", dry_run=False)
+            profile_path = repo / ".verifyrig" / "profile.yaml"
+            custom = profile_path.read_text(encoding="utf-8").replace("cross_family: false", "cross_family: true")
+            profile_path.write_text(custom, encoding="utf-8")
+
+            # preserve_profile=True keeps customized profile when harness matches, still updates kit profiles/
+            res_keep = install_into_repo(KIT_ROOT, repo, profile="antigravity", dry_run=False, preserve_profile=True)
+            self.assertIn(".verifyrig/profile.yaml", res_keep["preserved"])
+            self.assertEqual(profile_path.read_text(encoding="utf-8"), custom)
+            self.assertTrue((repo / ".verifyrig" / "profiles" / "antigravity.yaml").is_file())
+
+            # Switching --profile harness replaces profile.yaml even with preserve_profile=True
+            res_switch = install_into_repo(KIT_ROOT, repo, profile="claude-code", dry_run=False, preserve_profile=True)
+            self.assertIn(".verifyrig/profile.yaml", res_switch["copied"])
+            self.assertIn("harness: claude-code", profile_path.read_text(encoding="utf-8"))
+
+            # Default preserve_profile=False refreshes profile.yaml cleanly
+            res_refresh = install_into_repo(KIT_ROOT, repo, profile="claude-code", dry_run=False)
+            self.assertIn(".verifyrig/profile.yaml", res_refresh["copied"])
+            self.assertIn("cross_family: false", profile_path.read_text(encoding="utf-8"))
+
     def test_pre_commit_blocks_secret_tokens(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp) / "secret_repo"

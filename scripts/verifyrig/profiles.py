@@ -24,7 +24,7 @@ import hashlib
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from . import findings, miniyaml, profile_hashes
 
@@ -35,6 +35,7 @@ VERIFIER_TIER = "required"  # computed per diff (R4), never a fixed tier
 ORCHESTRATION = "native"  # D8: the tool's own decomposition is used as it is
 TIER_RANK = {t: i for i, t in enumerate(TIERS)}
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.\-]*\Z")
+_EFFORT_SUFFIX = re.compile(r"-(low|medium|high|xhigh|max)\Z", re.IGNORECASE)
 
 
 class ProfileError(Exception):
@@ -62,6 +63,42 @@ class Profile:
 def norm(name: object) -> str:
     """Lookup key for a model or effort string: trimmed and lower-case."""
     return str(name).strip().lower()
+
+
+def split_effort_suffix(model: str) -> Tuple[str, Optional[str]]:
+    """Split a trailing ``-<effort>`` suffix from a normalized model slug when present."""
+    m = norm(model)
+    match = _EFFORT_SUFFIX.search(m)
+    if match is None:
+        return m, None
+    base = m[:match.start()]
+    if not base:
+        return m, None
+    return base, match.group(1).lower()
+
+
+def canonical_model(model: str, effort: Optional[str], known_models: Iterable[str]) -> Optional[str]:
+    """Resolve ``model`` against ``known_models``, stripping a matching ``-<effort>`` suffix if needed."""
+    known = {norm(k) for k in known_models}
+    m = norm(model)
+    if m in known:
+        return m
+    base, suffix = split_effort_suffix(m)
+    if suffix is not None and base in known and (effort is None or norm(effort) == suffix):
+        return base
+    return None
+
+
+def lookup_rank(table: Dict[str, Dict[str, str]], model: str, effort: str) -> Optional[str]:
+    """Look up ``(model, effort)`` in a normalized ``verifier_strength`` table, falling back to base slug."""
+    m, e = norm(model), norm(effort)
+    rank = table.get(m, {}).get(e)
+    if rank is not None:
+        return rank
+    base, suffix = split_effort_suffix(m)
+    if suffix is not None and suffix == e:
+        return table.get(base, {}).get(e)
+    return None
 
 
 def parse_order(value: object) -> Optional[List[str]]:
@@ -314,9 +351,13 @@ def at_least(kit: Profile, model: str, effort: str, other_model: str, other_effo
     """
     models = [norm(m) for m in kit.model_order or []]
     efforts = [norm(e) for e in kit.effort_order or []]
+    m1 = canonical_model(model, effort, models)
+    m2 = canonical_model(other_model, other_effort, models)
+    if m1 is None or m2 is None:
+        return None
     try:
         return (
-            models.index(norm(model)) >= models.index(norm(other_model))
+            models.index(m1) >= models.index(m2)
             and efforts.index(norm(effort)) >= efforts.index(norm(other_effort))
         )
     except ValueError:

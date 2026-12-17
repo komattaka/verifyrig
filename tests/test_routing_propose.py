@@ -200,8 +200,16 @@ class RaiseRuleAndBoundaryTests(ProposeFixture):
     def test_top_effort_raise_steps_model_and_keeps_effort_unchanged(self) -> None:
         kit = profiles.load_kit_default("claude-code")
         self.assertEqual(rp.next_raise_step(kit, "sonnet", "medium"), ("sonnet", "high"))
+        self.assertEqual(rp.next_raise_step(kit, "sonnet", "high"), ("sonnet", "max"))
         self.assertEqual(rp.next_raise_step(kit, "sonnet", "max"), ("opus", "max"))
         self.assertIsNone(rp.next_raise_step(kit, "opus", "max"))
+
+        agy = profiles.load_kit_default("antigravity")
+        self.assertEqual(rp.next_raise_step(agy, "gemini-4-neon", "medium"), ("gemini-4-neon", "high"))
+        self.assertEqual(rp.next_raise_step(agy, "gemini-4-neon", "high"), ("gemini-4-neon", "xhigh"))
+        self.assertIsNone(rp.next_raise_step(agy, "gemini-4-neon", "xhigh"))
+        self.assertEqual(rp.next_raise_step(agy, "gemini-4-carbon", "high"), ("gemini-4-neon", "high"))
+        self.assertEqual(rp.next_raise_step(agy, "gemini-4-neon-medium", "medium"), ("gemini-4-neon", "high"))
 
         for i in range(20):
             self.vchange(

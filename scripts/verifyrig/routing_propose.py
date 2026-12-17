@@ -48,20 +48,37 @@ def next_raise_step(kit: profiles.Profile, model: str, effort: str) -> Optional[
     efforts = list(kit.effort_order or [])
     m_norms = [profiles.norm(m) for m in models]
     e_norms = [profiles.norm(e) for e in efforts]
+    m_key = profiles.canonical_model(model, effort, m_norms)
+    if m_key is None:
+        return None
     try:
-        m_idx = m_norms.index(profiles.norm(model))
+        m_idx = m_norms.index(m_key)
         e_idx = e_norms.index(profiles.norm(effort))
     except ValueError:
         return None
-    if e_idx + 1 < len(efforts):
-        cand = (models[m_idx], efforts[e_idx + 1])
-    elif m_idx + 1 < len(models):
-        cand = (models[m_idx + 1], efforts[e_idx])
-    else:
+    table = profiles.effective_strength(None, kit) if kit.verifier_strength else None
+
+    def _supported(cm: str, ce: str) -> bool:
+        return table is None or profiles.lookup_rank(table, cm, ce) is not None
+
+    cand: Optional[Tuple[str, str]] = None
+    for e in efforts[e_idx + 1:]:
+        if _supported(models[m_idx], e):
+            cand = (models[m_idx], e)
+            break
+    if cand is None:
+        for m in models[m_idx + 1:]:
+            for e in efforts[e_idx:]:
+                if _supported(m, e):
+                    cand = (m, e)
+                    break
+            if cand is not None:
+                break
+    if cand is None:
         return None
     if profiles.at_least(kit, cand[0], cand[1], model, effort) is not True:
         return None
-    if (profiles.norm(cand[0]), profiles.norm(cand[1])) == (profiles.norm(model), profiles.norm(effort)):
+    if (profiles.norm(cand[0]), profiles.norm(cand[1])) == (m_key, profiles.norm(effort)):
         return None
     return cand
 

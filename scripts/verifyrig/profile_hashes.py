@@ -7,9 +7,9 @@ purpose, copy the line it prints. Generated, not hand-edited.
 """
 
 PROFILE_SHA256 = {
-    "antigravity": "9c0e54ff12f7951dbbd2a41c0e72051ec0595577a4568162ca9334524d050824",
-    "claude-code": "2c88db9f95e5476c5a6f3ba047a56d17fda69b36f8f2162fa2fa39fdcbda2331",
-    "codex": "77add17cb9080afec1e1b3f3b20db4d26ebfc4267a7aff649dc0bea4a1d188b7",
-    "generic": "ac49b5a1e749a92ddfc49dbe4396b49267d175a65c123e7b0f6bfd994e9bd1a0",
-    "grok-build": "2559e6c3b2b71a936c90e073de3b85b32c690d892a5734a1c02f31deff24643a",
+    "antigravity": "5c9e6d3b80a83ed860ef2f7aeea36b8bf33e4113d90984e8d96b322fe4d186d2",
+    "claude-code": "9594b395609aeac5487a61e1200c7493866d9fa7589e1b2f78232ee4f37f4274",
+    "codex": "903b5e7b3fee14900ebd67f66a9b8828c1dfea6ff2c2b91dc1d7fe85e9e90591",
+    "generic": "b6540ca24f32062fc5dfa007e038d60bc591f5d572ef7d708fcb605a66e04cc2",
+    "grok-build": "fe0f00dfd291e2c86a4c3e7005ec858a3586ccb8c06da2ae3c8589dc64b31fbb",
 }

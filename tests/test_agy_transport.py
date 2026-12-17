@@ -144,10 +144,14 @@ class EffortSlugTests(unittest.TestCase):
 
     def test_shipped_antigravity_profile_pairs_are_consistent(self) -> None:
         profile = profiles.parse((KIT_ROOT / "profiles" / "antigravity.yaml").read_text(encoding="utf-8"))
+        table = profiles.effective_strength(None, profile)
         for name, spec in profile.tiers.items():
             with self.subTest(tier=name):
+                base, suffix = profiles.split_effort_suffix(spec["model"])
+                self.assertIsNone(suffix, spec)
+                self.assertEqual(base, profiles.norm(spec["model"]))
                 self.assertEqual(runner.reconcile_effort(spec["model"], spec.get("effort")), spec.get("effort"))
-                self.assertTrue(spec["model"].endswith("-" + spec["effort"]), spec)
+                self.assertIsNotNone(profiles.lookup_rank(table, spec["model"], spec["effort"]), spec)
 
 
 class AdapterConfigTests(unittest.TestCase):

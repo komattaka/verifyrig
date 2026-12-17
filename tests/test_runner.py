@@ -1232,5 +1232,108 @@ class NextCommandsTests(unittest.TestCase):
             self.assertIn(phrase, path.read_text(encoding="utf-8"), str(path))
 
 
+class R4AutoRaiseEndToEndTests(RunnerRepoCase):
+    """`vr review --runner` auto-raises the high-tier verifier to match stronger authors under R4."""
+
+    def configure_antigravity(self, mode: str = "ok", high_risk: bool = True) -> None:
+        self.git("checkout", "-q", "main")
+        self.write(".verifyrig/profile.yaml", (KIT_ROOT / "profiles" / "antigravity.yaml").read_bytes())
+        self.commit("install antigravity profile")
+        self.git("checkout", "-q", "feature")
+        self.git("rebase", "-q", "main")
+        cfg: Dict[str, Any] = {
+            "tool": "antigravity",
+            "argv": ["python", str(self.fake), mode, "--model={model}", "--effort={effort}"],
+            "extract": "raw",
+            "stdin": "brief",
+            "model_family": "gemini",
+            "effort_from_slug": True,
+            "timeout_seconds": 600,
+        }
+        verdict_cfg: Dict[str, Any] = {"runner": cfg}
+        if high_risk:
+            verdict_cfg["high_risk_paths"] = ["src/**"]
+        gates = {"quality_gate_commands": [], "verdict": verdict_cfg}
+        self.write(".verifyrig/gates.json", (json.dumps(gates, indent=2) + "\n").encode("utf-8"))
+        self.commit("configure antigravity runner")
+
+    def run_agy(
+        self,
+        author_model: str,
+        author_effort: str,
+        author_tier: str = "high",
+        tier: Optional[str] = None,
+    ) -> subprocess.CompletedProcess:
+        extra = ["--tier", tier] if tier else []
+        return self.vr(
+            "review", "--runner",
+            "--author-tool", "antigravity",
+            "--author-model", author_model,
+            "--author-tier", author_tier,
+            "--author-effort", author_effort,
+            "--author-family", "gemini",
+            *extra,
+            "--base", "main",
+        )
+
+    def test_high_tier_auto_raises_to_xhigh_without_editing_profile(self) -> None:
+        self.configure_antigravity("ok", high_risk=True)
+        profile_before = (self.repo / ".verifyrig" / "profile.yaml").read_bytes()
+        self.gate()
+        for author_model in ("gemini-4-neon", "gemini-4-neon-xhigh"):
+            with self.subTest(author_model=author_model):
+                proc = self.run_agy(author_model, "xhigh")
+                out = self.out_text(proc)
+                self.assertEqual(proc.returncode, 0, out)
+                self.assertIn("R4 raised verifier from gemini-4-neon/high to gemini-4-neon/xhigh", out)
+                doc = self.verdict_doc()
+                self.assertEqual(doc["required_tier"], "high")
+                self.assertEqual(doc["verifier"]["model"], "gemini-4-neon")
+                self.assertEqual(doc["verifier"]["effort"], "xhigh")
+                self.assertEqual(doc["verifier"]["tier"], "high")
+                att = json.loads((self.repo / ".verifyrig" / "run" / doc["patch_id"] / "runner.json").read_text("utf-8"))
+                self.assertEqual((att["model"], att["effort"]), ("gemini-4-neon", "xhigh"))
+                self.assertEqual(self.check().returncode, 0)
+                self.assertEqual((self.repo / ".verifyrig" / "profile.yaml").read_bytes(), profile_before)
+
+    def test_earlier_xhigh_failed_round_triggers_r4_auto_raise_on_next_round(self) -> None:
+        self.configure_antigravity("confirmed", high_risk=True)
+        self.gate()
+        r1 = self.run_agy("gemini-4-neon", "xhigh")
+        self.assertEqual(r1.returncode, 1, self.out_text(r1))
+        self.configure_antigravity("ok", high_risk=True)
+        self.write("src/rate.py", b"def rate(x):\n    return round(x, 3)\n")
+        self.commit("fix round 2")
+        self.gate()
+        r2 = self.run_agy("gemini-4-neon", "high")
+        self.assertEqual(r2.returncode, 0, self.out_text(r2))
+        doc = self.verdict_doc()
+        self.assertEqual(doc["verifier"]["model"], "gemini-4-neon")
+        self.assertEqual(doc["verifier"]["effort"], "xhigh")
+        self.assertEqual(self.check().returncode, 0)
+
+    def test_standard_tier_does_not_auto_raise_verifier(self) -> None:
+        self.configure_antigravity("ok", high_risk=False)
+        self.write("src/extra.py", b"y = 2\n")
+        self.commit("two files -> standard")
+        self.gate()
+        proc = self.run_agy("gemini-4-neon", "xhigh", author_tier="standard")
+        out = self.out_text(proc)
+        self.assertEqual(proc.returncode, 0, out)
+        self.assertNotIn("R4 raised verifier", out)
+        doc = self.verdict_doc()
+        self.assertEqual(doc["required_tier"], "standard")
+        self.assertEqual((doc["verifier"]["model"], doc["verifier"]["effort"]), ("gemini-4-neon", "medium"))
+
+    def test_explicit_tier_override_below_high_is_not_auto_raised(self) -> None:
+        self.configure_antigravity("ok", high_risk=True)
+        self.gate()
+        proc = self.run_agy("gemini-4-neon", "xhigh", tier="standard")
+        self.assertEqual(proc.returncode, 2, self.out_text(proc))
+        doc = self.verdict_doc()
+        self.assertEqual(doc["verifier"]["model"], "gemini-4-neon")
+        self.assertEqual(doc["verifier"]["effort"], "medium")
+
+
 if __name__ == "__main__":
     unittest.main()
