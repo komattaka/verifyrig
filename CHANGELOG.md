@@ -3,6 +3,13 @@
 All notable changes to **verifyrig** are documented in this file.
 The project adopts [Semantic Versioning](https://semver.org/) starting at `0.8.0`.
 
+## [0.8.3] - 2026-12-18
+
+### Fixed
+- **`scripts/run_replay.py` (`_quote_shell_arg`)**: Doubled trailing backslashes before the closing double quote on Windows so paths like `C:\dir with space\` do not escape the closing quote and corrupt subsequent child arguments.
+- **`scripts/verifyrig/ladder.py` (`is_same_branch_remote_base`)**: Verified shorthand `base_ref` via `git rev-parse --verify --quiet --symbolic-full-name` instead of assuming any `/` ref is a remote-tracking branch, preventing local slash-prefixed branches (`feat/foo`) from being scoped to `base_sha` when checking branch `foo`.
+- **`templates/install_into_repo.py` (`--preserve-profile`)**: Added a non-destructive conflict warning when `--preserve-profile` retains a legacy `.verifyrig/profile.yaml` whose unapproved `model_order` / `verifier_strength` entries conflict with current kit defaults, guiding users to re-run without `--preserve-profile` (or bind a D16 decision).
+
 ## [0.8.2] - 2026-12-18
 
 ### Security & Safety

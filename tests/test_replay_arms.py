@@ -1135,6 +1135,19 @@ class BenchmarkPipelineDryRunTests(ArmsCase):
         self.assertTrue(self.records()[0]["void"])
         self.assertIn("metacharacter", self.records()[0]["void_reason"])
 
+        # F1 regression: Windows cmd.exe quoting must double trailing backslashes before the closing quote.
+        with mock.patch.object(run_replay.os, "name", "nt"):
+            self.assertEqual(run_replay._quote_shell_arg("C:\\dir with space\\"), '"C:\\dir with space\\\\"')
+            self.assertEqual(run_replay._quote_shell_arg("C:\\a b\\\\"), '"C:\\a b\\\\\\\\"')
+            self.assertEqual(run_replay._quote_shell_arg(""), '""')
+        if os.name == "nt":
+            q_py = run_replay._quote_shell_arg(PY)
+            q_dir = run_replay._quote_shell_arg("C:\\dir with space\\")
+            cmd = f'{q_py} -c "import json, sys; print(json.dumps(sys.argv[1:]))" {q_dir} next'
+            rc, out, err, timed_out = run_replay._run_shell(cmd, self.repo, dict(os.environ))
+            self.assertEqual((rc, timed_out), (0, False), err)
+            self.assertEqual(json.loads(out), ["C:\\dir with space\\", "next"])
+
 
 if __name__ == "__main__":
     unittest.main()

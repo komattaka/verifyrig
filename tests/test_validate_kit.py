@@ -1039,6 +1039,42 @@ class VerifyRigTests(unittest.TestCase):
                 seg = _ast.get_source_segment(src, node) or ""
                 self.assertNotIn("list2cmdline", seg)
 
+    def test_preserve_profile_warns_when_legacy_profile_conflicts_with_kit_default(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "legacy_app"
+            repo.mkdir()
+            prof = repo / ".verifyrig" / "profile.yaml"
+            prof.parent.mkdir(parents=True)
+            legacy_text = (
+                "harness: antigravity\n"
+                "orchestration: native\n"
+                "model_order: gemini-4-carbon-medium < gemini-4-neon-high\n"
+                "effort_order: low < medium < high < xhigh\n"
+                "verifier_strength:\n"
+                "  gemini-4-carbon-medium: {medium: standard}\n"
+                "tiers:\n"
+                "  light: {model: gemini-4-hydrogen, effort: low}\n"
+                "  standard: {model: gemini-4-carbon, effort: medium}\n"
+                "  high: {model: gemini-4-neon, effort: high}\n"
+                "roles:\n"
+                "  reasoning: {tier: high}\n"
+                "  execution: {tier: standard}\n"
+                "  researcher: {tier: light}\n"
+                "  verifier: {tier: required, cross_family: false}\n"
+            )
+            prof.write_text(legacy_text, encoding="utf-8")
+
+            res_keep = install_into_repo(KIT_ROOT, repo, profile="antigravity", preserve_profile=True)
+            self.assertEqual(prof.read_text(encoding="utf-8"), legacy_text)
+            self.assertTrue(res_keep["warnings"], "expected conflict warning when preserving legacy v0.5 profile")
+            self.assertIn("conflicts with kit default", res_keep["warnings"][0])
+            self.assertIn("preserve-profile", res_keep["warnings"][0])
+
+            res_migrate = install_into_repo(KIT_ROOT, repo, profile="antigravity", preserve_profile=False)
+            self.assertEqual(res_migrate["warnings"], [])
+            res_after = install_into_repo(KIT_ROOT, repo, profile="antigravity", preserve_profile=True)
+            self.assertEqual(res_after["warnings"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

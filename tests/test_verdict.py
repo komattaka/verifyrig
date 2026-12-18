@@ -754,6 +754,35 @@ class PrepareAndInstallTests(RepoCase):
         self.assertEqual(st_feat["failed_rounds"], 1)
         self.assertEqual(st_feat["round"], 2)
 
+        # 5. Local slash-prefixed branch (feat/foo) must NEVER be misclassified as a remote-tracking ref for foo.
+        from verifyrig import ladder
+
+        self.assertFalse(ladder.is_same_branch_remote_base("foo", "feat/foo"))
+        self.git("checkout", "-q", "-b", "feat/foo", "main")
+        self.write("src/feat_base.py", b"x = 1\n")
+        self.commit("feat/foo commit 1")
+        self.git("checkout", "-q", "-b", "foo", "feat/foo")
+        self.write("src/foo_work.py", b"def foo():\n    return 1\n")
+        self.commit("foo commit 1")
+        self.assertFalse(ladder.is_same_branch_remote_base("foo", "feat/foo", repo_root=self.repo))
+        self.assertTrue(ladder.is_same_branch_remote_base("main", "origin/main", repo_root=self.repo))
+        self.gate("--base", "feat/foo")
+        foo_fail = self.record(
+            self.findings_file([_finding(status="CONFIRMED", path="src/foo_work.py", line=2)], paths=["src/foo_work.py"]),
+            "--base",
+            "feat/foo",
+        )
+        self.assertEqual(foo_fail.returncode, 1, self.out_text(foo_fail))
+        # Advance local feat/foo and rebase foo -> local slash base still retains prior FAIL in ladder.
+        self.git("checkout", "-q", "feat/foo")
+        self.write("src/feat_base.py", b"x = 2\n")
+        self.commit("feat/foo commit 2")
+        self.git("checkout", "-q", "foo")
+        self.git("rebase", "-q", "feat/foo")
+        st_foo = json.loads(self.vr("status", "--json", "--base", "feat/foo").stdout.decode("utf-8"))
+        self.assertEqual(st_foo["failed_rounds"], 1)
+        self.assertEqual(st_foo["round"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -162,6 +162,32 @@ def render_repo_profile(profile_text: str, harness: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", rendered)
 
 
+def _preserved_profile_warning(
+    kit_root: Path, target_repo: Path, profile_dst: Path, profile_src: Path
+) -> str | None:
+    """Warn (non-destructively) when a preserved profile conflicts with the current kit defaults."""
+    scripts_dir = str(kit_root / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    from verifyrig import profiles
+
+    try:
+        repo_prof = profiles.parse(profile_dst.read_text(encoding="utf-8"))
+        kit_prof = profiles.parse(profile_src.read_text(encoding="utf-8"))
+        problems = profiles.override_problems(repo_prof, kit_prof, repo_root=target_repo)
+    except (profiles.ProfileError, OSError, UnicodeDecodeError) as exc:
+        return (
+            f"preserved {profile_dst.name}, but could not validate it against the kit default ({exc}); "
+            "re-run without --preserve-profile to migrate to kit inheritance if needed"
+        )
+    if not problems:
+        return None
+    return (
+        f"preserved {profile_dst.name} conflicts with kit default ({problems[0]}); "
+        "re-run without --preserve-profile to migrate to kit inheritance (or bind verifier_strength_decision)"
+    )
+
+
 def install_into_repo(
     kit_root: Path,
     target_repo: Path,
@@ -182,7 +208,7 @@ def install_into_repo(
     if not target_repo.exists():
         raise FileNotFoundError(f"Target repository does not exist: {target_repo}")
 
-    plan: dict[str, list[str]] = {"copied": [], "preserved": [], "created_templates": []}
+    plan: dict[str, list[str]] = {"copied": [], "preserved": [], "created_templates": [], "warnings": []}
     vr_dir = target_repo / ".verifyrig"
 
     def record_copy(src: Path, dst: Path) -> None:
@@ -202,6 +228,9 @@ def install_into_repo(
         and _existing_profile_harness(profile_dst) == profile
     ):
         plan["preserved"].append(profile_dst.relative_to(target_repo).as_posix())
+        warn = _preserved_profile_warning(kit_root, target_repo, profile_dst, profile_src)
+        if warn:
+            plan["warnings"].append(warn)
     else:
         plan["copied"].append(profile_dst.relative_to(target_repo).as_posix())
         if not dry_run:
@@ -330,6 +359,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"  Copied/updated generic files: {len(result['copied'])}")
     print(f"  Created starter templates:    {len(result['created_templates'])} -> {result['created_templates']}")
     print(f"  Preserved existing project:   {len(result['preserved'])} -> {result['preserved']}")
+    for warn in result.get("warnings", ()):
+        print(f"  [WARN] {warn}")
     print(HOOKS_HINT)
     return 0
 

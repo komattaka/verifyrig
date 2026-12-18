@@ -59,15 +59,28 @@ def root_causes(doc: Dict[str, Any]) -> List[str]:
     return sorted(set(causes))
 
 
-def is_same_branch_remote_base(branch: Optional[str], base_ref: Optional[str]) -> bool:
-    """True when ``base_ref`` is the remote-tracking ref of ``branch`` itself (e.g. ``origin/main`` on ``main``)."""
+def is_same_branch_remote_base(
+    branch: Optional[str], base_ref: Optional[str], repo_root: Optional[Path] = None
+) -> bool:
+    """True only when ``base_ref`` resolves to a remote-tracking ref of ``branch`` itself."""
     if not branch or not base_ref:
         return False
     ref = base_ref.strip()
     if ref.startswith("refs/remotes/"):
         rest = ref[len("refs/remotes/"):]
         return "/" in rest and rest.split("/", 1)[1] == branch
-    return "/" in ref and not ref.startswith("refs/") and ref.split("/", 1)[1] == branch
+    if ref.startswith("refs/") or repo_root is None:
+        return False
+    from . import verdict
+
+    proc = verdict._git(Path(repo_root), "rev-parse", "--verify", "--quiet", "--symbolic-full-name", ref)
+    if proc.returncode != 0:
+        return False
+    full = proc.stdout.decode("utf-8", "replace").strip()
+    if not full.startswith("refs/remotes/"):
+        return False
+    rest = full[len("refs/remotes/"):]
+    return "/" in rest and rest.split("/", 1)[1] == branch
 
 
 def history(
@@ -92,7 +105,7 @@ def history(
         return []
     from . import verdict  # late: verdict imports this module's siblings only at use time
 
-    scope_to_base = bool(base_sha) and is_same_branch_remote_base(branch, base_ref)
+    scope_to_base = bool(base_sha) and is_same_branch_remote_base(branch, base_ref, repo_root=repo_root)
     schema = findings.load_schema(findings.VERDICT_SCHEMA_FILE)
     docs: List[Tuple[str, int, str, Dict[str, Any]]] = []
     for path in sorted(vdir.glob("*.json")):
