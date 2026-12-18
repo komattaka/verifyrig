@@ -1149,19 +1149,21 @@ class BenchmarkPipelineDryRunTests(ArmsCase):
             self.assertEqual(json.loads(out), ["C:\\dir with space\\", "next"])
 
             # F2 regression: cmd.exe builtins and missing binaries must not crash with unhandled FileNotFoundError.
-            rc_echo, out_echo, _err_echo, _to_echo = run_replay._run_agent_cmd(
-                "echo {prompt}", "hello", task_path, self.repo, dict(os.environ)
-            )
-            self.assertEqual(rc_echo, 0)
-            self.assertIn("hello", out_echo)
-            rc_miss, _out_miss, _err_miss, _to_miss = run_replay._run_agent_cmd(
-                "definitely_missing_bin_xyz {prompt}", "hello", task_path, self.repo, dict(os.environ)
-            )
-            self.assertNotEqual(rc_miss, 0)
-            with self.assertRaises(ValueError):
-                run_replay._run_agent_cmd(
-                    "echo {prompt}", 'Say "hi & echo INJECTED', task_path, self.repo, dict(os.environ)
+            # Mock which() -> None because CI runners (Git for Windows) may place usr/bin/echo.exe on PATH.
+            with mock.patch.object(run_replay.shutil, "which", return_value=None):
+                rc_echo, out_echo, _err_echo, _to_echo = run_replay._run_agent_cmd(
+                    "echo {prompt}", "hello", task_path, self.repo, dict(os.environ)
                 )
+                self.assertEqual(rc_echo, 0)
+                self.assertIn("hello", out_echo)
+                rc_miss, _out_miss, _err_miss, _to_miss = run_replay._run_agent_cmd(
+                    "definitely_missing_bin_xyz {prompt}", "hello", task_path, self.repo, dict(os.environ)
+                )
+                self.assertNotEqual(rc_miss, 0)
+                with self.assertRaises(ValueError):
+                    run_replay._run_agent_cmd(
+                        "echo {prompt}", 'Say "hi & echo INJECTED', task_path, self.repo, dict(os.environ)
+                    )
 
         # F3 regression: single-pass placeholder expansion never substitutes {prompt} inside a {task_file} path.
         tricky_task = self.root / "task_{prompt}.md"
