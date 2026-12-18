@@ -1148,6 +1148,38 @@ class BenchmarkPipelineDryRunTests(ArmsCase):
             self.assertEqual((rc, timed_out), (0, False), err)
             self.assertEqual(json.loads(out), ["C:\\dir with space\\", "next"])
 
+            # F2 regression: cmd.exe builtins and missing binaries must not crash with unhandled FileNotFoundError.
+            rc_echo, out_echo, _err_echo, _to_echo = run_replay._run_agent_cmd(
+                "echo {prompt}", "hello", task_path, self.repo, dict(os.environ)
+            )
+            self.assertEqual(rc_echo, 0)
+            self.assertIn("hello", out_echo)
+            rc_miss, _out_miss, _err_miss, _to_miss = run_replay._run_agent_cmd(
+                "definitely_missing_bin_xyz {prompt}", "hello", task_path, self.repo, dict(os.environ)
+            )
+            self.assertNotEqual(rc_miss, 0)
+            with self.assertRaises(ValueError):
+                run_replay._run_agent_cmd(
+                    "echo {prompt}", 'Say "hi & echo INJECTED', task_path, self.repo, dict(os.environ)
+                )
+
+        # F3 regression: single-pass placeholder expansion never substitutes {prompt} inside a {task_file} path.
+        tricky_task = self.root / "task_{prompt}.md"
+        tricky_task.write_text('PROMPT_BODY " & echo INJECTED', encoding="utf-8")
+        rendered = run_replay._render_agent_cmd("tool --file {task_file}", tricky_task.read_text(encoding="utf-8"), tricky_task)
+        self.assertIn("task_{prompt}.md", rendered)
+        self.assertNotIn("PROMPT_BODY", rendered)
+        rc_f3, out_f3, err_f3, _to_f3 = run_replay._run_agent_cmd(
+            f"{_q(PY)} {_q(echo_agent)} --file {{task_file}}",
+            tricky_task.read_text(encoding="utf-8"),
+            tricky_task,
+            self.repo,
+            dict(os.environ),
+        )
+        self.assertEqual(rc_f3, 0, err_f3)
+        f3_resp = json.loads(json.loads(out_f3)["response"])
+        self.assertEqual(f3_resp["argv"], ["--file", str(tricky_task.resolve())])
+
 
 if __name__ == "__main__":
     unittest.main()

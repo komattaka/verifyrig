@@ -166,6 +166,8 @@ def _rmtree(path: Path) -> None:
 
 _WIN_CMD_UNSAFE_RE = re.compile(r'[\r\n\0"&|<>^%!]')
 _WIN_BATCH_EXTS = (".cmd", ".bat")
+_MAT_PLACEHOLDER_RE = re.compile(r"\{task_id\}|\{dest\}")
+_AGENT_PLACEHOLDER_RE = re.compile(r"\{task_file\}|\{prompt\}")
 
 
 def _kill_tree(proc: "subprocess.Popen[str]") -> None:
@@ -246,7 +248,8 @@ def trial_checkout(
     dest = parent / "worktree"
     try:
         if materialize_cmd:
-            cmd = materialize_cmd.replace("{task_id}", _quote_shell_arg(task_id)).replace("{dest}", _quote_shell_arg(str(dest)))
+            mat_values = {"{task_id}": task_id, "{dest}": str(dest)}
+            cmd = _MAT_PLACEHOLDER_RE.sub(lambda m: _quote_shell_arg(mat_values[m.group(0)]), materialize_cmd)
             rc, out, err, _ = _run_shell(cmd, Path.cwd(), os.environ.copy())
             if rc != 0 or not dest.is_dir():
                 tail = (err or out).strip().splitlines()
@@ -732,14 +735,15 @@ def _split_direct_argv_windows(cmd: str) -> list[str] | None:
 
 
 def _render_agent_cmd(agent_cmd: str, task_text: str, task_path: Path) -> str:
-    """Expand optional `{task_file}` and `{prompt}` placeholders for `shell=True` execution."""
-    rendered = agent_cmd
-    if "{task_file}" in rendered:
-        rendered = rendered.replace("{task_file}", _quote_shell_arg(str(task_path.resolve())))
-    if "{prompt}" in rendered:
+    """Expand optional `{task_file}` and `{prompt}` placeholders in one pass for `shell=True` execution."""
+    def _repl(match: re.Match[str]) -> str:
+        token = match.group(0)
+        if token == "{task_file}":
+            return _quote_shell_arg(str(task_path.resolve()))
         prompt_arg = " ".join(task_text.splitlines()) if os.name == "nt" else task_text
-        rendered = rendered.replace("{prompt}", _quote_shell_arg(prompt_arg))
-    return rendered
+        return _quote_shell_arg(prompt_arg)
+
+    return _AGENT_PLACEHOLDER_RE.sub(_repl, agent_cmd)
 
 
 def _run_agent_cmd(
@@ -756,33 +760,36 @@ def _run_agent_cmd(
         if argv is not None:
             resolved_task = str(task_path.resolve())
             substituted: list[str] = []
-            expanded: list[str] = []
-            for tok in argv:
-                val = tok
-                if "{task_file}" in val:
-                    val = val.replace("{task_file}", resolved_task)
-                    substituted.append(resolved_task)
-                if "{prompt}" in val:
-                    val = val.replace("{prompt}", task_text)
-                    substituted.append(task_text)
-                expanded.append(val)
+
+            def _repl_argv(match: re.Match[str]) -> str:
+                val = resolved_task if match.group(0) == "{task_file}" else task_text
+                substituted.append(val)
+                return val
+
+            expanded = [_AGENT_PLACEHOLDER_RE.sub(_repl_argv, tok) for tok in argv]
             exe = shutil.which(expanded[0], path=env.get("PATH"))
-            target = exe or expanded[0]
-            if target.lower().endswith(_WIN_BATCH_EXTS) and any(
-                _WIN_CMD_UNSAFE_RE.search(s) for s in substituted
-            ):
-                raise ValueError(
-                    "unsafe Windows cmd.exe metacharacter in substituted argument for .cmd/.bat shim; "
-                    "use stdin or an executable (.exe) instead"
+            if exe is None and ("/" in expanded[0] or "\\" in expanded[0]):
+                cand = Path(expanded[0])
+                if not cand.is_absolute():
+                    cand = cwd / cand
+                if cand.is_file():
+                    exe = str(cand)
+            if exe is not None:
+                if exe.lower().endswith(_WIN_BATCH_EXTS) and any(
+                    _WIN_CMD_UNSAFE_RE.search(s) for s in substituted
+                ):
+                    raise ValueError(
+                        "unsafe Windows cmd.exe metacharacter in substituted argument for .cmd/.bat shim; "
+                        "use stdin or an executable (.exe) instead"
+                    )
+                return _run_exec(
+                    [exe, *expanded[1:]],
+                    cwd,
+                    env,
+                    shell=False,
+                    input_text=task_text,
+                    timeout=timeout,
                 )
-            return _run_exec(
-                [target, *expanded[1:]],
-                cwd,
-                env,
-                shell=False,
-                input_text=task_text,
-                timeout=timeout,
-            )
     rendered_cmd = _render_agent_cmd(agent_cmd, task_text, task_path)
     return _run_shell(rendered_cmd, cwd, env, input_text=task_text, timeout=timeout)
 

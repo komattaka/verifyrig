@@ -3,6 +3,13 @@
 All notable changes to **verifyrig** are documented in this file.
 The project adopts [Semantic Versioning](https://semver.org/) starting at `0.8.0`.
 
+## [Unreleased]
+
+### Fixed
+- **`scripts/run_replay.py` (`_run_agent_cmd`)**: Fell back to `_render_agent_cmd` + `_run_shell` when `shutil.which` (and explicit file-path check) finds no executable on Windows, preventing unhandled `FileNotFoundError` for `cmd.exe` builtins (e.g. `echo {prompt}`) or missing binaries while keeping metacharacter refusal fail-closed.
+- **`scripts/run_replay.py` (`_render_agent_cmd`, `_run_agent_cmd`, `trial_checkout`)**: Switched placeholder substitution to single-pass regex replacement so literal `{prompt}` in a `{task_file}` path (e.g. `task_{prompt}.md`) is never overwritten by `task_text`.
+- **`scripts/verifyrig/hooks.py` (`_command_signatures`)**: Ignored generic interpreter paths (e.g. `.venv/bin/python`) and keyed `-m <module>` signatures so unrelated scripts in `pre-commit.local` are not falsely flagged as overlapping `gates.json` `tier: fast` entries.
+
 ## [0.8.3] - 2026-12-18
 
 ### Fixed

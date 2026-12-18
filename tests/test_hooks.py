@@ -533,6 +533,28 @@ class ChainedOverlapTests(HookRepoCase):
         status_clean = self.ok(self.vr("hooks", "status"))
         self.assertNotIn("warning: pre-commit.local", status_clean)
 
+    def test_interpreter_path_does_not_false_positive_hook_overlap(self) -> None:
+        self.write_gates(
+            quality_gate_commands=[{"command": [".venv/bin/python", "-m", "pytest"], "tier": "fast"}],
+        )
+        self.commit("add venv pytest gate")
+        local = self.hooks_dir() / "pre-commit.local"
+        local.parent.mkdir(parents=True, exist_ok=True)
+        local.write_text("#!/bin/sh\npython scripts/unrelated_secret_scan.py\n", encoding="utf-8")
+        self.assertEqual(hooks.detect_chained_fast_overlaps(self.repo), [])
+        self.assertNotIn("warning: pre-commit.local", self.ok(self.vr("hooks", "status")))
+
+        local.write_text("#!/bin/sh\npython -m pytest -q\n", encoding="utf-8")
+        self.assertEqual(hooks.detect_chained_fast_overlaps(self.repo), ["gate_cmd_1 (-m pytest)"])
+
+        self.write_gates(
+            quality_gate_commands=[{"command": [".venv/bin/python", "scripts/check.py"], "tier": "fast"}],
+        )
+        local.write_text("#!/bin/sh\npython scripts/other.py\n", encoding="utf-8")
+        self.assertEqual(hooks.detect_chained_fast_overlaps(self.repo), [])
+        local.write_text("#!/bin/sh\npython scripts/check.py\n", encoding="utf-8")
+        self.assertTrue(hooks.detect_chained_fast_overlaps(self.repo))
+
 
 # --------------------------------------------------------------------------- Windows: no bash on PATH
 

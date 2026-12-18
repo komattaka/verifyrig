@@ -171,21 +171,43 @@ def _config_exit(cmd: str, exc: Exception) -> int:
 # --------------------------------------------------------------------------- vr hooks
 
 
+_SCRIPT_EXTS = (".py", ".sh", ".bash", ".ps1", ".js", ".ts", ".mjs", ".rb", ".pl")
+_GENERIC_INTERPRETERS = frozenset({
+    "python", "python3", "py", "node", "nodejs", "sh", "bash", "zsh", "dash",
+    "cmd", "powershell", "pwsh", "env", "ruby", "perl", "uv", "poetry", "npx", "npm", "pnpm", "yarn",
+})
+
+
+def _is_generic_interpreter(token: str) -> bool:
+    base = token.rsplit("/", 1)[-1].lower()
+    base = re.sub(r"\.(?:exe|cmd|bat)$", "", base)
+    return bool(re.match(r"^python3(?:\.\d+)*\Z", base)) or base in _GENERIC_INTERPRETERS
+
+
 def _command_signatures(argv: Sequence[str]) -> List[str]:
-    """Identify script/binary tokens of a gate command for overlap detection with chained hooks."""
+    """Identify script/module/binary tokens of a gate command for overlap detection with chained hooks."""
     sigs: List[str] = []
-    for tok in argv:
+    for idx, tok in enumerate(argv):
         norm = tok.strip().replace("\\", "/")
+        if idx > 0 and argv[idx - 1].strip() == "-m" and norm and not norm.startswith("-"):
+            sigs.append(f"-m {norm}")
+            continue
         if not norm or norm.startswith("-"):
             continue
-        if norm.lower().endswith((".py", ".sh", ".bash", ".ps1", ".js", ".ts", ".mjs", ".rb", ".pl")) or "/" in norm:
+        if idx == 0 and _is_generic_interpreter(norm):
+            continue
+        if norm.lower().endswith(_SCRIPT_EXTS) or ("/" in norm and not _is_generic_interpreter(norm)):
             cleaned = norm[2:] if norm.startswith("./") else norm
             sigs.append(cleaned)
             base = cleaned.rsplit("/", 1)[-1]
-            if base and base != cleaned:
+            if base and base != cleaned and not _is_generic_interpreter(base):
                 sigs.append(base)
     if not sigs and argv:
-        sigs.append(" ".join(argv[:2]) if len(argv) >= 2 else argv[0])
+        first = argv[0].strip().replace("\\", "/")
+        if len(argv) >= 2 and not argv[1].startswith("-"):
+            sigs.append(" ".join(argv[:2]))
+        elif not _is_generic_interpreter(first):
+            sigs.append(first)
     return sigs
 
 
