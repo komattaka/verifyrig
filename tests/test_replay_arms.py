@@ -1186,6 +1186,178 @@ class BenchmarkPipelineDryRunTests(ArmsCase):
         f3_resp = json.loads(json.loads(out_f3)["response"])
         self.assertEqual(f3_resp["argv"], ["--file", str(tricky_task.resolve())])
 
+    def test_windows_cmd_shell_injection_guard_f1(self) -> None:
+        payload = "hi&echo>injected.txt"
+        task_path = self.root / "task_cmd_inj.md"
+        task_path.write_text(payload, encoding="utf-8")
+
+        with mock.patch.object(run_replay.os, "name", "nt"):
+            with mock.patch.object(run_replay.shutil, "which", return_value="C:\\Windows\\System32\\cmd.exe"):
+                with self.assertRaises(ValueError) as ctx:
+                    run_replay._run_agent_cmd("cmd /c echo {prompt}", payload, task_path, self.repo, dict(os.environ))
+                self.assertIn("metacharacter", str(ctx.exception))
+
+        if os.name == "nt":
+            with self.assertRaises(ValueError):
+                run_replay._run_agent_cmd("cmd /c echo {prompt}", payload, task_path, self.repo, dict(os.environ))
+            self.assertFalse((self.repo / "injected.txt").exists())
+            rc, out, err, timed_out = run_replay._run_agent_cmd(
+                "cmd /c echo {prompt}", "hello", task_path, self.repo, dict(os.environ)
+            )
+            self.assertEqual((rc, timed_out), (0, False), err)
+            self.assertIn("hello", out)
+
+    def test_windows_non_executable_direct_path_fails_closed_f2(self) -> None:
+        task_path = self.root / "task_non_exec.md"
+        task_path.write_text("hello", encoding="utf-8")
+        agent_script = self.repo / "agent.py"
+        agent_script.write_text("print('hi')\n", encoding="utf-8")
+
+        with mock.patch.object(run_replay.os, "name", "nt"):
+            with mock.patch.object(run_replay.shutil, "which", return_value=None):
+                with self.assertRaises(ValueError) as ctx:
+                    run_replay._run_agent_cmd("./agent.py {prompt}", "hello", task_path, self.repo, dict(os.environ))
+                self.assertIn("non-executable", str(ctx.exception))
+            with mock.patch.object(run_replay.shutil, "which", return_value="C:\\bin\\agent.py"):
+                with self.assertRaises(ValueError) as ctx:
+                    run_replay._run_agent_cmd("agent.py {prompt}", "hello", task_path, self.repo, dict(os.environ))
+                self.assertIn("non-Win32", str(ctx.exception))
+
+        if os.name == "nt":
+            with self.assertRaises(ValueError):
+                run_replay._run_agent_cmd("./agent.py {prompt}", "hello", task_path, self.repo, dict(os.environ))
+            # Create agent.py in the materialized checkout via setup_cmd and verify run_arms records void cleanly.
+            setup_py = self.tools / "make_agent_py.py"
+            setup_py.write_text(
+                "import pathlib; pathlib.Path('agent.py').write_text('print(1)\\n', encoding='utf-8')\n",
+                encoding="utf-8",
+            )
+            arm = {
+                "name": "A2-nonexec",
+                "strategy": "serial-escalation",
+                "profile": "antigravity",
+                "setup_cmd": f"{_q(PY)} {_q(setup_py)}",
+                "agent_cmd": "./agent.py {prompt}",
+            }
+            res = run_replay.run_arms(
+                self.repo, "HEAD", [arm], [task_path], trials=1, verify_cmd=self.verify_cmd,
+                out_path=self.out_file, grader_dir=self.grader, dry_run=False,
+            )
+            self.assertEqual(res["void"], 1)
+            rec = self.records()[0]
+            self.assertTrue(rec["void"])
+            self.assertIn("non-executable", rec["void_reason"])
+
+    def test_windows_batch_shim_quotes_delimiters_f3(self) -> None:
+        task_paren = self.root / "task(1).md"
+        task_paren.write_text("a=b", encoding="utf-8")
+
+        with mock.patch.object(run_replay.os, "name", "nt"):
+            with mock.patch.object(run_replay.shutil, "which", return_value="C:\\dir with space\\shim.cmd"):
+                with mock.patch.object(run_replay, "_run_exec", return_value=(0, "", "", False)) as m_exec:
+                    run_replay._run_agent_cmd(
+                        "shim --prompt {prompt} --file {task_file}",
+                        "a=b",
+                        task_paren,
+                        self.repo,
+                        {"COMSPEC": "C:\\Windows\\System32\\cmd.exe"},
+                    )
+                    cmd_arg = m_exec.call_args[0][0]
+                    self.assertFalse(m_exec.call_args[1]["shell"])
+                    self.assertIn("/d /s /c ", cmd_arg)
+                    self.assertIn('"C:\\dir with space\\shim.cmd"', cmd_arg)
+                    self.assertIn('"a=b"', cmd_arg)
+                    self.assertIn("task(1).md", cmd_arg)
+
+        if os.name == "nt":
+            echo_agent = self.tools / "echo_argv_f3.py"
+            echo_agent.write_text(
+                "import json, sys\n"
+                "print(json.dumps(sys.argv[1:]))\n",
+                encoding="utf-8",
+            )
+            shim_dir = self.tools / "dir with space"
+            shim_dir.mkdir(exist_ok=True)
+            shim = shim_dir / "echo_args.cmd"
+            shim.write_text(
+                "@echo off\r\n"
+                'if "%~1"=="" (\r\n'
+                "  exit /b 2\r\n"
+                ")\r\n"
+                f'"{PY}" "{echo_agent}" %*\r\n',
+                encoding="utf-8",
+            )
+            for payload in ("a=b", "a;b", "a,b", "task(1).md"):
+                rc, out, err, timed_out = run_replay._run_agent_cmd(
+                    f'"{shim}" --prompt {{prompt}}',
+                    payload,
+                    task_paren,
+                    self.repo,
+                    dict(os.environ),
+                )
+                self.assertEqual((rc, timed_out), (0, False), f"payload={payload!r} err={err!r}")
+                self.assertEqual(json.loads(out), ["--prompt", payload])
+            rc_tf, out_tf, err_tf, timed_out_tf = run_replay._run_agent_cmd(
+                f'"{shim}" --file {{task_file}}',
+                "plain",
+                task_paren,
+                self.repo,
+                dict(os.environ),
+            )
+            self.assertEqual((rc_tf, timed_out_tf), (0, False), err_tf)
+            self.assertEqual(json.loads(out_tf), ["--file", str(task_paren.resolve())])
+
+    def test_windows_case_insensitive_path_lookup_f4(self) -> None:
+        normalized = run_replay.validate_arms([{"name": "A0", "agent_cmd": "x", "env": {"Path": "C:\\custom"}}])[0]
+        with mock.patch.object(run_replay.os, "name", "nt"):
+            with mock.patch.dict(os.environ, {"PATH": "C:\\old"}, clear=True):
+                env = run_replay._arm_env(normalized, {}, 1, "a" * 40)
+            path_keys = [k for k in env if k.upper() == "PATH"]
+            self.assertEqual(path_keys, ["Path"])
+            self.assertEqual(run_replay._env_get_ci(env, "PATH"), "C:\\custom")
+            self.assertEqual(run_replay._env_get_ci({"PATH": "C:\\old", "Path": "C:\\new"}, "PATH"), "C:\\new")
+
+        if os.name == "nt":
+            task_path = self.root / "task_ci_path.md"
+            task_path.write_text("fix a & b", encoding="utf-8")
+            echo_agent = self.tools / "echo_argv_f4.py"
+            echo_agent.write_text(
+                "import json, sys\n"
+                "print(json.dumps(sys.argv[1:]))\n",
+                encoding="utf-8",
+            )
+            empty_dir = self.tools / "empty_path"
+            empty_dir.mkdir(exist_ok=True)
+            py_dir = str(Path(PY).parent)
+            py_stem = Path(PY).stem
+            direct_env = dict(os.environ)
+            direct_env["PATH"] = str(empty_dir)
+            direct_env["Path"] = py_dir
+            rc, out, err, timed_out = run_replay._run_agent_cmd(
+                f"{py_stem} {_q(echo_agent)} --prompt {{prompt}}",
+                "fix a & b",
+                task_path,
+                self.repo,
+                direct_env,
+            )
+            self.assertEqual((rc, timed_out), (0, False), err)
+            self.assertEqual(json.loads(out), ["--prompt", "fix a & b"])
+
+            arm_py = run_replay.validate_arms(
+                [{"name": "A0", "agent_cmd": "x", "isolate": False, "env": {"Path": py_dir}}]
+            )[0]
+            merged = run_replay._arm_env(arm_py, {}, 1, "b" * 40)
+            self.assertEqual([k for k in merged if k.upper() == "PATH"], ["Path"])
+            rc2, out2, err2, timed_out2 = run_replay._run_agent_cmd(
+                f"{py_stem} {_q(echo_agent)} --prompt {{prompt}}",
+                "fix a & b",
+                task_path,
+                self.repo,
+                merged,
+            )
+            self.assertEqual((rc2, timed_out2), (0, False), err2)
+            self.assertEqual(json.loads(out2), ["--prompt", "fix a & b"])
+
 
 if __name__ == "__main__":
     unittest.main()

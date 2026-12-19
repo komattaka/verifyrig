@@ -37,6 +37,7 @@ import argparse
 import contextlib
 import datetime as _dt
 import json
+import ntpath
 import os
 import re
 import shlex
@@ -166,6 +167,8 @@ def _rmtree(path: Path) -> None:
 
 _WIN_CMD_UNSAFE_RE = re.compile(r'[\r\n\0"&|<>^%!]')
 _WIN_BATCH_EXTS = (".cmd", ".bat")
+_WIN_SHELL_EXES = frozenset({"cmd.exe", "cmd", "command.com"})
+_WIN_DIRECT_EXEC_EXTS = frozenset({".exe", ".com", ".bat", ".cmd"})
 _MAT_PLACEHOLDER_RE = re.compile(r"\{task_id\}|\{dest\}")
 _AGENT_PLACEHOLDER_RE = re.compile(r"\{task_file\}|\{prompt\}")
 
@@ -550,6 +553,27 @@ def _scan_config(roots: dict[str, Path]) -> dict[str, int]:
     return dict(sorted(found.items()))
 
 
+def _env_get_ci(env: dict[str, str], name: str) -> str | None:
+    if os.name != "nt":
+        return env.get(name)
+    target = name.upper()
+    for key, val in reversed(list(env.items())):
+        if key.upper() == target:
+            return val
+    return None
+
+
+def _env_update_ci(env: dict[str, str], updates: dict[str, str]) -> None:
+    if os.name != "nt":
+        env.update(updates)
+        return
+    for key, val in updates.items():
+        target = key.upper()
+        for existing in [k for k in env if k.upper() == target]:
+            del env[existing]
+        env[key] = val
+
+
 def _arm_env(arm: dict[str, Any], env_map: dict[str, str], trial: int, sha: str) -> dict[str, str]:
     if arm["isolate"]:
         allowed_upper = {name.upper() for name in BASE_ENV_NAMES} | {name.upper() for name in arm["env_passthrough"]}
@@ -559,12 +583,11 @@ def _arm_env(arm: dict[str, Any], env_map: dict[str, str], trial: int, sha: str)
             for k, v in os.environ.items()
             if k.upper() in allowed_upper and k.upper() not in strip_upper
         }
-        env.update(env_map)
+        _env_update_ci(env, env_map)
     else:
         env = os.environ.copy()
-    env.update(arm["env"])
-    env["VERIFYRIG_TRIAL"] = str(trial)
-    env["VERIFYRIG_COMMIT"] = sha
+    _env_update_ci(env, arm["env"])
+    _env_update_ci(env, {"VERIFYRIG_TRIAL": str(trial), "VERIFYRIG_COMMIT": sha})
     return env
 
 
@@ -767,29 +790,63 @@ def _run_agent_cmd(
                 return val
 
             expanded = [_AGENT_PLACEHOLDER_RE.sub(_repl_argv, tok) for tok in argv]
-            exe = shutil.which(expanded[0], path=env.get("PATH"))
+            path_val = _env_get_ci(env, "PATH")
+            exe = shutil.which(expanded[0], path=path_val)
+            if exe is not None and ntpath.splitext(exe)[1].lower() not in _WIN_DIRECT_EXEC_EXTS:
+                raise ValueError(
+                    f"cannot execute non-Win32 file {exe!r} directly on Windows; "
+                    "invoke via its interpreter instead"
+                )
             if exe is None and ("/" in expanded[0] or "\\" in expanded[0]):
                 cand = Path(expanded[0])
                 if not cand.is_absolute():
                     cand = cwd / cand
                 if cand.is_file():
+                    if ntpath.splitext(str(cand))[1].lower() not in _WIN_DIRECT_EXEC_EXTS:
+                        raise ValueError(
+                            f"cannot execute non-executable Windows file {expanded[0]!r} directly; "
+                            "invoke via its interpreter instead"
+                        )
                     exe = str(cand)
             if exe is not None:
-                if exe.lower().endswith(_WIN_BATCH_EXTS) and any(
-                    _WIN_CMD_UNSAFE_RE.search(s) for s in substituted
-                ):
-                    raise ValueError(
-                        "unsafe Windows cmd.exe metacharacter in substituted argument for .cmd/.bat shim; "
-                        "use stdin or an executable (.exe) instead"
-                    )
-                return _run_exec(
-                    [exe, *expanded[1:]],
-                    cwd,
-                    env,
-                    shell=False,
-                    input_text=task_text,
-                    timeout=timeout,
-                )
+                if ntpath.basename(exe).lower() in _WIN_SHELL_EXES:
+                    if any(_WIN_CMD_UNSAFE_RE.search(s) for s in substituted):
+                        raise ValueError(
+                            "unsafe Windows cmd.exe metacharacter in substituted argument for Windows shell; "
+                            "use stdin or a direct executable (.exe) instead"
+                        )
+                elif ntpath.splitext(exe)[1].lower() in _WIN_BATCH_EXTS:
+                    if any(_WIN_CMD_UNSAFE_RE.search(s) for s in substituted):
+                        raise ValueError(
+                            "unsafe Windows cmd.exe metacharacter in substituted argument for .cmd/.bat shim; "
+                            "use stdin or an executable (.exe) instead"
+                        )
+                    cmdline = " ".join(_quote_shell_arg(tok) for tok in (exe, *expanded[1:]))
+                    comspec = _env_get_ci(env, "COMSPEC") or os.environ.get("COMSPEC") or "cmd.exe"
+                    comspec_q = _quote_shell_arg(comspec)
+                    try:
+                        return _run_exec(
+                            f'{comspec_q} /d /s /c "{cmdline}"',
+                            cwd,
+                            env,
+                            shell=False,
+                            input_text=task_text,
+                            timeout=timeout,
+                        )
+                    except OSError as exc:
+                        raise ValueError(f"failed to execute {exe!r}: {exc}") from exc
+                else:
+                    try:
+                        return _run_exec(
+                            [exe, *expanded[1:]],
+                            cwd,
+                            env,
+                            shell=False,
+                            input_text=task_text,
+                            timeout=timeout,
+                        )
+                    except OSError as exc:
+                        raise ValueError(f"failed to execute {exe!r}: {exc}") from exc
     rendered_cmd = _render_agent_cmd(agent_cmd, task_text, task_path)
     return _run_shell(rendered_cmd, cwd, env, input_text=task_text, timeout=timeout)
 
