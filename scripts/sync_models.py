@@ -636,7 +636,8 @@ def build_d16_model_draft(
 def run_d16_draft(args: argparse.Namespace) -> int:
     if not args.model or not args.rank:
         raise SyncError("--mode d16-draft requires --model and --rank")
-    efforts = [e.strip() for e in (args.efforts or "low,medium,high").split(",") if e.strip()]
+    raw_efforts = "low,medium,high" if args.efforts is None else args.efforts
+    efforts = [e.strip() for e in raw_efforts.split(",") if e.strip()]
     res = build_d16_model_draft(
         Path(args.repo).resolve(),
         model=args.model,

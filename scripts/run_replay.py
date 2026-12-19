@@ -680,7 +680,7 @@ def _quote_shell_arg(value: str) -> str:
             raise ValueError(
                 "unsafe Windows cmd.exe metacharacter in shell argument; pass prompt via stdin or direct executable without shell=True"
             )
-        if not value or any(ch in " \t\v" for ch in value):
+        if not value or any(ch in " \t\v;,=()" for ch in value):
             trailing = len(value) - len(value.rstrip("\\"))
             return f'"{value}{"\\" * trailing}"'
         return value

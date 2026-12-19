@@ -1135,11 +1135,15 @@ class BenchmarkPipelineDryRunTests(ArmsCase):
         self.assertTrue(self.records()[0]["void"])
         self.assertIn("metacharacter", self.records()[0]["void_reason"])
 
-        # F1 regression: Windows cmd.exe quoting must double trailing backslashes before the closing quote.
+        # F1 regression: Windows cmd.exe quoting must double trailing backslashes before the closing quote
+        # and quote cmd.exe parameter delimiters/grouping chars (; , = ( )).
         with mock.patch.object(run_replay.os, "name", "nt"):
             self.assertEqual(run_replay._quote_shell_arg("C:\\dir with space\\"), '"C:\\dir with space\\\\"')
             self.assertEqual(run_replay._quote_shell_arg("C:\\a b\\\\"), '"C:\\a b\\\\\\\\"')
             self.assertEqual(run_replay._quote_shell_arg(""), '""')
+            for delim in ("a=b", "a;b", "a,b", "foo)bar", "foo(bar)"):
+                self.assertEqual(run_replay._quote_shell_arg(delim), f'"{delim}"')
+            self.assertEqual(run_replay._quote_shell_arg("plain"), "plain")
         if os.name == "nt":
             q_py = run_replay._quote_shell_arg(PY)
             q_dir = run_replay._quote_shell_arg("C:\\dir with space\\")

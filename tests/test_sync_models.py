@@ -310,6 +310,11 @@ class SyncModelsTests(unittest.TestCase):
                 "--expires-days", "999999999",
             ])
             self.assertEqual(rc_overflow, 3)
+            rc_empty_eff = sync_models.main([
+                "--mode", "d16-draft", "--repo", str(repo),
+                "--model", "gemini-5-nova", "--rank", "high", "--efforts", "",
+            ])
+            self.assertEqual(rc_empty_eff, 3)
             with self.assertRaises(sync_models.SyncError):
                 sync_models.build_d16_model_draft(
                     repo, model="gemini-4-neon", rank="high", efforts=["high"], expires_days=0,
