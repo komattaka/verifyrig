@@ -769,6 +769,21 @@ def _render_agent_cmd(agent_cmd: str, task_text: str, task_path: Path) -> str:
     return _AGENT_PLACEHOLDER_RE.sub(_repl, agent_cmd)
 
 
+def _expand_agent_argv(
+    argv: list[str], prompt_val: str, resolved_task: str
+) -> tuple[list[str], list[str]]:
+    """Expand `{task_file}` and `{prompt}` in one pass across argv tokens."""
+    substituted: list[str] = []
+
+    def _repl_argv(match: re.Match[str]) -> str:
+        val = resolved_task if match.group(0) == "{task_file}" else prompt_val
+        substituted.append(val)
+        return val
+
+    expanded = [_AGENT_PLACEHOLDER_RE.sub(_repl_argv, tok) for tok in argv]
+    return expanded, substituted
+
+
 def _run_agent_cmd(
     agent_cmd: str,
     task_text: str,
@@ -782,46 +797,53 @@ def _run_agent_cmd(
         argv = _split_direct_argv_windows(agent_cmd)
         if argv is not None:
             resolved_task = str(task_path.resolve())
-            substituted: list[str] = []
-
-            def _repl_argv(match: re.Match[str]) -> str:
-                val = resolved_task if match.group(0) == "{task_file}" else task_text
-                substituted.append(val)
-                return val
-
-            expanded = [_AGENT_PLACEHOLDER_RE.sub(_repl_argv, tok) for tok in argv]
+            expanded, _ = _expand_agent_argv(argv, task_text, resolved_task)
             path_val = _env_get_ci(env, "PATH")
-            exe = shutil.which(expanded[0], path=path_val)
-            if exe is not None and ntpath.splitext(exe)[1].lower() not in _WIN_DIRECT_EXEC_EXTS:
-                raise ValueError(
-                    f"cannot execute non-Win32 file {exe!r} directly on Windows; "
-                    "invoke via its interpreter instead"
-                )
-            if exe is None and ("/" in expanded[0] or "\\" in expanded[0]):
-                cand = Path(expanded[0])
-                if not cand.is_absolute():
-                    cand = cwd / cand
+            prog = expanded[0]
+            exe: str | None = None
+            if "/" in prog or "\\" in prog:
+                cand = Path(prog)
+                is_abs = cand.is_absolute() or ntpath.isabs(prog)
+                if not is_abs and not ntpath.splitdrive(prog)[0]:
+                    cand = cwd.resolve() / cand
                 if cand.is_file():
                     if ntpath.splitext(str(cand))[1].lower() not in _WIN_DIRECT_EXEC_EXTS:
                         raise ValueError(
-                            f"cannot execute non-executable Windows file {expanded[0]!r} directly; "
+                            f"cannot execute non-executable Windows file {prog!r} directly; "
                             "invoke via its interpreter instead"
                         )
                     exe = str(cand)
+                else:
+                    exe = shutil.which(str(cand), path=path_val)
+                    if exe is not None and ntpath.splitext(exe)[1].lower() not in _WIN_DIRECT_EXEC_EXTS:
+                        raise ValueError(
+                            f"cannot execute non-Win32 file {exe!r} directly on Windows; "
+                            "invoke via its interpreter instead"
+                        )
+            else:
+                exe = shutil.which(prog, path=path_val)
+                if exe is not None and ntpath.splitext(exe)[1].lower() not in _WIN_DIRECT_EXEC_EXTS:
+                    raise ValueError(
+                        f"cannot execute non-Win32 file {exe!r} directly on Windows; "
+                        "invoke via its interpreter instead"
+                    )
             if exe is not None:
+                flat_prompt = " ".join(task_text.splitlines())
                 if ntpath.basename(exe).lower() in _WIN_SHELL_EXES:
-                    if any(_WIN_CMD_UNSAFE_RE.search(s) for s in substituted):
+                    _cmd_expanded, cmd_substituted = _expand_agent_argv(argv, flat_prompt, resolved_task)
+                    if any(_WIN_CMD_UNSAFE_RE.search(s) for s in cmd_substituted):
                         raise ValueError(
                             "unsafe Windows cmd.exe metacharacter in substituted argument for Windows shell; "
                             "use stdin or a direct executable (.exe) instead"
                         )
                 elif ntpath.splitext(exe)[1].lower() in _WIN_BATCH_EXTS:
-                    if any(_WIN_CMD_UNSAFE_RE.search(s) for s in substituted):
+                    cmd_expanded, cmd_substituted = _expand_agent_argv(argv, flat_prompt, resolved_task)
+                    if any(_WIN_CMD_UNSAFE_RE.search(s) for s in cmd_substituted):
                         raise ValueError(
                             "unsafe Windows cmd.exe metacharacter in substituted argument for .cmd/.bat shim; "
                             "use stdin or an executable (.exe) instead"
                         )
-                    cmdline = " ".join(_quote_shell_arg(tok) for tok in (exe, *expanded[1:]))
+                    cmdline = " ".join(_quote_shell_arg(tok) for tok in (exe, *cmd_expanded[1:]))
                     comspec = _env_get_ci(env, "COMSPEC") or os.environ.get("COMSPEC") or "cmd.exe"
                     comspec_q = _quote_shell_arg(comspec)
                     try:

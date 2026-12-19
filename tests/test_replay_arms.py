@@ -1358,6 +1358,146 @@ class BenchmarkPipelineDryRunTests(ArmsCase):
             self.assertEqual((rc2, timed_out2), (0, False), err2)
             self.assertEqual(json.loads(out2), ["--prompt", "fix a & b"])
 
+    def test_windows_batch_and_cmd_flatten_multiline_prompt_f1(self) -> None:
+        task_text = "Fix the bug.\nKeep behavior intact.\n"
+        unsafe_text = "Line 1\nhi&echo>injected.txt\n"
+        task_path = self.root / "task_multiline.md"
+        task_path.write_text(task_text, encoding="utf-8")
+
+        with mock.patch.object(run_replay.os, "name", "nt"):
+            with mock.patch.object(run_replay.shutil, "which", return_value="C:\\dir with space\\shim.cmd"):
+                with mock.patch.object(run_replay, "_run_exec", return_value=(0, "", "", False)) as m_exec:
+                    rc, _out, _err, _to = run_replay._run_agent_cmd(
+                        "shim --prompt {prompt}",
+                        task_text,
+                        task_path,
+                        self.repo,
+                        {"COMSPEC": "C:\\Windows\\System32\\cmd.exe"},
+                    )
+                    self.assertEqual(rc, 0)
+                    cmd_arg = m_exec.call_args[0][0]
+                    self.assertIn('"Fix the bug. Keep behavior intact."', cmd_arg)
+                    self.assertNotIn("\n", cmd_arg)
+                    self.assertEqual(m_exec.call_args[1]["input_text"], task_text)
+                with self.assertRaises(ValueError):
+                    run_replay._run_agent_cmd(
+                        "shim --prompt {prompt}",
+                        unsafe_text,
+                        task_path,
+                        self.repo,
+                        {"COMSPEC": "C:\\Windows\\System32\\cmd.exe"},
+                    )
+            with mock.patch.object(run_replay.shutil, "which", return_value="C:\\Windows\\System32\\cmd.exe"):
+                with self.assertRaises(ValueError):
+                    run_replay._run_agent_cmd(
+                        "cmd /c echo {prompt}",
+                        unsafe_text,
+                        task_path,
+                        self.repo,
+                        {"COMSPEC": "C:\\Windows\\System32\\cmd.exe"},
+                    )
+
+        if os.name == "nt":
+            echo_agent = self.tools / "echo_argv_stdin_f1.py"
+            echo_agent.write_text(
+                "import json, sys\n"
+                "print(json.dumps({'argv': sys.argv[1:], 'stdin': sys.stdin.read()}))\n",
+                encoding="utf-8",
+            )
+            shim_dir = self.tools / "shim multiline"
+            shim_dir.mkdir(exist_ok=True)
+            shim = shim_dir / "echo_args.cmd"
+            shim.write_text(
+                f'@echo off\r\n"{PY}" "{echo_agent}" %*\r\n',
+                encoding="utf-8",
+            )
+            rc, out, err, timed_out = run_replay._run_agent_cmd(
+                f'"{shim}" --prompt {{prompt}}',
+                task_text,
+                task_path,
+                self.repo,
+                dict(os.environ),
+            )
+            self.assertEqual((rc, timed_out), (0, False), err)
+            seen = json.loads(out)
+            self.assertEqual(seen["argv"], ["--prompt", "Fix the bug. Keep behavior intact."])
+            self.assertEqual(seen["stdin"], task_text)
+
+            rc_cmd, out_cmd, err_cmd, to_cmd = run_replay._run_agent_cmd(
+                "cmd /c echo {prompt}",
+                task_text,
+                task_path,
+                self.repo,
+                dict(os.environ),
+            )
+            self.assertEqual((rc_cmd, to_cmd), (0, False), err_cmd)
+            self.assertIn("Fix the bug. Keep behavior intact.", out_cmd)
+
+            with self.assertRaises(ValueError):
+                run_replay._run_agent_cmd(
+                    "cmd /c echo {prompt}",
+                    unsafe_text,
+                    task_path,
+                    self.repo,
+                    dict(os.environ),
+                )
+            self.assertFalse((self.repo / "injected.txt").exists())
+
+    def test_windows_relative_exe_resolves_against_trial_cwd_f2(self) -> None:
+        task_path = self.root / "task_rel_exe.md"
+        task_path.write_text("hello", encoding="utf-8")
+        parent_dir = self.tools / "parent_cwd"
+        trial_dir = self.tools / "trial_cwd"
+        parent_dir.mkdir(exist_ok=True)
+        trial_dir.mkdir(exist_ok=True)
+        (parent_dir / "mytool.cmd").write_text("@echo off\r\necho FROM_PARENT\r\n", encoding="utf-8")
+        (trial_dir / "mytool.cmd").write_text("@echo off\r\necho FROM_TRIAL\r\n", encoding="utf-8")
+        (parent_dir / "only_in_parent.cmd").write_text("@echo off\r\necho FROM_PARENT\r\n", encoding="utf-8")
+
+        orig_cwd = os.getcwd()
+        try:
+            os.chdir(parent_dir)
+            with mock.patch.object(run_replay.os, "name", "nt"):
+                with mock.patch.object(run_replay, "_run_exec", return_value=(0, "", "", False)) as m_exec:
+                    run_replay._run_agent_cmd(
+                        "./mytool.cmd --prompt {prompt}",
+                        "hello",
+                        task_path,
+                        trial_dir,
+                        {"COMSPEC": "C:\\Windows\\System32\\cmd.exe"},
+                    )
+                    cmd_arg = m_exec.call_args[0][0]
+                    self.assertIn(str((trial_dir / "mytool.cmd").resolve()), cmd_arg)
+                    self.assertNotIn(str((parent_dir / "mytool.cmd").resolve()), cmd_arg)
+
+                with mock.patch.object(run_replay.shutil, "which", return_value=None) as m_which:
+                    with mock.patch.object(run_replay, "_run_shell", return_value=(1, "", "", False)):
+                        run_replay._run_agent_cmd(
+                            "./only_in_parent.cmd --prompt {prompt}",
+                            "hello",
+                            task_path,
+                            trial_dir,
+                            {"COMSPEC": "C:\\Windows\\System32\\cmd.exe"},
+                        )
+                    self.assertTrue(m_which.called)
+                    self.assertEqual(
+                        m_which.call_args[0][0],
+                        str(trial_dir.resolve() / "only_in_parent.cmd"),
+                    )
+
+            if os.name == "nt":
+                (parent_dir / "which_cwd.cmd").write_text("@echo off\r\necho FROM_PARENT\r\n", encoding="utf-8")
+                (trial_dir / "which_cwd.cmd").write_text("@echo off\r\necho FROM_TRIAL\r\n", encoding="utf-8")
+                for cmd_tmpl in ("./which_cwd.cmd {prompt}", "./which_cwd {prompt}"):
+                    rc, out, err, timed_out = run_replay._run_agent_cmd(
+                        cmd_tmpl, "hello", task_path, trial_dir, dict(os.environ)
+                    )
+                    self.assertEqual((rc, timed_out), (0, False), f"cmd={cmd_tmpl!r} err={err!r}")
+                    self.assertIn("FROM_TRIAL", out)
+                    self.assertNotIn("FROM_PARENT", out)
+        finally:
+            os.chdir(orig_cwd)
+
 
 if __name__ == "__main__":
     unittest.main()
