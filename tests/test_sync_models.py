@@ -255,6 +255,66 @@ class SyncModelsTests(unittest.TestCase):
         self.assertEqual(captured, [["C:\\bin\\agy.CMD", "models"]])
         self.assertTrue(any(m["id"] == "gemini-4-neon" for m in models))
 
+    def test_windows_quoted_cli_cmd_strips_quotes_and_executes(self) -> None:
+        cmd_str = f'"{sys.executable}" -c "print(\'gemini-4-neon-high\')"'
+        parsed = sync_models._split_cli_cmd_windows(cmd_str)
+        self.assertEqual(parsed, [sys.executable, "-c", "print('gemini-4-neon-high')"])
+        with self.assertRaises(sync_models.SyncError):
+            sync_models._split_cli_cmd_windows('agy "unclosed')
+        if os.name == "nt":
+            models = sync_models.fetch_models(
+                sync_models._build_parser().parse_args(["--source", "local-cli", "--cli-cmd", cmd_str])
+            )
+            self.assertEqual([m["id"] for m in models], ["gemini-4-neon"])
+
+    def test_corrupt_snapshot_fails_closed_without_overwrite(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            feed = root / "feed.json"
+            feed.write_text(json.dumps(OPENROUTER_FIXTURE), encoding="utf-8")
+            snap = root / "catalog.json"
+            bad_content = "{not valid json\n"
+            snap.write_text(bad_content, encoding="utf-8")
+            rc = sync_models.main([
+                "--source", "json", "--input", str(feed), "--mode", "kit-sync", "--snapshot", str(snap),
+            ])
+            self.assertEqual(rc, 3)
+            self.assertEqual(snap.read_text(encoding="utf-8"), bad_content)
+
+            snap.write_text(json.dumps({"schema": "other"}), encoding="utf-8")
+            rc_shape = sync_models.main([
+                "--source", "json", "--input", str(feed), "--mode", "kit-sync", "--snapshot", str(snap),
+            ])
+            self.assertEqual(rc_shape, 3)
+            self.assertEqual(json.loads(snap.read_text(encoding="utf-8")), {"schema": "other"})
+
+    def test_d16_draft_merges_existing_efforts_and_guards_expires_days_overflow(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            install_into_repo(KIT_ROOT, repo, profile="antigravity", dry_run=False)
+            prof_path = repo / ".verifyrig" / "profile.yaml"
+            prof_path.write_text(
+                prof_path.read_text(encoding="utf-8")
+                + "\nverifier_strength:\n  gemini-4-neon: {low: light}\n",
+                encoding="utf-8",
+            )
+            res = sync_models.build_d16_model_draft(
+                repo, model="gemini-4-neon", rank="high", efforts=["max"], expires_days=90,
+            )
+            self.assertIn("gemini-4-neon: {low: light, max: high}", res["profile_snippet"])
+
+            rc_overflow = sync_models.main([
+                "--mode", "d16-draft", "--repo", str(repo),
+                "--model", "gemini-4-neon", "--rank", "high", "--efforts", "high",
+                "--expires-days", "999999999",
+            ])
+            self.assertEqual(rc_overflow, 3)
+            with self.assertRaises(sync_models.SyncError):
+                sync_models.build_d16_model_draft(
+                    repo, model="gemini-4-neon", rank="high", efforts=["high"], expires_days=0,
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -311,6 +311,51 @@ def parse_local_cli_models(text: str, *, harness: str = "antigravity") -> List[D
     return models
 
 
+def _split_cli_cmd_windows(raw: str) -> List[str]:
+    """Parse a Windows ``--cli-cmd`` into argv tokens, stripping outer quotes per CommandLineToArgvW rules."""
+    if any(ch in raw for ch in ("\r", "\n", "\0")):
+        raise SyncError(f"invalid --cli-cmd {raw!r}: contains control character")
+    argv: List[str] = []
+    i = 0
+    n = len(raw)
+    while i < n:
+        while i < n and raw[i] in " \t\v":
+            i += 1
+        if i >= n:
+            break
+        buf: List[str] = []
+        in_quote = False
+        bs = 0
+        while i < n:
+            ch = raw[i]
+            if not in_quote and ch in " \t\v":
+                break
+            if ch == "\\":
+                bs += 1
+                i += 1
+                continue
+            if ch == '"':
+                buf.append("\\" * (bs // 2))
+                if bs % 2 == 1:
+                    buf.append('"')
+                else:
+                    in_quote = not in_quote
+                bs = 0
+                i += 1
+                continue
+            if bs:
+                buf.append("\\" * bs)
+                bs = 0
+            buf.append(ch)
+            i += 1
+        if in_quote:
+            raise SyncError(f"invalid --cli-cmd {raw!r}: No closing quotation")
+        if bs:
+            buf.append("\\" * bs)
+        argv.append("".join(buf))
+    return argv
+
+
 def fetch_models(args: argparse.Namespace) -> List[Dict[str, Any]]:
     """Load and normalize model records from the configured ``--source``."""
     providers = _provider_filter(args.providers)
@@ -335,10 +380,13 @@ def fetch_models(args: argparse.Namespace) -> List[Dict[str, Any]]:
         return normalize_catalog_payload(payload, providers=providers, source_name="json")
 
     if args.source == "local-cli":
-        try:
-            cmd = shlex.split(args.cli_cmd, posix=(os.name != "nt"))
-        except ValueError as exc:
-            raise SyncError(f"invalid --cli-cmd {args.cli_cmd!r}: {exc}") from exc
+        if os.name == "nt":
+            cmd = _split_cli_cmd_windows(args.cli_cmd)
+        else:
+            try:
+                cmd = shlex.split(args.cli_cmd, posix=True)
+            except ValueError as exc:
+                raise SyncError(f"invalid --cli-cmd {args.cli_cmd!r}: {exc}") from exc
         if not cmd:
             raise SyncError("--cli-cmd must not be empty")
         resolved = shutil.which(cmd[0])
@@ -452,10 +500,11 @@ def run_kit_sync(args: argparse.Namespace, models: List[Dict[str, Any]]) -> int:
     if snap_path.is_file():
         try:
             prev_data = json.loads(snap_path.read_text(encoding="utf-8-sig"))
-            if isinstance(prev_data, dict) and isinstance(prev_data.get("models"), list):
-                prev_models = normalize_catalog_payload(prev_data, providers=None)
-        except (OSError, UnicodeDecodeError, ValueError):
-            prev_models = []
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
+            raise SyncError(f"cannot read existing snapshot {snap_path}: {exc}") from exc
+        if not (isinstance(prev_data, dict) and isinstance(prev_data.get("models"), list)):
+            raise SyncError(f"invalid existing snapshot {snap_path}: expected JSON object with 'models' list")
+        prev_models = normalize_catalog_payload(prev_data, providers=None)
     diff = diff_catalogs(prev_models, models)
     ts = decisions.fmt_ts(decisions.utc_now())
     if diff["changed"] or not snap_path.is_file():
@@ -532,7 +581,9 @@ def build_d16_model_draft(
     if repo_profile and repo_profile.verifier_strength:
         for m, row in repo_profile.verifier_strength.items():
             strength[profiles.norm(m)] = {profiles.norm(e): r for e, r in row.items()}
-    strength[norm_model] = {e: rank for e in effort_list}
+    model_row = strength.setdefault(norm_model, {})
+    for e in effort_list:
+        model_row[e] = rank
 
     effort_order = list(repo_profile.effort_order) if (repo_profile and repo_profile.effort_order is not None) else None
     override_prof = profiles.Profile(
@@ -547,7 +598,12 @@ def build_d16_model_draft(
     )
     digest = profiles.strength_override_digest(override_prof)
     now = decisions.utc_now()
-    expires_at = decisions.fmt_ts(now + timedelta(days=expires_days))
+    if not isinstance(expires_days, int) or isinstance(expires_days, bool) or expires_days < 1:
+        raise SyncError(f"--expires-days must be a positive integer, got {expires_days!r}")
+    try:
+        expires_at = decisions.fmt_ts(now + timedelta(days=expires_days))
+    except OverflowError as exc:
+        raise SyncError(f"--expires-days {expires_days} is out of range: {exc}") from exc
     eff_csv = ",".join(effort_list)
     statement = f"Approve {norm_model} ({eff_csv}) at {rank} in .verifyrig/profile.yaml strength_sha256:{digest}"
     if len(statement) > 400:
