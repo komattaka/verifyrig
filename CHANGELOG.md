@@ -3,7 +3,7 @@
 All notable changes to **verifyrig** are documented in this file.
 The project adopts [Semantic Versioning](https://semver.org/) starting at `0.8.0`.
 
-## [Unreleased]
+## [0.8.4] - 2026-12-19
 
 ### Fixed
 - **`scripts/run_replay.py` (`_run_agent_cmd`)**: Fell back to `_render_agent_cmd` + `_run_shell` when `shutil.which` (and explicit file-path check) finds no executable on Windows, preventing unhandled `FileNotFoundError` for `cmd.exe` builtins (e.g. `echo {prompt}`) or missing binaries while keeping metacharacter refusal fail-closed.
