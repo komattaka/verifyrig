@@ -206,9 +206,15 @@ def _command_signatures(argv: Sequence[str]) -> List[str]:
                 sigs.append(base)
     if not sigs and argv:
         first = argv[0].strip().replace("\\", "/")
-        if len(argv) >= 2 and not argv[1].startswith("-"):
-            sigs.append(" ".join(argv[:2]))
-        elif not _is_generic_interpreter(first):
+        while first.startswith("./"):
+            first = first[2:]
+        second = argv[1].strip().replace("\\", "/") if len(argv) >= 2 else ""
+        if second and not second.startswith("-"):
+            while second.startswith("./"):
+                second = second[2:]
+            if first and second:
+                sigs.append(f"{first} {second}")
+        elif first and not _is_generic_interpreter(first):
             sigs.append(first)
     return sigs
 

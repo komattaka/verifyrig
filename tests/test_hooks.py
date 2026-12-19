@@ -582,6 +582,29 @@ class ChainedOverlapTests(HookRepoCase):
         local.write_text("#!/bin/sh\npython ./scripts/lint.py\n", encoding="utf-8")
         self.assertEqual(hooks.detect_chained_fast_overlaps(self.repo), ["gate_cmd_1 (scripts/lint.py)"])
 
+    def test_backslash_command_signature_detects_overlap(self) -> None:
+        self.assertEqual(
+            hooks._command_signatures(["C:\\tools\\pnpm.cmd", "lint"]),
+            ["C:/tools/pnpm.cmd lint"],
+        )
+        self.assertEqual(
+            hooks._command_signatures(["./tools\\pnpm.cmd", "lint"]),
+            ["tools/pnpm.cmd lint"],
+        )
+        self.write_gates(
+            quality_gate_commands=[{"command": ["C:\\tools\\pnpm.cmd", "lint"], "tier": "fast"}],
+        )
+        self.commit("add windows backslash fast gate")
+        local = self.hooks_dir() / "pre-commit.local"
+        local.parent.mkdir(parents=True, exist_ok=True)
+        for line in ("C:\\tools\\pnpm.cmd lint", "C:/tools/pnpm.cmd lint"):
+            with self.subTest(line=line):
+                local.write_text(f"#!/bin/sh\n{line}\n", encoding="utf-8")
+                self.assertEqual(
+                    hooks.detect_chained_fast_overlaps(self.repo),
+                    ["gate_cmd_1 (C:/tools/pnpm.cmd lint)"],
+                )
+
 
 # --------------------------------------------------------------------------- Windows: no bash on PATH
 

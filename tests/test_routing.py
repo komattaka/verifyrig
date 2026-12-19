@@ -117,6 +117,12 @@ class AssignTests(RoutingCase):
         self.assertEqual(proc.returncode, 3, self.out_text(proc))
         self.assertIn("--task-class must be one of", self.out_text(proc))
 
+    def test_brief_area_ignores_globstar_and_wildcards(self) -> None:
+        self.assertEqual(routing.brief_area("# Brief\n- **Scope**: `**/*.ts`\n"), ["unknown"])
+        self.assertEqual(routing.brief_area("# Brief\n- **Scope**: `**`\n"), ["unknown"])
+        self.assertEqual(routing.brief_area("# Brief\n- **Scope**: `*/*.ts`, `src*/a.py`\n"), ["unknown"])
+        self.assertEqual(routing.brief_area("# Brief\n- **Scope**: `**/*.ts`, `src/**/*.ts`\n"), ["src"])
+
     def test_assign_needs_a_readable_brief_and_a_profile(self) -> None:
         proc = self.assign(brief=self.out / "missing.md")
         self.assertEqual(proc.returncode, 3, self.out_text(proc))

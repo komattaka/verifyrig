@@ -1498,6 +1498,59 @@ class BenchmarkPipelineDryRunTests(ArmsCase):
         finally:
             os.chdir(orig_cwd)
 
+    def test_windows_explicit_path_coexisting_posix_and_cmd_shim_f1(self) -> None:
+        task_path = self.root / "task_coexist_shim.md"
+        task_path.write_text("hello", encoding="utf-8")
+        trial_dir = self.tools / "trial_shim"
+        bin_dir = trial_dir / "node_modules" / ".bin"
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        (bin_dir / "mycli").write_text("#!/bin/sh\necho posix\n", encoding="utf-8")
+        (bin_dir / "mycli.cmd").write_text("@echo off\r\necho FROM_CMD_SHIM %*\r\n", encoding="utf-8")
+        (bin_dir / "posix_only").write_text("#!/bin/sh\necho posix\n", encoding="utf-8")
+
+        with mock.patch.object(run_replay.os, "name", "nt"):
+            with mock.patch.object(run_replay.shutil, "which", return_value=str(bin_dir / "mycli.cmd")):
+                with mock.patch.object(run_replay, "_run_exec", return_value=(0, "", "", False)) as m_exec:
+                    rc, _out, _err, _to = run_replay._run_agent_cmd(
+                        "node_modules/.bin/mycli --prompt {prompt}",
+                        "hello",
+                        task_path,
+                        trial_dir,
+                        {"COMSPEC": "C:\\Windows\\System32\\cmd.exe"},
+                    )
+                    self.assertEqual(rc, 0)
+                    self.assertIn(str(bin_dir / "mycli.cmd"), m_exec.call_args[0][0])
+            with mock.patch.object(run_replay.shutil, "which", return_value=None):
+                with self.assertRaises(ValueError) as ctx:
+                    run_replay._run_agent_cmd(
+                        "node_modules/.bin/posix_only --prompt {prompt}",
+                        "hello",
+                        task_path,
+                        trial_dir,
+                        {"COMSPEC": "C:\\Windows\\System32\\cmd.exe"},
+                    )
+                self.assertIn("non-executable", str(ctx.exception))
+
+        if os.name == "nt":
+            for prog in ("node_modules\\.bin\\mycli", "node_modules/.bin/mycli"):
+                rc, out, err, timed_out = run_replay._run_agent_cmd(
+                    f"{prog} --prompt {{prompt}}",
+                    "hello",
+                    task_path,
+                    trial_dir,
+                    dict(os.environ),
+                )
+                self.assertEqual((rc, timed_out), (0, False), f"prog={prog!r} err={err!r}")
+                self.assertIn("FROM_CMD_SHIM", out)
+            with self.assertRaises(ValueError):
+                run_replay._run_agent_cmd(
+                    "node_modules/.bin/posix_only {prompt}",
+                    "hello",
+                    task_path,
+                    trial_dir,
+                    dict(os.environ),
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

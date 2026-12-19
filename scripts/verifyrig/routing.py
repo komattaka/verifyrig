@@ -242,7 +242,7 @@ def _scope_top(raw: str) -> Optional[str]:
     if not path or not _SCOPE_PATH_TOKEN.match(path):
         return None
     top = path.split("/", 1)[0]
-    if not top or top in (".", "..", "*"):
+    if not top or top in (".", "..") or any(ch in top for ch in "*?["):
         return None
     return top
 

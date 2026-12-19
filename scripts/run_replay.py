@@ -806,27 +806,22 @@ def _run_agent_cmd(
                 is_abs = cand.is_absolute() or ntpath.isabs(prog)
                 if not is_abs and not ntpath.splitdrive(prog)[0]:
                     cand = cwd.resolve() / cand
-                if cand.is_file():
-                    if ntpath.splitext(str(cand))[1].lower() not in _WIN_DIRECT_EXEC_EXTS:
+                if cand.is_file() and ntpath.splitext(str(cand))[1].lower() in _WIN_DIRECT_EXEC_EXTS:
+                    exe = str(cand)
+                else:
+                    exe = shutil.which(str(cand), path=path_val)
+                    if exe is None and cand.is_file():
                         raise ValueError(
                             f"cannot execute non-executable Windows file {prog!r} directly; "
                             "invoke via its interpreter instead"
                         )
-                    exe = str(cand)
-                else:
-                    exe = shutil.which(str(cand), path=path_val)
-                    if exe is not None and ntpath.splitext(exe)[1].lower() not in _WIN_DIRECT_EXEC_EXTS:
-                        raise ValueError(
-                            f"cannot execute non-Win32 file {exe!r} directly on Windows; "
-                            "invoke via its interpreter instead"
-                        )
             else:
                 exe = shutil.which(prog, path=path_val)
-                if exe is not None and ntpath.splitext(exe)[1].lower() not in _WIN_DIRECT_EXEC_EXTS:
-                    raise ValueError(
-                        f"cannot execute non-Win32 file {exe!r} directly on Windows; "
-                        "invoke via its interpreter instead"
-                    )
+            if exe is not None and ntpath.splitext(exe)[1].lower() not in _WIN_DIRECT_EXEC_EXTS:
+                raise ValueError(
+                    f"cannot execute non-Win32 file {exe!r} directly on Windows; "
+                    "invoke via its interpreter instead"
+                )
             if exe is not None:
                 flat_prompt = " ".join(task_text.splitlines())
                 if ntpath.basename(exe).lower() in _WIN_SHELL_EXES:
