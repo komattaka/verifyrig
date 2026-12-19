@@ -395,6 +395,44 @@ class MetricTests(Fixture):
         e = self.entry(self.report()["views"]["final_tier"], area="src")
         self.assertEqual((e["ladder_raise"]["k"], e["ladder_raise"]["n"], e["ladder_raise"]["excluded_incomparable"]), (0.0, 1.0, 1.0))
 
+    def test_d16_override_expiry_uses_report_now_not_wall_clock(self) -> None:
+        from verifyrig import profiles
+
+        base_text = (KIT_ROOT / "profiles" / "claude-code.yaml").read_text(encoding="utf-8")
+        lines = []
+        for ln in base_text.splitlines():
+            lines.append("model_order: haiku < sonnet < opus < opus-next" if ln.startswith("model_order:") else ln)
+            if ln.startswith("verifier_strength:"):
+                lines.append("  opus-next: {high: high}")
+        override_text = "\n".join(lines) + "\n"
+        digest = profiles.strength_override_digest(profiles.parse(override_text))
+        real_now = decisions.utc_now()
+        exp_ts = decisions.fmt_ts(real_now + timedelta(days=30))
+        rec, _ = decisions.make_record(
+            {
+                "statement": f"Approve opus-next strength_sha256:{digest}",
+                "scope": [".verifyrig/profile.yaml"],
+                "source": {"kind": "human-cli", "ref": "test", "utterance": "approve temporary override"},
+                "expires_at": exp_ts,
+            },
+            real_now,
+        )
+        dec_id = decisions.append_record(self.root, rec)["id"]
+        (self.root / ".verifyrig" / "profile.yaml").write_text(
+            override_text + f"verifier_strength_decision: {dec_id}\n",
+            encoding="utf-8",
+        )
+        self.change("ab", 10, [(0, SONNET, cost(1.0)), (0, ("opus-next", "high"), cost(1.0))])
+        before_exp = real_now + timedelta(days=1)
+        after_exp = real_now + timedelta(days=60)
+        rep_active = rr.build_report(self.root, before_exp, window_days=365)
+        e_active = self.entry(rep_active["views"]["final_tier"], area="src")
+        self.assertEqual((e_active["ladder_raise"]["k"], e_active["ladder_raise"]["excluded_incomparable"]), (1.0, 0.0))
+
+        rep_expired = rr.build_report(self.root, after_exp, window_days=365)
+        e_expired = self.entry(rep_expired["views"]["final_tier"], area="src")
+        self.assertEqual((e_expired["ladder_raise"]["k"], e_expired["ladder_raise"]["excluded_incomparable"]), (0.0, 1.0))
+
     def test_rounds_without_a_known_change_are_excluded_not_attributed(self) -> None:
         self.put(routing._base(
             "round", change_id=None, round=1, patch_id="e" * 40, verdict_sha256="a" * 64, verdict="PASS",

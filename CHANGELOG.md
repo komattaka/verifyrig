@@ -3,6 +3,12 @@
 All notable changes to **verifyrig** are documented in this file.
 The project adopts [Semantic Versioning](https://semver.org/) starting at `0.8.0`.
 
+## [Unreleased]
+
+### Fixed
+- **`scripts/verifyrig/routing_propose.py` & `scripts/verifyrig/routing_report.py`**: Passed evaluation `now` to `profiles.override_problems()` and `profiles.has_approved_override()` so D16 override expiry checks are deterministic against `now` instead of reading the wall clock.
+- **`scripts/verifyrig/hooks.py` (`_command_signatures`, `detect_chained_fast_overlaps`)**: Normalized leading `./` (and repeated `.//` / Windows `.\`) on both gate signatures and `pre-commit.local` lines so `./scripts/lint.py` overlaps are detected without introducing false positives on `other_dir/lint.py`.
+
 ## [0.8.4] - 2026-12-19
 
 ### Fixed

@@ -134,10 +134,10 @@ def build_proposals(
         if (
             raw_kit is not None
             and repo_profile is not None
-            and not profiles.override_problems(repo_profile, raw_kit, repo_root=root)
+            and not profiles.override_problems(repo_profile, raw_kit, repo_root=root, now=now)
         ):
             kit: Optional[profiles.Profile] = profiles.effective_profile(
-                repo_profile, raw_kit, approved=profiles.has_approved_override(repo_profile, raw_kit, root)
+                repo_profile, raw_kit, approved=profiles.has_approved_override(repo_profile, raw_kit, root, now=now)
             )
         else:
             kit = raw_kit

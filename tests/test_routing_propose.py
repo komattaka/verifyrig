@@ -317,6 +317,61 @@ class SafetyAndConfoundingGuardTests(ProposeFixture):
         self.assertEqual(doc_gen["proposals"], [])
         self.assertEqual(doc_gen["skipped"][0]["reason"], "already_top_or_unordered")
 
+    def test_d16_override_expiry_uses_eval_now_not_wall_clock(self) -> None:
+        from datetime import timedelta
+        from verifyrig import decisions
+
+        kit = profiles.load_kit_default("claude-code")
+        base_text = (KIT_ROOT / "profiles" / "claude-code.yaml").read_text(encoding="utf-8")
+        lines = []
+        for ln in base_text.splitlines():
+            if ln.startswith("model_order:"):
+                lines.append("model_order: haiku < sonnet < opus < opus-next")
+            else:
+                lines.append(ln)
+            if ln.startswith("verifier_strength:"):
+                lines.append("  opus-next: {max: high}")
+        override_text = "\n".join(lines) + "\n"
+        digest = profiles.strength_override_digest(profiles.parse(override_text))
+        real_now = decisions.utc_now()
+        exp_ts = decisions.fmt_ts(real_now + timedelta(days=30))
+        draft = {
+            "statement": f"Approve opus-next strength_sha256:{digest}",
+            "scope": [".verifyrig/profile.yaml"],
+            "source": {"kind": "human-cli", "ref": "test", "utterance": "approve temporary override"},
+            "expires_at": exp_ts,
+        }
+        rec, _ = decisions.make_record(draft, real_now)
+        dec_id = decisions.append_record(self.root, rec)["id"]
+        (self.root / ".verifyrig" / "profile.yaml").write_text(
+            override_text + f"verifier_strength_decision: {dec_id}\n",
+            encoding="utf-8",
+        )
+        # Build fixture where opus/max is struggling (20/20 rework) so active override proposes opus-next/max.
+        for i in range(20):
+            self.vchange(
+                f"ov{i}",
+                10,
+                rounds=[(0, ("opus", "max"), cost(1.0)), (0, ("opus", "max"), cost(1.0))],
+                model="opus",
+                effort="max",
+                areas=("engine",),
+            )
+        # Re-anchor timestamps near real_now so both before_exp and after_exp are inside window_days=365.
+        before_exp = real_now + timedelta(days=1)
+        after_exp = real_now + timedelta(days=60)
+        doc_active = rp.build_proposals(self.root, before_exp, window_days=365)
+        self.assertEqual(doc_active["action"], "PROPOSE")
+        self.assertEqual(doc_active["proposals"][0]["proposed"], {"model": "opus-next", "effort": "max"})
+
+        doc_expired = rp.build_proposals(self.root, after_exp, window_days=365)
+        self.assertEqual(doc_expired["action"], "KEEP_BASE")
+        self.assertEqual(doc_expired["proposals"], [])
+        self.assertEqual(doc_expired["skipped"][0]["reason"], "already_top_or_unordered")
+        # Confirm wall clock would have treated it as active (so the test truly catches missing now=now).
+        self.assertTrue(profiles.has_approved_override(profiles.load(self.root), kit, self.root, now=before_exp))
+        self.assertFalse(profiles.has_approved_override(profiles.load(self.root), kit, self.root, now=after_exp))
+
 
 class ProposeCliAndNonDestructiveTests(RoutingCase):
     def propose(self, *args: str) -> Any:

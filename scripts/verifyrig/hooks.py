@@ -197,7 +197,9 @@ def _command_signatures(argv: Sequence[str]) -> List[str]:
         if idx == 0 and _is_generic_interpreter(norm):
             continue
         if norm.lower().endswith(_SCRIPT_EXTS) or ("/" in norm and not _is_generic_interpreter(norm)):
-            cleaned = norm[2:] if norm.startswith("./") else norm
+            cleaned = norm
+            while cleaned.startswith("./"):
+                cleaned = cleaned[2:]
             sigs.append(cleaned)
             base = cleaned.rsplit("/", 1)[-1]
             if base and base != cleaned and not _is_generic_interpreter(base):
@@ -221,7 +223,7 @@ def detect_chained_fast_overlaps(root: Path) -> List[str]:
     except OSError:
         return []
     active_lines = [
-        ln.strip().replace("\\", "/")
+        re.sub(r"(?<![A-Za-z0-9_./-])\./+", "", ln.strip().replace("\\", "/"))
         for ln in local_text.splitlines()
         if ln.strip() and not ln.lstrip().startswith("#")
     ]

@@ -555,6 +555,33 @@ class ChainedOverlapTests(HookRepoCase):
         local.write_text("#!/bin/sh\npython scripts/check.py\n", encoding="utf-8")
         self.assertTrue(hooks.detect_chained_fast_overlaps(self.repo))
 
+    def test_dot_slash_relative_paths_still_detect_overlap(self) -> None:
+        self.write_gates(
+            quality_gate_commands=[{"command": ["./scripts/lint.py"], "tier": "fast"}],
+        )
+        self.commit("add dot-slash fast gate")
+        local = self.hooks_dir() / "pre-commit.local"
+        local.parent.mkdir(parents=True, exist_ok=True)
+        for line in (
+            "./scripts/lint.py",
+            "python ./scripts/lint.py",
+            "python .\\scripts\\lint.py",
+            '"./scripts/lint.py"',
+            "python .//scripts/lint.py",
+        ):
+            with self.subTest(line=line):
+                local.write_text(f"#!/bin/sh\n{line}\n", encoding="utf-8")
+                self.assertEqual(hooks.detect_chained_fast_overlaps(self.repo), ["gate_cmd_1 (scripts/lint.py)"])
+
+        local.write_text("#!/bin/sh\npython other_dir/lint.py\n", encoding="utf-8")
+        self.assertEqual(hooks.detect_chained_fast_overlaps(self.repo), [])
+
+        self.write_gates(
+            quality_gate_commands=[{"command": ["python", "scripts/lint.py"], "tier": "fast"}],
+        )
+        local.write_text("#!/bin/sh\npython ./scripts/lint.py\n", encoding="utf-8")
+        self.assertEqual(hooks.detect_chained_fast_overlaps(self.repo), ["gate_cmd_1 (scripts/lint.py)"])
+
 
 # --------------------------------------------------------------------------- Windows: no bash on PATH
 
