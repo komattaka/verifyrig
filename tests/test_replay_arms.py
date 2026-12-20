@@ -1593,6 +1593,52 @@ class BenchmarkPipelineDryRunTests(ArmsCase):
             self.assertIn("FROM_GOOD_BIN", out)
             self.assertNotIn("FROM_PARENT", out)
 
+    def test_windows_relative_path_entry_resolves_against_trial_cwd_f1(self) -> None:
+        task_path = self.root / "task_rel_path.md"
+        task_path.write_text("hello", encoding="utf-8")
+        trial_dir = self.tools / "trial_rel_path_f1"
+        seen_calls: list[str] = []
+
+        def recording_which(cmd: str, path: str | None = None) -> str | None:
+            seen_calls.append(cmd)
+            if cmd.endswith("fallback\\myagent"):
+                return "C:\\fallback\\myagent.CMD"
+            return None
+
+        with mock.patch.object(run_replay.os, "name", "nt"):
+            with mock.patch.object(run_replay.os, "pathsep", ";"):
+                with mock.patch.object(run_replay.shutil, "which", side_effect=recording_which):
+                    res = run_replay._which_without_parent_curdir("myagent", "bin;C:\\fallback", trial_dir)
+        self.assertEqual(res, "C:\\fallback\\myagent.CMD")
+        expected_first = run_replay.ntpath.join(os.path.abspath(os.fspath(trial_dir)), "bin", "myagent")
+        self.assertEqual(seen_calls[0], expected_first)
+
+        if os.name == "nt":
+            parent_dir = self.tools / "parent_rel_path_f1"
+            fallback_dir = self.tools / "fallback_rel_path_f1"
+            trial_bin = trial_dir / "bin"
+            parent_dir.mkdir(exist_ok=True)
+            fallback_dir.mkdir(exist_ok=True)
+            trial_bin.mkdir(parents=True, exist_ok=True)
+            (parent_dir / "myagent.cmd").write_text("@echo off\r\necho PARENT_CWD\r\n", encoding="utf-8")
+            (fallback_dir / "myagent.cmd").write_text("@echo off\r\necho FALLBACK_BIN\r\n", encoding="utf-8")
+            (trial_bin / "myagent.cmd").write_text("@echo off\r\necho TRIAL_BIN\r\n", encoding="utf-8")
+            orig_cwd = os.getcwd()
+            try:
+                os.chdir(parent_dir)
+                for path_val in ("bin", f"bin;{fallback_dir}"):
+                    env = dict(os.environ)
+                    env["PATH"] = path_val
+                    rc, out, err, timed_out = run_replay._run_agent_cmd(
+                        "myagent {prompt}", "hello", task_path, trial_dir, env
+                    )
+                    self.assertEqual((rc, timed_out), (0, False), f"PATH={path_val!r} err={err!r}")
+                    self.assertIn("TRIAL_BIN", out)
+                    self.assertNotIn("FALLBACK_BIN", out)
+                    self.assertNotIn("PARENT_CWD", out)
+            finally:
+                os.chdir(orig_cwd)
+
 
 if __name__ == "__main__":
     unittest.main()

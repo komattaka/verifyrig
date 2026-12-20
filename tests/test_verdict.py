@@ -825,11 +825,56 @@ class PrepareAndInstallTests(RepoCase):
         )
         self.assertEqual(pass_rec.returncode, 0, self.out_text(pass_rec))
         self.git("remote", "rename", "origin", "upstream")
-        self.assertTrue(ladder.is_same_branch_remote_base("main", "origin/main", repo_root=self.repo))
+        self.assertFalse(ladder.is_same_branch_remote_base("main", "nonexistent/main", repo_root=self.repo))
+        self.assertFalse(ladder.is_same_branch_remote_base("main", "origin/main", repo_root=None))
+        pass_doc = json.loads(
+            (self.repo / ".verifyrig" / "verdicts" / f"{clean_pid}.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(pass_doc["base"]["full_ref"], "refs/remotes/origin/main")
         b_renamed = patchid.compute(self.repo, base=sha_main)[0]
         res_renamed = verdict.verify(self.repo, b_renamed)
         self.assertTrue(res_renamed.ok, res_renamed.problems)
         self.assertEqual(res_renamed.problems, [])
+
+        # 8. PASS verdict on trunk against deleted local slash branch (release/main) stays valid via base.full_ref.
+        self.git("checkout", "-q", "-b", "release/main", "upstream/main")
+        rel_sha = self.git("rev-parse", "release/main")
+        self.git("checkout", "-q", "main")
+        self.write("src/rel.py", b"def rel():\n    return 1\n")
+        self.commit("rel fail")
+        rel_fail_pid = patchid.compute(self.repo, base="release/main")[0].patch_id
+        self.gate("--base", "release/main")
+        rel_fail = self.record(
+            self.findings_file(
+                [_finding(status="CONFIRMED", path="src/rel.py", line=2)],
+                paths=["src/rel.py"],
+                patch=rel_fail_pid,
+            ),
+            "--base",
+            "release/main",
+        )
+        self.assertEqual(rel_fail.returncode, 1, self.out_text(rel_fail))
+        self.write("src/rel.py", b"def rel():\n    return 2\n")
+        self.commit("rel fix")
+        rel_pass_pid = patchid.compute(self.repo, base="release/main")[0].patch_id
+        self.gate("--base", "release/main")
+        rel_pass = self.record(
+            self.findings_file([], paths=["src/clean.py", "src/rel.py"], patch=rel_pass_pid),
+            "--base",
+            "release/main",
+        )
+        self.assertEqual(rel_pass.returncode, 0, self.out_text(rel_pass))
+        rel_doc = json.loads(
+            (self.repo / ".verifyrig" / "verdicts" / f"{rel_pass_pid}.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(rel_doc["base"]["full_ref"], "refs/heads/release/main")
+        self.assertTrue(len(rel_doc["earlier_authors"]) >= 1)
+        self.git("branch", "-D", "release/main")
+        self.assertFalse(ladder.is_same_branch_remote_base("main", "release/main", repo_root=self.repo))
+        b_rel = patchid.compute(self.repo, base=rel_sha)[0]
+        res_rel = verdict.verify(self.repo, b_rel)
+        self.assertTrue(res_rel.ok, res_rel.problems)
+        self.assertEqual(res_rel.problems, [])
 
 
 if __name__ == "__main__":

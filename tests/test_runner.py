@@ -1334,6 +1334,35 @@ class R4AutoRaiseEndToEndTests(RunnerRepoCase):
         self.assertEqual(doc["verifier"]["model"], "gemini-4-neon")
         self.assertEqual(doc["verifier"]["effort"], "medium")
 
+    def test_mixed_case_effort_suffix_in_r4_launch_and_reconcile(self) -> None:
+        from verifyrig import profiles
+
+        self.assertEqual(runner.reconcile_effort("Gemini-4-Neon-XHigh", "XHigh"), "xhigh")
+        with self.assertRaises(verdict.ConfigError):
+            runner.reconcile_effort("Gemini-4-Neon-XHigh", "high")
+
+        kit = profiles.Profile(
+            harness="antigravity",
+            model_order=["Gemini-4-Neon-High", "Gemini-4-Neon-XHigh"],
+            effort_order=["high", "xhigh"],
+            verifier_strength={
+                "gemini-4-neon-high": {"high": "high"},
+                "gemini-4-neon-xhigh": {"xhigh": "high"},
+            },
+        )
+        table = kit.verifier_strength or {}
+        author = [{"model": "Gemini-4-Neon-XHigh", "effort": "xhigh", "model_family": "google"}]
+        m1, e1, r1 = runner.resolve_r4_launch(
+            kit, table, "Gemini-4-Neon-High", "high", author, "google",
+            effort_from_slug=True, can_pass_effort=True,
+        )
+        self.assertEqual((m1, e1, r1), ("Gemini-4-Neon-XHigh", "xhigh", True))
+        m2, e2, r2 = runner.resolve_r4_launch(
+            kit, table, "Gemini-4-Neon-High", "high", author, "google",
+            effort_from_slug=True, can_pass_effort=False,
+        )
+        self.assertEqual((m2, e2, r2), ("Gemini-4-Neon-XHigh", "xhigh", True))
+
 
 if __name__ == "__main__":
     unittest.main()

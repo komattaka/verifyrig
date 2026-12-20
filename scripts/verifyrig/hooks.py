@@ -172,15 +172,26 @@ def _config_exit(cmd: str, exc: Exception) -> int:
 
 
 _SCRIPT_EXTS = (".py", ".sh", ".bash", ".ps1", ".js", ".ts", ".mjs", ".rb", ".pl")
-_GENERIC_INTERPRETERS = frozenset({
+_SCRIPT_INTERPRETERS = frozenset({
     "python", "python3", "py", "node", "nodejs", "sh", "bash", "zsh", "dash",
-    "cmd", "powershell", "pwsh", "env", "ruby", "perl", "uv", "poetry", "npx", "npm", "pnpm", "yarn",
+    "cmd", "powershell", "pwsh", "env", "ruby", "perl",
 })
+_PACKAGE_RUNNERS = frozenset({"uv", "poetry", "npx", "npm", "pnpm", "yarn"})
+_GENERIC_INTERPRETERS = _SCRIPT_INTERPRETERS | _PACKAGE_RUNNERS
+
+
+def _token_base(token: str) -> str:
+    base = token.rsplit("/", 1)[-1].lower()
+    return re.sub(r"\.(?:exe|cmd|bat)$", "", base)
+
+
+def _is_script_interpreter(token: str) -> bool:
+    base = _token_base(token)
+    return bool(re.match(r"^python3(?:\.\d+)*\Z", base)) or base in _SCRIPT_INTERPRETERS
 
 
 def _is_generic_interpreter(token: str) -> bool:
-    base = token.rsplit("/", 1)[-1].lower()
-    base = re.sub(r"\.(?:exe|cmd|bat)$", "", base)
+    base = _token_base(token)
     return bool(re.match(r"^python3(?:\.\d+)*\Z", base)) or base in _GENERIC_INTERPRETERS
 
 
@@ -188,28 +199,38 @@ def _command_signatures(argv: Sequence[str]) -> List[str]:
     """Identify script/module/binary tokens of a gate command for overlap detection with chained hooks."""
     sigs: List[str] = []
     first_norm = argv[0].strip().replace("\\", "/") if argv else ""
-    first_is_interp = bool(first_norm) and _is_generic_interpreter(first_norm)
-    for idx, tok in enumerate(argv):
-        norm = tok.strip().replace("\\", "/")
-        if idx > 0 and argv[idx - 1].strip() == "-m" and norm and not norm.startswith("-"):
-            sigs.append(f"-m {norm}")
-            continue
-        if not norm or norm.startswith("-"):
-            continue
-        if idx == 0:
-            if first_is_interp:
+    first_is_script_interp = bool(first_norm) and _is_script_interpreter(first_norm)
+    first_is_generic = bool(first_norm) and _is_generic_interpreter(first_norm)
+    if first_norm and not first_norm.startswith("-") and not first_is_generic and (
+        first_norm.lower().endswith(_SCRIPT_EXTS) or "/" in first_norm
+    ):
+        cleaned = first_norm
+        while cleaned.startswith("./"):
+            cleaned = cleaned[2:]
+        sigs.append(cleaned)
+        base = cleaned.rsplit("/", 1)[-1]
+        if base and base != cleaned and not _is_generic_interpreter(base):
+            sigs.append(base)
+    elif first_is_script_interp:
+        for idx in range(1, len(argv)):
+            norm = argv[idx].strip().replace("\\", "/")
+            prev = argv[idx - 1].strip()
+            if prev == "-m" and norm and not norm.startswith("-"):
+                sigs.append(f"-m {norm}")
+                break
+            if not norm or norm.startswith("-"):
                 continue
-            is_exec_sig = norm.lower().endswith(_SCRIPT_EXTS) or "/" in norm
-        else:
-            is_exec_sig = first_is_interp and norm.lower().endswith(_SCRIPT_EXTS)
-        if is_exec_sig:
-            cleaned = norm
-            while cleaned.startswith("./"):
-                cleaned = cleaned[2:]
-            sigs.append(cleaned)
-            base = cleaned.rsplit("/", 1)[-1]
-            if base and base != cleaned and not _is_generic_interpreter(base):
-                sigs.append(base)
+            if prev in ("-c", "-e", "--eval"):
+                break
+            if norm.lower().endswith(_SCRIPT_EXTS):
+                cleaned = norm
+                while cleaned.startswith("./"):
+                    cleaned = cleaned[2:]
+                sigs.append(cleaned)
+                base = cleaned.rsplit("/", 1)[-1]
+                if base and base != cleaned and not _is_generic_interpreter(base):
+                    sigs.append(base)
+            break
     if not sigs and argv:
         first = first_norm
         while first.startswith("./"):
@@ -220,7 +241,7 @@ def _command_signatures(argv: Sequence[str]) -> List[str]:
                 second = second[2:]
             if first and second:
                 sigs.append(f"{first} {second}")
-        elif first and not first_is_interp:
+        elif first and not first_is_generic:
             sigs.append(first)
     return sigs
 

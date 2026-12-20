@@ -795,12 +795,17 @@ def build_document(
     data = fdoc.data or {}
     ver = data.get("verifier") or {}
     branch = current_branch(repo_root)
+    base_full_ref = ladder.resolve_symbolic_ref(repo_root, binding.base_ref)
+    base_obj: Dict[str, Any] = {"ref": binding.base_ref, "sha": binding.base_sha}
+    if base_full_ref is not None:
+        base_obj["full_ref"] = base_full_ref
+    scope_base_ref = base_full_ref or binding.base_ref
     doc: Dict[str, Any] = {
         "schema": SCHEMA_ID,
         "kit_version": KIT_VERSION,
         "patch_id": binding.patch_id,
         "scope": binding.scope,
-        "base": {"ref": binding.base_ref, "sha": binding.base_sha},
+        "base": base_obj,
         "head": binding.head,
         "head_tree": binding.head_tree,
         "branch": branch,
@@ -810,7 +815,7 @@ def build_document(
         "cross_family_required": cross_family_required(repo_root),
         "author": dict(author),
         "earlier_authors": earlier_authors(
-            repo_root, branch, binding.patch_id, base_ref=binding.base_ref, base_sha=binding.base_sha
+            repo_root, branch, binding.patch_id, base_ref=scope_base_ref, base_sha=binding.base_sha
         ),
         "verifier": {
             "tool": ver.get("tool"),
@@ -824,7 +829,7 @@ def build_document(
         },
         "runner": runner,
         "round": ladder.failed_rounds_before(
-            repo_root, branch, binding.patch_id, base_ref=binding.base_ref, base_sha=binding.base_sha
+            repo_root, branch, binding.patch_id, base_ref=scope_base_ref, base_sha=binding.base_sha
         ) + 1,
         "threat_model_sha256": read_threat_model_sha(repo_root, binding.patch_id),
         "layer1": read_layer1(repo_root, binding.patch_id, verdict_schema),
@@ -1117,13 +1122,32 @@ def verify(repo_root: Path, binding: patchid.Binding) -> CheckResult:
     citer = Citations(repo_root, binding, stats.paths, cfg)
     if "earlier_authors" in doc:  # recompute what was true at record time (R4 at high reads the stored list)
         base_info = doc.get("base") if isinstance(doc.get("base"), dict) else {}
+        stored_full = base_info.get("full_ref")
+        ref_str = str(base_info.get("ref") or "").strip()
+        if isinstance(stored_full, str) and stored_full:
+            if not stored_full.startswith("refs/"):
+                problems.append("stored base.full_ref is not a full git ref")
+            elif ref_str.startswith("refs/") and stored_full != ref_str:
+                problems.append("stored base.full_ref does not match base.ref")
+            elif (
+                ref_str
+                and ref_str != "HEAD"
+                and not ref_str.startswith("refs/")
+                and not any(ch in ref_str for ch in "@^~:")
+                and not stored_full.endswith("/" + ref_str)
+            ):
+                problems.append("stored base.full_ref does not match base.ref")
+            else:
+                live_full = ladder.resolve_symbolic_ref(repo_root, ref_str)
+                if live_full is not None and live_full != stored_full:
+                    problems.append("stored base.full_ref does not match the current base ref")
         if _version_at_least(str(doc.get("kit_version", "")), (0, 8, 2)):
             fresh_rounds = earlier_authors(
                 repo_root,
                 doc["branch"],
                 patch,
                 doc["created_at"],
-                base_ref=base_info.get("ref"),
+                base_ref=stored_full or base_info.get("ref"),
                 base_sha=base_info.get("sha"),
             )
         else:

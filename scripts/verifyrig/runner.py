@@ -391,7 +391,7 @@ def gemini_schema(schema: Any, where: str = "#") -> Any:
     return out
 
 
-_EFFORT_SUFFIX = re.compile(r"-(low|medium|high|xhigh|max)$")
+_EFFORT_SUFFIX = profiles._EFFORT_SUFFIX
 
 
 def reconcile_effort(model: Optional[str], effort: Optional[str]) -> Optional[str]:
@@ -401,15 +401,15 @@ def reconcile_effort(model: Optional[str], effort: Optional[str]) -> Optional[st
     the effort, and a tier that asks for a different one is a configuration error, so a launch can
     never carry a conflicting pair.
     """
-    match = _EFFORT_SUFFIX.search(model or "")
-    if match is None:
+    _, suffix = profiles.split_effort_suffix(model or "")
+    if suffix is None:
         return effort
-    if effort is not None and effort != match.group(1):
+    if effort is not None and profiles.norm(effort) != suffix:
         raise verdict.ConfigError(
-            f"model {model!r} already ends in the effort {match.group(1)!r}, but its tier asks for effort {effort!r}",
+            f"model {model!r} already ends in the effort {suffix!r}, but its tier asks for effort {effort!r}",
             "drop effort from that tier of the profile (it follows the slug) or use a slug that matches",
         )
-    return match.group(1)
+    return suffix
 
 
 def resolve_r4_launch(
@@ -448,12 +448,12 @@ def resolve_r4_launch(
         c_rank = profiles.lookup_rank(table, cm, ce)
         if c_rank is None or profiles.TIER_RANK[c_rank] < profiles.TIER_RANK["high"]:
             return False
-        slug_match = _EFFORT_SUFFIX.search(cm) if effort_from_slug else None
-        if slug_match is not None and profiles.norm(ce) != profiles.norm(slug_match.group(1)):
+        _, slug_suffix = profiles.split_effort_suffix(cm) if effort_from_slug else (cm, None)
+        if slug_suffix is not None and profiles.norm(ce) != slug_suffix:
             return False
         if not can_pass_effort:
             if effort_from_slug:
-                if slug_match is None:
+                if slug_suffix is None:
                     return False
             elif profiles.norm(ce) != profiles.norm(base_effort):
                 return False
@@ -1185,7 +1185,7 @@ def run(
                     f"to {launch_model}/{launch_effort} to match author strength"
                 )
         rec_model = launch_model if spec and "model" in used else None
-        slug_effort = bool(rcfg.effort_from_slug and rec_model and _EFFORT_SUFFIX.search(rec_model))
+        slug_effort = bool(rcfg.effort_from_slug and rec_model and profiles.split_effort_suffix(rec_model)[1] is not None)
         rec_effort = launch_effort if spec and ("effort" in used or slug_effort) else None
         rec_tier = launch_tier if rec_model else None
         tm_text, tm_sha = review.read_threat_model(cwd, threat_model)

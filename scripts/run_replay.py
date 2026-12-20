@@ -785,22 +785,27 @@ def _expand_agent_argv(
 
 
 def _which_without_parent_curdir(prog: str, path_val: str | None, cwd: Path) -> str | None:
-    """Resolve bare command `prog` on `path_val` without inheriting Windows `shutil.which`'s parent `os.curdir`."""
-    exe = shutil.which(prog, path=path_val)
-    if exe is None or ntpath.isabs(exe) or exe.startswith("/"):
-        return exe
+    """Resolve bare command `prog` along `path_val` in order, resolving relative entries against `cwd`."""
     effective_path = path_val if path_val is not None else os.environ.get("PATH", "")
-    cwd_str = os.fspath(cwd)
+    if not effective_path:
+        return None
+    cwd_str = os.path.abspath(os.fspath(cwd))
     for raw_entry in effective_path.split(os.pathsep):
         entry = raw_entry.strip().strip('"')
-        if not entry or entry in (".", os.curdir):
+        if not entry:
             continue
-        if ntpath.isabs(entry) or ntpath.splitdrive(entry)[0]:
+        if entry in (".", os.curdir):
+            candidate_path = ntpath.join(cwd_str, prog) if os.name == "nt" else f"{cwd_str.rstrip('/')}/{prog}"
+        elif ntpath.isabs(entry) or ntpath.splitdrive(entry)[0]:
             candidate_path = ntpath.join(entry, prog)
         elif entry.startswith("/"):
             candidate_path = f"{entry.rstrip('/')}/{prog}"
         else:
-            candidate_path = ntpath.join(cwd_str, entry, prog) if os.name == "nt" else f"{cwd_str.rstrip('/')}/{entry}/{prog}"
+            candidate_path = (
+                ntpath.join(cwd_str, entry, prog)
+                if os.name == "nt"
+                else f"{cwd_str.rstrip('/')}/{entry}/{prog}"
+            )
         cand = shutil.which(candidate_path, path="")
         if cand is not None:
             return cand

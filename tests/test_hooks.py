@@ -624,6 +624,24 @@ class ChainedOverlapTests(HookRepoCase):
         local.write_text("#!/bin/sh\nruff check .\n", encoding="utf-8")
         self.assertEqual(hooks.detect_chained_fast_overlaps(self.repo), ["gate_cmd_1 (ruff check)"])
 
+    def test_package_runner_and_trailing_script_args_do_not_pollute_signatures(self) -> None:
+        self.assertEqual(hooks._command_signatures(["npx", "eslint", "src/main.ts"]), ["npx eslint"])
+        self.assertEqual(
+            hooks._command_signatures(["python3", "scripts/lint.py", "src/main.py"]),
+            ["scripts/lint.py", "lint.py"],
+        )
+
+        self.write_gates(
+            quality_gate_commands=[{"command": ["npx", "eslint", "src/main.ts"], "tier": "fast"}],
+        )
+        self.commit("add npx eslint fast gate")
+        local = self.hooks_dir() / "pre-commit.local"
+        local.parent.mkdir(parents=True, exist_ok=True)
+        local.write_text("#!/bin/sh\nnpx eslint .\n", encoding="utf-8")
+        self.assertEqual(hooks.detect_chained_fast_overlaps(self.repo), ["gate_cmd_1 (npx eslint)"])
+        local.write_text("#!/bin/sh\necho touching main.ts\n", encoding="utf-8")
+        self.assertEqual(hooks.detect_chained_fast_overlaps(self.repo), [])
+
 
 # --------------------------------------------------------------------------- Windows: no bash on PATH
 

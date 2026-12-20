@@ -22,7 +22,8 @@
       "required": ["ref", "sha"],
       "properties": {
         "ref": {"type": "string", "minLength": 1},
-        "sha": {"type": ["string", "null"], "pattern": "^[0-9a-f]{40,64}$"}
+        "sha": {"type": ["string", "null"], "pattern": "^[0-9a-f]{40,64}$"},
+        "full_ref": {"type": ["string", "null"]}
       }
     },
     "head": {"type": ["string", "null"], "pattern": "^[0-9a-f]{40,64}$"},

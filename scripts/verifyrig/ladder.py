@@ -60,34 +60,36 @@ def root_causes(doc: Dict[str, Any]) -> List[str]:
     return sorted(set(causes))
 
 
+def resolve_symbolic_ref(repo_root: Path, ref: Optional[str]) -> Optional[str]:
+    """Return the full ``refs/...`` name for ``ref`` when it currently resolves, else None."""
+    if not ref or not ref.strip():
+        return None
+    from . import verdict
+
+    proc = verdict._git(Path(repo_root), "rev-parse", "--verify", "--quiet", "--symbolic-full-name", ref.strip())
+    if proc.returncode != 0:
+        return None
+    full = proc.stdout.decode("utf-8", "replace").strip()
+    return full if full.startswith("refs/") else None
+
+
 def is_same_branch_remote_base(
     branch: Optional[str], base_ref: Optional[str], repo_root: Optional[Path] = None
 ) -> bool:
-    """True only when ``branch`` is a trunk branch and ``base_ref`` is its own remote-tracking ref."""
+    """True only when ``branch`` is a trunk branch and ``base_ref`` resolves to its own remote-tracking ref."""
     if not branch or not base_ref or branch not in _TRUNK_BRANCHES:
         return False
     ref = base_ref.strip()
     if ref.startswith("refs/remotes/"):
         rest = ref[len("refs/remotes/"):]
         return "/" in rest and rest.split("/", 1)[1] == branch
-    if ref.startswith("refs/"):
+    if ref.startswith("refs/") or repo_root is None:
         return False
-    if "/" not in ref:
+    full = resolve_symbolic_ref(Path(repo_root), ref)
+    if not full or not full.startswith("refs/remotes/"):
         return False
-    prefix, tail = ref.split("/", 1)
-    if not prefix or tail != branch:
-        return False
-    if repo_root is not None:
-        from . import verdict
-
-        proc = verdict._git(Path(repo_root), "rev-parse", "--verify", "--quiet", "--symbolic-full-name", ref)
-        if proc.returncode == 0:
-            full = proc.stdout.decode("utf-8", "replace").strip()
-            if not full.startswith("refs/remotes/"):
-                return False
-            rest = full[len("refs/remotes/"):]
-            return "/" in rest and rest.split("/", 1)[1] == branch
-    return ref.count("/") == 1
+    rest = full[len("refs/remotes/"):]
+    return "/" in rest and rest.split("/", 1)[1] == branch
 
 
 def history(
