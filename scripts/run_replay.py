@@ -787,17 +787,21 @@ def _expand_agent_argv(
 def _which_without_parent_curdir(prog: str, path_val: str | None, cwd: Path) -> str | None:
     """Resolve bare command `prog` on `path_val` without inheriting Windows `shutil.which`'s parent `os.curdir`."""
     exe = shutil.which(prog, path=path_val)
-    if exe is None or ntpath.isabs(exe) or Path(exe).is_absolute():
+    if exe is None or ntpath.isabs(exe) or exe.startswith("/"):
         return exe
     effective_path = path_val if path_val is not None else os.environ.get("PATH", "")
+    cwd_str = os.fspath(cwd)
     for raw_entry in effective_path.split(os.pathsep):
         entry = raw_entry.strip().strip('"')
         if not entry or entry in (".", os.curdir):
             continue
-        dir_path = Path(entry)
-        if not (dir_path.is_absolute() or ntpath.isabs(entry) or ntpath.splitdrive(entry)[0]):
-            dir_path = cwd.resolve() / dir_path
-        cand = shutil.which(str(dir_path / prog), path="")
+        if ntpath.isabs(entry) or ntpath.splitdrive(entry)[0]:
+            candidate_path = ntpath.join(entry, prog)
+        elif entry.startswith("/"):
+            candidate_path = f"{entry.rstrip('/')}/{prog}"
+        else:
+            candidate_path = ntpath.join(cwd_str, entry, prog) if os.name == "nt" else f"{cwd_str.rstrip('/')}/{entry}/{prog}"
+        cand = shutil.which(candidate_path, path="")
         if cand is not None:
             return cand
     return None
