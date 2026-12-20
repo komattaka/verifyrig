@@ -76,19 +76,27 @@ def _round_price(value: Any) -> Optional[float]:
     num = _to_float(value)
     if num is None or num < 0:
         return None
-    return round(num, 6)
+    rounded = round(num, 6)
+    return rounded if math.isfinite(rounded) else None
 
 
 def _price_per_1m(value: Any) -> Optional[float]:
     num = _to_float(value)
     if num is None or num < 0:
         return None
-    return round(num * 1_000_000.0, 6)
+    scaled = num * 1_000_000.0
+    if not math.isfinite(scaled):
+        return None
+    rounded = round(scaled, 6)
+    return rounded if math.isfinite(rounded) else None
 
 
 def _round_score(value: Any) -> Optional[float]:
     num = _to_float(value)
-    return round(num, 4) if num is not None else None
+    if num is None:
+        return None
+    rounded = round(num, 4)
+    return rounded if math.isfinite(rounded) else None
 
 
 def _sort_efforts(efforts: Iterable[str]) -> List[str]:

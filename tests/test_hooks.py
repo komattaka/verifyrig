@@ -605,6 +605,25 @@ class ChainedOverlapTests(HookRepoCase):
                     ["gate_cmd_1 (C:/tools/pnpm.cmd lint)"],
                 )
 
+    def test_data_directory_args_do_not_become_hook_signatures(self) -> None:
+        self.assertEqual(hooks._command_signatures(["pytest", "tests/unit"]), ["pytest tests/unit"])
+        self.assertEqual(hooks._command_signatures(["ruff", "check", "src/"]), ["ruff check"])
+
+        self.write_gates(
+            quality_gate_commands=[{"command": ["pytest", "tests/unit"], "tier": "fast"}],
+        )
+        self.commit("add pytest dir fast gate")
+        local = self.hooks_dir() / "pre-commit.local"
+        local.parent.mkdir(parents=True, exist_ok=True)
+        local.write_text("#!/bin/sh\necho checking unit formatting\n", encoding="utf-8")
+        self.assertEqual(hooks.detect_chained_fast_overlaps(self.repo), [])
+
+        self.write_gates(
+            quality_gate_commands=[{"command": ["ruff", "check", "src/"], "tier": "fast"}],
+        )
+        local.write_text("#!/bin/sh\nruff check .\n", encoding="utf-8")
+        self.assertEqual(hooks.detect_chained_fast_overlaps(self.repo), ["gate_cmd_1 (ruff check)"])
+
 
 # --------------------------------------------------------------------------- Windows: no bash on PATH
 

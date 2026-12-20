@@ -187,6 +187,8 @@ def _is_generic_interpreter(token: str) -> bool:
 def _command_signatures(argv: Sequence[str]) -> List[str]:
     """Identify script/module/binary tokens of a gate command for overlap detection with chained hooks."""
     sigs: List[str] = []
+    first_norm = argv[0].strip().replace("\\", "/") if argv else ""
+    first_is_interp = bool(first_norm) and _is_generic_interpreter(first_norm)
     for idx, tok in enumerate(argv):
         norm = tok.strip().replace("\\", "/")
         if idx > 0 and argv[idx - 1].strip() == "-m" and norm and not norm.startswith("-"):
@@ -194,9 +196,13 @@ def _command_signatures(argv: Sequence[str]) -> List[str]:
             continue
         if not norm or norm.startswith("-"):
             continue
-        if idx == 0 and _is_generic_interpreter(norm):
-            continue
-        if norm.lower().endswith(_SCRIPT_EXTS) or ("/" in norm and not _is_generic_interpreter(norm)):
+        if idx == 0:
+            if first_is_interp:
+                continue
+            is_exec_sig = norm.lower().endswith(_SCRIPT_EXTS) or "/" in norm
+        else:
+            is_exec_sig = first_is_interp and norm.lower().endswith(_SCRIPT_EXTS)
+        if is_exec_sig:
             cleaned = norm
             while cleaned.startswith("./"):
                 cleaned = cleaned[2:]
@@ -205,7 +211,7 @@ def _command_signatures(argv: Sequence[str]) -> List[str]:
             if base and base != cleaned and not _is_generic_interpreter(base):
                 sigs.append(base)
     if not sigs and argv:
-        first = argv[0].strip().replace("\\", "/")
+        first = first_norm
         while first.startswith("./"):
             first = first[2:]
         second = argv[1].strip().replace("\\", "/") if len(argv) >= 2 else ""
@@ -214,7 +220,7 @@ def _command_signatures(argv: Sequence[str]) -> List[str]:
                 second = second[2:]
             if first and second:
                 sigs.append(f"{first} {second}")
-        elif first and not _is_generic_interpreter(first):
+        elif first and not first_is_interp:
             sigs.append(first)
     return sigs
 

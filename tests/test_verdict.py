@@ -783,6 +783,54 @@ class PrepareAndInstallTests(RepoCase):
         self.assertEqual(st_foo["failed_rounds"], 1)
         self.assertEqual(st_foo["round"], 2)
 
+        # 6. Feature branch tracking its own remote ref (origin/feat/auth) MUST retain prior FAIL across rebase.
+        self.git("checkout", "-q", "main")
+        self.git("checkout", "-q", "-b", "feat/auth", "origin/main")
+        self.write("src/auth.py", b"def auth():\n    return 1\n")
+        self.commit("auth c1")
+        self.git("push", "-q", "-u", "origin", "feat/auth")
+        self.assertFalse(ladder.is_same_branch_remote_base("feat/auth", "origin/feat/auth", repo_root=self.repo))
+        self.write("src/auth.py", b"def auth():\n    return 2\n")
+        self.commit("auth c2")
+        self.gate("--base", "origin/feat/auth")
+        auth_fail = self.record(
+            self.findings_file([_finding(status="CONFIRMED", path="src/auth.py", line=2)], paths=["src/auth.py"]),
+            "--base",
+            "origin/feat/auth",
+        )
+        self.assertEqual(auth_fail.returncode, 1, self.out_text(auth_fail))
+        self.git("checkout", "-q", "main")
+        self.write("docs/up2.md", b"upstream2\n")
+        self.commit("upstream commit 2")
+        self.git("push", "-q", "origin", "main")
+        self.git("checkout", "-q", "feat/auth")
+        self.git("rebase", "-q", "origin/main")
+        st_auth = json.loads(self.vr("status", "--json", "--base", "origin/feat/auth").stdout.decode("utf-8"))
+        self.assertEqual(st_auth["failed_rounds"], 1)
+        self.assertEqual(st_auth["round"], 2)
+        auth_ea = verdict.earlier_authors(self.repo, "feat/auth", "0" * 40, base_ref="origin/feat/auth", base_sha="a" * 40)
+        self.assertEqual(len(auth_ea), 1)
+
+        # 7. PASS verdict on trunk (main vs origin/main) stays valid after origin remote is renamed/removed.
+        self.git("checkout", "-q", "main")
+        sha_main = self.git("rev-parse", "origin/main")
+        self.write("src/clean.py", b"def clean():\n    return 1\n")
+        self.commit("clean main change")
+        self.gate("--base", "origin/main")
+        clean_pid = patchid.compute(self.repo, base="origin/main")[0].patch_id
+        pass_rec = self.record(
+            self.findings_file([], paths=["src/clean.py"], patch=clean_pid),
+            "--base",
+            "origin/main",
+        )
+        self.assertEqual(pass_rec.returncode, 0, self.out_text(pass_rec))
+        self.git("remote", "rename", "origin", "upstream")
+        self.assertTrue(ladder.is_same_branch_remote_base("main", "origin/main", repo_root=self.repo))
+        b_renamed = patchid.compute(self.repo, base=sha_main)[0]
+        res_renamed = verdict.verify(self.repo, b_renamed)
+        self.assertTrue(res_renamed.ok, res_renamed.problems)
+        self.assertEqual(res_renamed.problems, [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -320,6 +320,24 @@ class SyncModelsTests(unittest.TestCase):
                     repo, model="gemini-4-neon", rank="high", efforts=["high"], expires_days=0,
                 )
 
+    def test_price_per_1m_overflow_returns_none_and_serializes_valid_json(self) -> None:
+        self.assertIsNone(sync_models._price_per_1m("1e305"))
+        self.assertIsNone(sync_models._price_per_1m("1e308"))
+        self.assertIsNone(sync_models._round_price("1e309"))
+        self.assertIsNone(sync_models._round_score("1e309"))
+        payload = sync_models.normalize_openrouter_models([
+            {
+                "id": "google/overflow-model",
+                "pricing": {"prompt": "1e305", "completion": "0.000002"},
+                "supported_parameters": ["reasoning"],
+            }
+        ])
+        self.assertEqual(len(payload), 1)
+        self.assertIsNone(payload[0]["prompt_price_per_1m"])
+        self.assertEqual(payload[0]["completion_price_per_1m"], 2.0)
+        encoded = json.dumps(payload, allow_nan=False)
+        self.assertNotIn("Infinity", encoded)
+
 
 if __name__ == "__main__":
     unittest.main()

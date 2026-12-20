@@ -1551,6 +1551,48 @@ class BenchmarkPipelineDryRunTests(ArmsCase):
                     dict(os.environ),
                 )
 
+    def test_windows_bare_command_ignores_parent_curdir_f3(self) -> None:
+        task_path = self.root / "task_curdir.md"
+        task_path.write_text("hello", encoding="utf-8")
+
+        def fake_which(cmd: str, path: str | None = None) -> str | None:
+            if cmd == "myagent":
+                return ".\\myagent.CMD"
+            if cmd == "C:\\good_bin\\myagent":
+                return "C:\\good_bin\\myagent.CMD"
+            return None
+
+        with mock.patch.object(run_replay.os, "name", "nt"):
+            with mock.patch.object(run_replay.os, "pathsep", ";"):
+                with mock.patch.object(run_replay.shutil, "which", side_effect=fake_which):
+                    resolved = run_replay._which_without_parent_curdir("myagent", "C:\\good_bin", self.repo)
+                    self.assertEqual(resolved, "C:\\good_bin\\myagent.CMD")
+                with mock.patch.object(run_replay.shutil, "which", side_effect=lambda cmd, path=None: ".\\myagent.CMD" if cmd == "myagent" else None):
+                    self.assertIsNone(run_replay._which_without_parent_curdir("myagent", "C:\\empty_bin", self.repo))
+
+        if os.name == "nt":
+            parent_dir = self.tools / "parent_curdir_f3"
+            good_bin = self.tools / "good_bin_f3"
+            trial_dir = self.tools / "trial_empty_f3"
+            parent_dir.mkdir(exist_ok=True)
+            good_bin.mkdir(exist_ok=True)
+            trial_dir.mkdir(exist_ok=True)
+            (parent_dir / "myagent.cmd").write_text("@echo off\r\necho FROM_PARENT\r\n", encoding="utf-8")
+            (good_bin / "myagent.cmd").write_text("@echo off\r\necho FROM_GOOD_BIN\r\n", encoding="utf-8")
+            env = dict(os.environ)
+            env["PATH"] = f"{good_bin};{os.environ.get('PATH', '')}"
+            orig_cwd = os.getcwd()
+            try:
+                os.chdir(parent_dir)
+                rc, out, err, timed_out = run_replay._run_agent_cmd(
+                    "myagent {prompt}", "hello", task_path, trial_dir, env
+                )
+            finally:
+                os.chdir(orig_cwd)
+            self.assertEqual((rc, timed_out), (0, False), err)
+            self.assertIn("FROM_GOOD_BIN", out)
+            self.assertNotIn("FROM_PARENT", out)
+
 
 if __name__ == "__main__":
     unittest.main()

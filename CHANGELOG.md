@@ -6,6 +6,10 @@ The project adopts [Semantic Versioning](https://semver.org/) starting at `0.8.0
 ## [Unreleased]
 
 ### Fixed
+- **`scripts/verifyrig/ladder.py` (`is_same_branch_remote_base`)**: Restricted `base_sha` scoping to trunk branches (`main`, `master`, `trunk`, `develop`) so rebasing remote-tracked feature branches retains prior FAIL rounds and `earlier_authors`, and fell back to single-slash `<remote>/<trunk>` matching when a trunk's remote ref has been renamed/removed so `verdict.verify()` stays stable.
+- **`scripts/run_replay.py` (`_which_without_parent_curdir`)**: Avoided inheriting Windows `shutil.which`'s implicit parent `os.curdir` match for bare command names, resolving against `path_val` entries instead of returning relative `.\myagent.CMD` paths for `trial_wt`.
+- **`scripts/sync_models.py` (`_price_per_1m`, `_round_price`, `_round_score`)**: Verified `math.isfinite()` after multiplication and rounding so finite inputs like `'1e305'` that overflow to `inf` return `None` instead of crashing `json.dumps(..., allow_nan=False)`.
+- **`scripts/verifyrig/hooks.py` (`_command_signatures`)**: Restricted path signature extraction to executable tokens (`idx == 0`) or script files passed to generic interpreters, preventing data directory arguments (`tests/unit`, `src/`) from causing false positives or false negatives in hook overlap checks.
 - **`scripts/verifyrig/routing.py` (`_scope_top`)**: Excluded wildcard characters (`*`, `?`, `[`) from `brief_area()` top-level paths so `**/*.ts` and `**` map to `['unknown']` instead of leaking `'**'`.
 - **`scripts/verifyrig/hooks.py` (`_command_signatures`)**: Normalized backslashes and leading `./` on both tokens in the two-token fallback signature branch so Windows paths like `['C:\\tools\\pnpm.cmd', 'lint']` match `pre-commit.local`.
 - **`scripts/run_replay.py` (`_run_agent_cmd`)**: Fell back to `shutil.which()` (`PATHEXT` resolution) when an explicit path matches a non-Win32 file (e.g. `node_modules\.bin\mycli` coexisting with `mycli.cmd`) before raising `ValueError`.
