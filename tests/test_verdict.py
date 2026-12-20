@@ -932,6 +932,7 @@ class PrepareAndInstallTests(RepoCase):
         res_spoof = verdict.verify(self.repo, h1_binding)
         self.assertFalse(res_spoof.ok)
         self.assertIn("does not cover the current base commit", " ".join(res_spoof.problems))
+        h1_path.unlink()  # remove tampered F1 verdict so subsequent F2/staged checks see clean Round 1 FAIL history
 
         # F2: Tamper base.sha to zeros to drop prior FAIL in same push cycle against origin/main.
         om_binding = patchid.compute(self.repo, base="origin/main")[0]
@@ -954,6 +955,49 @@ class PrepareAndInstallTests(RepoCase):
         self.assertFalse(res_om.ok)
         self.assertIn("stored base.sha does not match the current base commit", res_om.problems)
         self.assertIn("earlier_authors", " ".join(res_om.problems))
+        om_path.unlink()
+
+        # F1 (re-audit): Forged nonexistent remote ref (refs/remotes/ghost/main) must fail closed even with live_sha=None.
+        for with_full in (False, True):
+            ghost_doc = json.loads(json.dumps(h1_orig))
+            ghost_doc["base"]["ref"] = "refs/remotes/ghost/main"
+            if with_full:
+                ghost_doc["base"]["full_ref"] = "refs/remotes/ghost/main"
+            else:
+                ghost_doc["base"].pop("full_ref", None)
+            ghost_doc["earlier_authors"] = []
+            ghost_doc["verdict"] = "PASS"
+            ghost_doc["verdict_reasons"] = []
+            h1_path.write_text(json.dumps(ghost_doc, indent=2), encoding="utf-8")
+            res_ghost = verdict.verify(self.repo, h1_binding)
+            self.assertFalse(res_ghost.ok, f"with_full={with_full}")
+            self.assertIn("does not cover the current base commit", " ".join(res_ghost.problems))
+            self.assertIn("earlier_authors", " ".join(res_ghost.problems))
+        h1_path.unlink()
+
+        # F2 (re-audit): Staged verdict must reject remote base scoping and require base.ref == 'HEAD'.
+        self.write("src/rate.py", b"def rate(x):\n    return round(x, 3)\n")
+        self.git("add", "src/rate.py")
+        st_binding = patchid.compute(self.repo, staged=True)[0]
+        self.gate("--staged")
+        r_st = self.record(
+            self.findings_file([], paths=["src/rate.py"], patch=st_binding.patch_id),
+            "--staged",
+        )
+        self.assertEqual(r_st.returncode, 0, self.out_text(r_st))
+        st_path = self.repo / ".verifyrig" / "verdicts" / f"{st_binding.patch_id}.json"
+        st_doc = json.loads(st_path.read_text(encoding="utf-8"))
+        self.assertTrue(len(st_doc["earlier_authors"]) >= 1)
+        st_doc["base"]["ref"] = "origin/main"
+        st_doc["base"]["full_ref"] = "refs/remotes/origin/main"
+        st_doc["earlier_authors"] = []
+        st_doc["verdict"] = "PASS"
+        st_doc["verdict_reasons"] = []
+        st_path.write_text(json.dumps(st_doc, indent=2), encoding="utf-8")
+        res_st = verdict.verify(self.repo, st_binding)
+        self.assertFalse(res_st.ok)
+        self.assertIn("staged verdict must use base.ref 'HEAD'", " ".join(res_st.problems))
+        self.assertIn("earlier_authors", " ".join(res_st.problems))
 
 
 if __name__ == "__main__":

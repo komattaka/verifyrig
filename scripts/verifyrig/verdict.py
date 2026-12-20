@@ -1055,6 +1055,8 @@ def verify(repo_root: Path, binding: patchid.Binding) -> CheckResult:
         return stale(f"{rel} carries patch_id {doc['patch_id']}, the current patch-id is {patch}")
     if not _kit_supported(doc["kit_version"]):
         return stale(f"{rel} kit_version {doc['kit_version']} is not supported by this core ({KIT_VERSION})")
+    if doc["scope"] != binding.scope:
+        return stale(f"stored scope {doc['scope']!r} does not match the current scope {binding.scope!r}")
 
     problems: List[str] = []
     stats = diff_stats(repo_root, binding)
@@ -1156,24 +1158,38 @@ def verify(repo_root: Path, binding: patchid.Binding) -> CheckResult:
                         problems.append("stored base.full_ref does not match the current base ref")
                         full_ref_ok = False
         if _version_at_least(str(doc.get("kit_version", "")), (0, 8, 2)):
-            scope_base_ref = (stored_full if full_ref_ok and isinstance(stored_full, str) else None) or base_info.get("ref")
-            if ladder.is_same_branch_remote_base(doc["branch"], scope_base_ref, repo_root=repo_root):
-                if base_info.get("sha") != binding.base_sha:
-                    problems.append("stored base.sha does not match the current base commit")
-                live_sha = patchid._rev(repo_root, f"{scope_base_ref}^{{commit}}") if scope_base_ref else None
-                if (
-                    live_sha is not None
-                    and binding.base_sha is not None
-                    and not patchid._is_ancestor(repo_root, binding.base_sha, live_sha)
-                ):
-                    problems.append("stored base ref does not cover the current base commit")
+            if binding.scope == "staged" or doc.get("scope") == "staged":
+                if ref_str != "HEAD":
+                    problems.append("staged verdict must use base.ref 'HEAD'")
+                effective_scope_ref: Optional[str] = None
+                effective_base_sha: Optional[str] = None
+            else:
+                scope_base_ref = (stored_full if full_ref_ok and isinstance(stored_full, str) else None) or base_info.get("ref")
+                effective_scope_ref = scope_base_ref
+                effective_base_sha = binding.base_sha
+                if ladder.is_same_branch_remote_base(doc["branch"], scope_base_ref, repo_root=repo_root):
+                    if base_info.get("sha") != binding.base_sha:
+                        problems.append("stored base.sha does not match the current base commit")
+                        effective_scope_ref = None
+                    live_sha = patchid._rev(repo_root, f"{scope_base_ref}^{{commit}}") if scope_base_ref else None
+                    covered = (
+                        live_sha is not None
+                        and binding.base_sha is not None
+                        and patchid._is_ancestor(repo_root, binding.base_sha, live_sha)
+                    ) or (
+                        live_sha is None
+                        and ladder.any_remote_covers_base(repo_root, doc["branch"], binding.base_sha)
+                    )
+                    if not covered:
+                        problems.append("stored base ref does not cover the current base commit")
+                        effective_scope_ref = None
             fresh_rounds = earlier_authors(
                 repo_root,
                 doc["branch"],
                 patch,
                 doc["created_at"],
-                base_ref=scope_base_ref,
-                base_sha=binding.base_sha,
+                base_ref=effective_scope_ref,
+                base_sha=effective_base_sha,
             )
         else:
             fresh_rounds = earlier_authors(repo_root, doc["branch"], patch, doc["created_at"])

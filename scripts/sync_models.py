@@ -123,21 +123,25 @@ def _first_not_none(mapping: Dict[str, Any], *keys: str) -> Any:
     return None
 
 
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"non-standard JSON constant {token!r} is not allowed")
+
+
 def _fetch_json(url: str, timeout: int = 30) -> Any:
-    req = urllib.request.Request(
-        url,
-        headers={
-            "Accept": "application/json",
-            "User-Agent": f"verifyrig-sync-models/{KIT_VERSION}",
-        },
-    )
     try:
+        req = urllib.request.Request(
+            url,
+            headers={
+                "Accept": "application/json",
+                "User-Agent": f"verifyrig-sync-models/{KIT_VERSION}",
+            },
+        )
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8", "replace")
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
         raise SyncError(f"failed to fetch {url}: {exc}") from exc
     try:
-        return json.loads(raw)
+        return json.loads(raw, parse_constant=_reject_json_constant)
     except ValueError as exc:
         raise SyncError(f"invalid JSON from {url}: {exc}") from exc
 
@@ -257,11 +261,15 @@ def normalize_catalog_payload(
                 efforts = _sort_efforts(raw_efforts)
             else:
                 raise SyncError(f"catalog model {mid!r} field 'efforts' must be a list of strings")
+            raw_hint = row.get("harness_hint")
+            if raw_hint is not None and not isinstance(raw_hint, str):
+                raise SyncError(f"catalog model {mid!r} field 'harness_hint' must be a string or null")
+            harness_hint = (raw_hint.strip() if isinstance(raw_hint, str) else "") or PROVIDER_HARNESS_HINTS.get(provider)
             models.append(
                 {
                     "id": mid,
                     "provider": provider,
-                    "harness_hint": row.get("harness_hint") or PROVIDER_HARNESS_HINTS.get(provider),
+                    "harness_hint": harness_hint,
                     "name": str(row.get("name") or mid).strip(),
                     "efforts": efforts,
                     "coding_score": _round_score(row.get("coding_score")),
@@ -382,7 +390,7 @@ def fetch_models(args: argparse.Namespace) -> List[Dict[str, Any]]:
             raise SyncError("--source json requires --input FILE")
         path = Path(args.input)
         try:
-            payload = json.loads(path.read_text(encoding="utf-8-sig"))
+            payload = json.loads(path.read_text(encoding="utf-8-sig"), parse_constant=_reject_json_constant)
         except (OSError, UnicodeDecodeError, ValueError) as exc:
             raise SyncError(f"cannot read JSON input {path}: {exc}") from exc
         return normalize_catalog_payload(payload, providers=providers, source_name="json")
@@ -507,7 +515,7 @@ def run_kit_sync(args: argparse.Namespace, models: List[Dict[str, Any]]) -> int:
     prev_models: List[Dict[str, Any]] = []
     if snap_path.is_file():
         try:
-            prev_data = json.loads(snap_path.read_text(encoding="utf-8-sig"))
+            prev_data = json.loads(snap_path.read_text(encoding="utf-8-sig"), parse_constant=_reject_json_constant)
         except (OSError, UnicodeDecodeError, ValueError) as exc:
             raise SyncError(f"cannot read existing snapshot {snap_path}: {exc}") from exc
         if not (isinstance(prev_data, dict) and isinstance(prev_data.get("models"), list)):

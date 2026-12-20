@@ -338,6 +338,24 @@ class SyncModelsTests(unittest.TestCase):
         encoded = json.dumps(payload, allow_nan=False)
         self.assertNotIn("Infinity", encoded)
 
+    def test_invalid_url_and_non_string_or_nan_harness_hint_exit_3(self) -> None:
+        rc_url = sync_models.main([
+            "--mode", "report", "--source", "openrouter", "--models-url", "not-a-url",
+        ])
+        self.assertEqual(rc_url, 3)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_json = Path(tmp) / "bad_catalog.json"
+            bad_json.write_text('{"models": [{"id": "google/x", "harness_hint": NaN}]}', encoding="utf-8")
+            rc_nan = sync_models.main([
+                "--mode", "report", "--source", "json", "--input", str(bad_json),
+            ])
+            self.assertEqual(rc_nan, 3)
+
+        for bad_hint in (float("nan"), 123):
+            with self.assertRaises(sync_models.SyncError):
+                sync_models.normalize_catalog_payload({"models": [{"id": "google/x", "harness_hint": bad_hint}]})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -92,6 +92,28 @@ def is_same_branch_remote_base(
     return "/" in rest and rest.split("/", 1)[1] == branch
 
 
+def any_remote_covers_base(repo_root: Path, branch: Optional[str], base_sha: Optional[str]) -> bool:
+    """True when any live ``refs/remotes/<remote>/<branch>`` covers ``base_sha`` as an ancestor."""
+    if not branch or not base_sha or branch not in _TRUNK_BRANCHES:
+        return False
+    from . import patchid, verdict
+
+    proc = verdict._git(Path(repo_root), "for-each-ref", "--format=%(refname) %(objectname)", "refs/remotes")
+    if proc.returncode != 0:
+        return False
+    for line in proc.stdout.decode("utf-8", "replace").splitlines():
+        parts = line.split(" ", 1)
+        if len(parts) != 2:
+            continue
+        refname, sha = parts[0].strip(), parts[1].strip()
+        if not refname.startswith("refs/remotes/"):
+            continue
+        rest = refname[len("refs/remotes/"):]
+        if "/" in rest and rest.split("/", 1)[1] == branch and patchid._is_ancestor(Path(repo_root), base_sha, sha):
+            return True
+    return False
+
+
 def history(
     repo_root: Path,
     branch: Optional[str],
