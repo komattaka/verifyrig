@@ -876,6 +876,85 @@ class PrepareAndInstallTests(RepoCase):
         self.assertTrue(res_rel.ok, res_rel.problems)
         self.assertEqual(res_rel.problems, [])
 
+    def test_tampered_base_full_ref_and_base_sha_are_rejected(self) -> None:
+        remote = self.root / "origin_tamper.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True, capture_output=True)
+        self.git("checkout", "-q", "main")
+        self.write(".verifyrig/.gitignore", b"run/\nverdicts/\ntelemetry/\n")
+        self.commit("ignore local verifyrig state")
+        self.git("remote", "add", "origin", str(remote))
+        self.git("push", "-q", "-u", "origin", "main")
+
+        # Record a Round 1 FAIL on main against origin/main.
+        self.write("src/rate.py", b"def rate(x):\n    return round(x, 1)\n")
+        self.commit("fail commit 1")
+        fail_pid = patchid.compute(self.repo, base="origin/main")[0].patch_id
+        self.gate("--base", "origin/main")
+        r1 = self.record(
+            self.findings_file([_finding(status="CONFIRMED", path="src/rate.py", line=2)], paths=["src/rate.py"], patch=fail_pid),
+            "--base",
+            "origin/main",
+        )
+        self.assertEqual(r1.returncode, 1, self.out_text(r1))
+
+        # F1: Forge base.full_ref on non-symbolic rev syntax (HEAD~1) and spoof base.ref as origin/main.
+        self.write("src/rate.py", b"def rate(x):\n    return round(x, 2)\n")
+        self.commit("commit 2 ahead of origin/main")
+        h1_binding = patchid.compute(self.repo, base="HEAD~1")[0]
+        self.gate("--base", "HEAD~1")
+        r_h1 = self.record(
+            self.findings_file([], paths=["src/rate.py"], patch=h1_binding.patch_id),
+            "--base",
+            "HEAD~1",
+        )
+        self.assertEqual(r_h1.returncode, 0, self.out_text(r_h1))
+        h1_path = self.repo / ".verifyrig" / "verdicts" / f"{h1_binding.patch_id}.json"
+        h1_orig = json.loads(h1_path.read_text(encoding="utf-8"))
+        self.assertTrue(len(h1_orig["earlier_authors"]) >= 1)
+
+        h1_tampered = json.loads(json.dumps(h1_orig))
+        h1_tampered["base"]["full_ref"] = "refs/remotes/origin/main"
+        h1_tampered["earlier_authors"] = []
+        h1_tampered["verdict"] = "PASS"
+        h1_tampered["verdict_reasons"] = []
+        h1_path.write_text(json.dumps(h1_tampered, indent=2), encoding="utf-8")
+        res_h1 = verdict.verify(self.repo, h1_binding)
+        self.assertFalse(res_h1.ok)
+        self.assertIn("non-symbolic base.ref", " ".join(res_h1.problems))
+
+        h1_spoofed = json.loads(json.dumps(h1_orig))
+        h1_spoofed["base"]["ref"] = "origin/main"
+        h1_spoofed["base"]["full_ref"] = "refs/remotes/origin/main"
+        h1_spoofed["earlier_authors"] = []
+        h1_spoofed["verdict"] = "PASS"
+        h1_spoofed["verdict_reasons"] = []
+        h1_path.write_text(json.dumps(h1_spoofed, indent=2), encoding="utf-8")
+        res_spoof = verdict.verify(self.repo, h1_binding)
+        self.assertFalse(res_spoof.ok)
+        self.assertIn("does not cover the current base commit", " ".join(res_spoof.problems))
+
+        # F2: Tamper base.sha to zeros to drop prior FAIL in same push cycle against origin/main.
+        om_binding = patchid.compute(self.repo, base="origin/main")[0]
+        self.gate("--base", "origin/main")
+        r_om = self.record(
+            self.findings_file([], paths=["src/rate.py"], patch=om_binding.patch_id),
+            "--base",
+            "origin/main",
+        )
+        self.assertEqual(r_om.returncode, 0, self.out_text(r_om))
+        om_path = self.repo / ".verifyrig" / "verdicts" / f"{om_binding.patch_id}.json"
+        om_doc = json.loads(om_path.read_text(encoding="utf-8"))
+        self.assertTrue(len(om_doc["earlier_authors"]) >= 1)
+        om_doc["base"]["sha"] = "0" * 40
+        om_doc["earlier_authors"] = []
+        om_doc["verdict"] = "PASS"
+        om_doc["verdict_reasons"] = []
+        om_path.write_text(json.dumps(om_doc, indent=2), encoding="utf-8")
+        res_om = verdict.verify(self.repo, om_binding)
+        self.assertFalse(res_om.ok)
+        self.assertIn("stored base.sha does not match the current base commit", res_om.problems)
+        self.assertIn("earlier_authors", " ".join(res_om.problems))
+
 
 if __name__ == "__main__":
     unittest.main()

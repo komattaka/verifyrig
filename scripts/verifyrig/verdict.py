@@ -1124,31 +1124,56 @@ def verify(repo_root: Path, binding: patchid.Binding) -> CheckResult:
         base_info = doc.get("base") if isinstance(doc.get("base"), dict) else {}
         stored_full = base_info.get("full_ref")
         ref_str = str(base_info.get("ref") or "").strip()
-        if isinstance(stored_full, str) and stored_full:
-            if not stored_full.startswith("refs/"):
+        full_ref_ok = True
+        if "full_ref" in base_info and stored_full is not None:
+            if not isinstance(stored_full, str) or not stored_full.startswith("refs/"):
                 problems.append("stored base.full_ref is not a full git ref")
-            elif ref_str.startswith("refs/") and stored_full != ref_str:
-                problems.append("stored base.full_ref does not match base.ref")
-            elif (
-                ref_str
-                and ref_str != "HEAD"
-                and not ref_str.startswith("refs/")
-                and not any(ch in ref_str for ch in "@^~:")
-                and not stored_full.endswith("/" + ref_str)
-            ):
-                problems.append("stored base.full_ref does not match base.ref")
-            else:
+                full_ref_ok = False
+            elif any(ch in ref_str for ch in "^~:") or bool(patchid._HEX_ID.match(ref_str)):
+                problems.append("stored base.full_ref is invalid for non-symbolic base.ref")
+                full_ref_ok = False
+            elif ref_str == "HEAD":
+                if not stored_full.startswith("refs/heads/"):
+                    problems.append("stored base.full_ref does not match HEAD")
+                    full_ref_ok = False
+            elif "@" in ref_str:
                 live_full = ladder.resolve_symbolic_ref(repo_root, ref_str)
-                if live_full is not None and live_full != stored_full:
-                    problems.append("stored base.full_ref does not match the current base ref")
+                if live_full is None or live_full != stored_full:
+                    problems.append("stored base.full_ref cannot be verified for symbolic expression base.ref")
+                    full_ref_ok = False
+            elif ref_str.startswith("refs/"):
+                if stored_full != ref_str:
+                    problems.append("stored base.full_ref does not match base.ref")
+                    full_ref_ok = False
+            else:
+                expected_fulls = (f"refs/heads/{ref_str}", f"refs/remotes/{ref_str}", f"refs/tags/{ref_str}")
+                if stored_full not in expected_fulls:
+                    problems.append("stored base.full_ref does not match base.ref")
+                    full_ref_ok = False
+                else:
+                    live_full = ladder.resolve_symbolic_ref(repo_root, ref_str)
+                    if live_full is not None and live_full != stored_full:
+                        problems.append("stored base.full_ref does not match the current base ref")
+                        full_ref_ok = False
         if _version_at_least(str(doc.get("kit_version", "")), (0, 8, 2)):
+            scope_base_ref = (stored_full if full_ref_ok and isinstance(stored_full, str) else None) or base_info.get("ref")
+            if ladder.is_same_branch_remote_base(doc["branch"], scope_base_ref, repo_root=repo_root):
+                if base_info.get("sha") != binding.base_sha:
+                    problems.append("stored base.sha does not match the current base commit")
+                live_sha = patchid._rev(repo_root, f"{scope_base_ref}^{{commit}}") if scope_base_ref else None
+                if (
+                    live_sha is not None
+                    and binding.base_sha is not None
+                    and not patchid._is_ancestor(repo_root, binding.base_sha, live_sha)
+                ):
+                    problems.append("stored base ref does not cover the current base commit")
             fresh_rounds = earlier_authors(
                 repo_root,
                 doc["branch"],
                 patch,
                 doc["created_at"],
-                base_ref=stored_full or base_info.get("ref"),
-                base_sha=base_info.get("sha"),
+                base_ref=scope_base_ref,
+                base_sha=binding.base_sha,
             )
         else:
             fresh_rounds = earlier_authors(repo_root, doc["branch"], patch, doc["created_at"])
