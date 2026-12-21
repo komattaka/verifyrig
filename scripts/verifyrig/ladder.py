@@ -172,6 +172,8 @@ def history(
             continue
         if doc.get("branch") != branch:
             continue
+        if (doc.get("verifier") or {}).get("attested_by") == "kit-manifest":
+            continue
         if prune_pushed and base_sha and doc.get("verdict") != "PASS" and is_superseded_by_base(repo_root, doc, base_sha):
             continue
         try:

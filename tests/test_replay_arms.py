@@ -1716,6 +1716,53 @@ class BenchmarkPipelineDryRunTests(ArmsCase):
                     self.assertIn("cross-drive relative", str(ctx.exception))
                     self.assertFalse(m_which.called, f"shutil.which must not be called for {bad_prog!r}")
 
+    def test_windows_shim_placeholder_exe_and_rooted_slash_path_r3_f6_f7(self) -> None:
+        task_path = self.root / "task_r3.md"
+        task_path.write_text("hello", encoding="utf-8")
+        trial_dir = self.tools / "trial_r3"
+        shim_dir = trial_dir / "dir_{prompt}_shim"
+        shim_dir.mkdir(parents=True, exist_ok=True)
+        shim = shim_dir / "agent.cmd"
+        shim.write_text("@echo off\r\necho R3_SHIM_OK %*\r\n", encoding="utf-8")
+
+        # R3-F6: Literal {prompt} in resolved shim path (via PATH) must NOT be rewritten by _render_agent_cmd.
+        cmd_tmpl = 'agent --settings "{\\"permissions\\":{\\"allow\\":[]}}" --prompt {prompt}'
+        shim_env = dict(os.environ)
+        shim_env["PATH"] = f"{shim_dir};{os.environ.get('PATH', '')}"
+        with mock.patch.object(run_replay.os, "name", "nt"):
+            with mock.patch.object(run_replay, "_which_without_parent_curdir", return_value=str(shim)):
+                with mock.patch.object(run_replay, "_run_shell", return_value=(0, "R3_SHIM_OK", "", False)) as m_shell:
+                    rc, out, _err, _to = run_replay._run_agent_cmd(
+                        cmd_tmpl, "hello", task_path, trial_dir, {"COMSPEC": "C:\\Windows\\System32\\cmd.exe"}
+                    )
+                    self.assertEqual(rc, 0)
+                    self.assertEqual(out, "R3_SHIM_OK")
+                    passed_cmd = m_shell.call_args[0][0]
+                    self.assertIn("dir_{prompt}_shim\\agent.cmd", passed_cmd)
+                    self.assertNotIn("dir_hello_shim", passed_cmd)
+        if os.name == "nt":
+            rc, out, err, timed_out = run_replay._run_agent_cmd(
+                cmd_tmpl, "hello", task_path, trial_dir, shim_env
+            )
+            self.assertEqual((rc, timed_out), (0, False), err)
+            self.assertIn("R3_SHIM_OK", out)
+
+        # R3-F7: Rooted slash PATH entry (/tools) keeps cwd drive D: even when ntpath.isabs('/tools') is False.
+        seen_calls: list[str] = []
+
+        def fake_which(cmd: str, path: str | None = None) -> str | None:
+            seen_calls.append(cmd)
+            return None
+
+        with mock.patch.object(run_replay.os, "name", "nt"):
+            with mock.patch.object(run_replay.os, "pathsep", ";"):
+                with mock.patch.object(run_replay.os.path, "abspath", side_effect=lambda p: p):
+                    with mock.patch.object(run_replay.ntpath, "isabs", return_value=False):
+                        with mock.patch.object(run_replay.shutil, "which", side_effect=fake_which):
+                            run_replay._which_without_parent_curdir("myagent", "/tools", Path("D:\\work\\trial"))
+        self.assertEqual(len(seen_calls), 1)
+        self.assertTrue(seen_calls[0].startswith("D:"), f"expected D: drive prefix, got {seen_calls!r}")
+
 
 if __name__ == "__main__":
     unittest.main()

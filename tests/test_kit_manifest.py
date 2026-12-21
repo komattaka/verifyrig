@@ -512,6 +512,145 @@ class KitManifestTests(unittest.TestCase):
             with self.assertRaises(kit_manifest.ManifestError, msg=f"bad_path={bad_path!r} must fail closed"):
                 kit_manifest.parse_and_validate_manifest_bytes(raw, "mutated", require_canonical=True)
 
+    def test_kit_manifest_pass_does_not_reset_ladder_or_r4_r3_f1(self) -> None:
+        from verifyrig import ladder
+
+        self.git("checkout", "-q", "-b", "feat/auth")
+        install_into_repo(KIT_ROOT, self.repo, profile="antigravity", dry_run=False)
+        self.seed_gates()
+        self.write(".verifyrig/AGENTS.md", b"# Old AGENTS\n")
+        self.add_d16(f"Approve verifyrig upgrade kit_tree_sha256:{kit_manifest.KIT_TREE_SHA256}")
+        base_sha = self.commit("feat/auth base with active d16")
+
+        # Record an unresolved high-tier FAIL on src/auth.py.
+        self.write("src/auth.py", b"def check(x):\n    return False\n")
+        self.commit("auth fail commit")
+        auth_b, _ = patchid.compute(self.repo, base=base_sha)
+        self.assertEqual(self.vr("gate", "--full", "--base", base_sha).returncode, 0)
+        fdoc_path = self.root / "auth_fail.json"
+        fdoc_path.write_text(
+            json.dumps(
+                {
+                    "schema": findings.SCHEMA_ID,
+                    "patch_id": auth_b.patch_id,
+                    "verifier": {
+                        "tool": "antigravity",
+                        "model": "gemini-4-neon",
+                        "model_family": "gemini",
+                        "tier": "high",
+                    },
+                    "coverage": {
+                        "paths_reviewed": ["src/auth.py"],
+                        "categories_checked": list(findings.CATEGORIES),
+                    },
+                    "findings": [
+                        {
+                            "id": "F1",
+                            "status": "CONFIRMED",
+                            "category": "correctness",
+                            "root_cause": "auth-always-false",
+                            "path": "src/auth.py",
+                            "line": 2,
+                            "scenario": "check(x) always returns False for valid input",
+                            "repro": {"command": "python -c 'assert False'", "exit": 1, "output_excerpt": "AssertionError"},
+                        }
+                    ],
+                    "summary": "Confirmed auth defect.",
+                }
+            ),
+            encoding="utf-8",
+        )
+        fail_rec = self.vr(
+            "verdict", "record", "--from", str(fdoc_path), "--base", base_sha,
+            "--author-tool", "antigravity", "--author-model", "gemini-4-neon",
+            "--author-tier", "high", "--author-effort", "xhigh", "--author-family", "gemini",
+            "--verifier-effort", "xhigh",
+        )
+        self.assertEqual(fail_rec.returncode, 1, self.out_text(fail_rec))
+        self.assertEqual(ladder.failed_rounds_before(self.repo, "feat/auth", "0" * 40, base_sha=base_sha, scope="range"), 1)
+
+        # Record a staged kit-manifest PASS on top -> MUST NOT wipe branch ladder or earlier_authors.
+        install_into_repo(KIT_ROOT, self.repo, profile="antigravity", preserve_profile=True, dry_run=False)
+        self.git("add", ".verifyrig/AGENTS.md")
+        st_b, _ = patchid.compute(self.repo, staged=True)
+        # Write a clean layer1.json for the staged patch_id (gate --full requires clean tree).
+        l1_doc = {
+            "schema": verdict.LAYER1_SCHEMA_ID,
+            "patch_id": st_b.patch_id,
+            "scope": "staged",
+            "tier": "full",
+            "gates_sha256": verdict.load_config(self.repo).gates_sha256,
+            "clean_tree": True,
+            "passed": True,
+            "results": [],
+            "static": [],
+        }
+        l1_path = verdict.run_dir(self.repo, st_b.patch_id) / "layer1.json"
+        l1_path.parent.mkdir(parents=True, exist_ok=True)
+        l1_path.write_text(json.dumps(l1_doc, indent=2) + "\n", encoding="utf-8")
+
+        pass_ku = self.vr("verdict", "record", "--kit-upgrade", "--staged")
+        self.assertEqual(pass_ku.returncode, 0, self.out_text(pass_ku))
+        self.assertEqual(ladder.failed_rounds_before(self.repo, "feat/auth", "0" * 40, base_sha=base_sha, scope="range"), 1)
+        ea_after = verdict.earlier_authors(self.repo, "feat/auth", "0" * 40, base_sha=base_sha, scope="range")
+        self.assertEqual(len(ea_after), 1)
+        self.assertEqual(ea_after[0]["model"], "gemini-4-neon")
+        self.assertEqual(ea_after[0]["effort"], "xhigh")
+
+    def test_export_fails_closed_external_digest_and_root_symlink_r3_f3_f4_f8(self) -> None:
+        from unittest import mock
+
+        install_into_repo(KIT_ROOT, self.repo, profile="antigravity", dry_run=False)
+        self.seed_gates()
+        self.commit("install verifyrig")
+
+        # Export a genuine external manifest before tampering.
+        ext_manifest = self.root / "ext-genuine.json"
+        self.assertEqual(self.vr("kit", "manifest", "--out", str(ext_manifest)).returncode, 0)
+        ext_doc = json.loads(ext_manifest.read_text(encoding="utf-8"))
+
+        # R3-F4: Forge disk kit_manifest.json into a different self-consistent manifest.
+        km_json = self.repo / ".verifyrig" / "scripts" / "verifyrig" / "kit_manifest.json"
+        orig_km_bytes = km_json.read_bytes()
+        forged = json.loads(orig_km_bytes.decode("utf-8"))
+        forged["files"]["AGENTS.md"] = "0" * 64
+        c_sha, k_sha = kit_manifest.compute_tree_digests(
+            kit_version=forged["kit_version"],
+            core_files=forged["core_files"],
+            optional_files=forged["optional_files"],
+            files=forged["files"],
+        )
+        forged["core_tree_sha256"] = c_sha
+        forged["kit_tree_sha256"] = k_sha
+        self.assertNotEqual(k_sha, ext_doc["kit_tree_sha256"])
+        km_json.write_text(kit_manifest.canonical_manifest_text(forged), encoding="utf-8")
+
+        v_res = self.vr("kit", "verify", "--manifest", str(ext_manifest), "--json")
+        self.assertEqual(v_res.returncode, 2, self.out_text(v_res))
+        payload = json.loads(v_res.stdout.decode("utf-8"))
+        self.assertEqual(payload["kit_tree_sha256"], ext_doc["kit_tree_sha256"])
+        self.assertEqual(payload["core_tree_sha256"], ext_doc["core_tree_sha256"])
+
+        # R3-F3: Deleting installed kit_manifest.json makes `vr kit manifest` fail closed (exit 3).
+        km_json.unlink()
+        exp_missing = self.vr("kit", "manifest", "--out", str(self.root / "should-not-write.json"))
+        self.assertEqual(exp_missing.returncode, 3, self.out_text(exp_missing))
+        self.assertFalse((self.root / "should-not-write.json").exists())
+        km_json.write_bytes(orig_km_bytes)
+
+        # R3-F8: Root .verifyrig symlink must be rejected in disk verify_installed().
+        vr_dir = (self.repo / ".verifyrig").resolve()
+        orig_is_symlink = Path.is_symlink
+
+        def fake_is_symlink(p: Path) -> bool:
+            if p.resolve() == vr_dir and p.name == ".verifyrig":
+                return True
+            return orig_is_symlink(p)
+
+        with mock.patch.object(Path, "is_symlink", autospec=True, side_effect=fake_is_symlink):
+            probs = kit_manifest.verify_installed(self.repo)
+        self.assertTrue(any("root directory" in p for p in probs), probs)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1292,7 +1292,19 @@ def verify(repo_root: Path, binding: patchid.Binding) -> CheckResult:
             )
         else:
             fresh_rounds = earlier_authors(repo_root, doc["branch"], patch, doc["created_at"])
-        if not jsonschema_lite.json_equal(fresh_rounds, doc["earlier_authors"]):
+        rounds_match = jsonschema_lite.json_equal(fresh_rounds, doc["earlier_authors"])
+        if (
+            not rounds_match
+            and binding.scope != "staged"
+            and doc["branch"] in ladder._TRUNK_BRANCHES
+            and binding.base_sha
+            and ladder.any_remote_covers_base(repo_root, doc["branch"], binding.base_sha)
+        ):
+            # A verdict recorded on trunk before its base commit was pushed stored the unpruned (stricter)
+            # earlier_authors list; pushing later must not invalidate that already-verified verdict.
+            unpruned_rounds = earlier_authors(repo_root, doc["branch"], patch, doc["created_at"])
+            rounds_match = jsonschema_lite.json_equal(unpruned_rounds, doc["earlier_authors"])
+        if not rounds_match:
             problems.append("stored earlier_authors does not match the branch's earlier verdicts: the verdict is stale or was edited")
     upgrade_problems: List[str] = []
     if is_kit_upgrade:

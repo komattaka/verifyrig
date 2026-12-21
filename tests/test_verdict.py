@@ -1128,6 +1128,50 @@ class PrepareAndInstallTests(RepoCase):
             [],
         )
 
+    def test_pushed_trunk_preserves_unpushed_base_verdict_r3_f2(self) -> None:
+        remote = self.root / "origin_r3_f2.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True, capture_output=True)
+        self.git("checkout", "-q", "main")
+        self.write(".verifyrig/.gitignore", b"run/\nverdicts/\ntelemetry/\n")
+        self.commit("ignore local verifyrig state")
+        self.git("remote", "add", "origin", str(remote))
+        self.git("push", "-q", "-u", "origin", "main")
+
+        # C1 fails against origin/main (C0).
+        self.write("src/f2.py", b"def f2():\n    return 1\n")
+        c1_sha = self.commit("f2 c1 fail")
+        b_c1 = patchid.compute(self.repo, base="origin/main")[0]
+        self.gate("--base", "origin/main")
+        r_fail = self.record(
+            self.findings_file([_finding(status="CONFIRMED", path="src/f2.py", line=2)], paths=["src/f2.py"], patch=b_c1.patch_id),
+            "--base",
+            "origin/main",
+        )
+        self.assertEqual(r_fail.returncode, 1, self.out_text(r_fail))
+
+        # C2 passes against --base HEAD~1 (base_sha == C1) while origin/main is still C0.
+        self.write("src/f2.py", b"def f2():\n    return 2\n")
+        self.commit("f2 c2 pass")
+        b_c2 = patchid.compute(self.repo, base="HEAD~1")[0]
+        self.assertEqual(b_c2.base_sha, c1_sha)
+        self.gate("--base", "HEAD~1")
+        r_pass = self.record(
+            self.findings_file([], paths=["src/f2.py"], patch=b_c2.patch_id),
+            "--base",
+            "HEAD~1",
+        )
+        self.assertEqual(r_pass.returncode, 0, self.out_text(r_pass))
+        res_before = verdict.verify(self.repo, patchid.compute(self.repo, base=c1_sha)[0])
+        self.assertTrue(res_before.ok, res_before.problems)
+        self.assertEqual(res_before.problems, [])
+
+        # Pushing C2 to origin/main flips any_remote_covers_base(main, C1) to True;
+        # the already-verified PASS verdict must stay valid.
+        self.git("push", "-q", "origin", "main")
+        res_after = verdict.verify(self.repo, patchid.compute(self.repo, base=c1_sha)[0])
+        self.assertTrue(res_after.ok, res_after.problems)
+        self.assertEqual(res_after.problems, [])
+
 
 if __name__ == "__main__":
     unittest.main()

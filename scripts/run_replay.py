@@ -810,8 +810,11 @@ def _which_without_parent_curdir(prog: str, path_val: str | None, cwd: Path) -> 
                 candidate_path = ntpath.join(cwd_str, tail, prog) if tail else ntpath.join(cwd_str, prog)
             else:
                 continue  # never inherit another drive's parent current directory
-        elif entry.startswith("/"):
-            candidate_path = f"{entry.rstrip('/')}/{prog}"
+        elif entry.startswith(("/", "\\")):
+            if os.name == "nt" and cwd_drive:
+                candidate_path = ntpath.join(cwd_drive + entry, prog)
+            else:
+                candidate_path = f"{entry.rstrip('/')}/{prog}"
         else:
             candidate_path = (
                 ntpath.join(cwd_str, entry, prog)
@@ -824,12 +827,13 @@ def _which_without_parent_curdir(prog: str, path_val: str | None, cwd: Path) -> 
     return None
 
 
-def _replace_first_token_windows(cmd: str, replacement: str) -> str:
-    """Replace only the leading command token of a Windows shell command line, preserving remaining quoting."""
+def _split_first_token_windows(cmd: str) -> tuple[str, str]:
+    """Split a Windows shell command line into ``(leading_token, remaining_tail)`` preserving quoting."""
     i = 0
     n = len(cmd)
     while i < n and cmd[i].isspace():
         i += 1
+    start = i
     in_quotes = False
     while i < n:
         ch = cmd[i]
@@ -838,7 +842,7 @@ def _replace_first_token_windows(cmd: str, replacement: str) -> str:
         elif ch.isspace() and not in_quotes:
             break
         i += 1
-    return replacement + cmd[i:]
+    return cmd[start:i], cmd[i:]
 
 
 def _run_agent_cmd(
@@ -909,11 +913,12 @@ def _run_agent_cmd(
                         )
                     if any(_WIN_CMD_UNSAFE_RE.search(tok) for tok in (exe, *cmd_expanded[1:])):
                         # Static arguments (e.g. quoted JSON --settings) already carry shell quoting;
-                        # substituted values above are safe, so delegate to _render_agent_cmd + _run_shell
-                        # while keeping the resolved Windows backslash executable path.
+                        # substituted values above are safe, so render placeholders only in the tail
+                        # and prepend the resolved Windows backslash executable path without rescanning it.
                         exe_win = exe.replace("/", "\\")
-                        rebased_cmd = _replace_first_token_windows(agent_cmd, _quote_shell_arg(exe_win))
-                        rendered_cmd = _render_agent_cmd(rebased_cmd, task_text, task_path)
+                        _head_tok, tail_cmd = _split_first_token_windows(agent_cmd)
+                        rendered_tail = _render_agent_cmd(tail_cmd, task_text, task_path)
+                        rendered_cmd = _quote_shell_arg(exe_win) + rendered_tail
                         return _run_shell(rendered_cmd, cwd, env, input_text=task_text, timeout=timeout)
                     else:
                         cmdline = " ".join(_quote_shell_arg(tok) for tok in (exe, *cmd_expanded[1:]))

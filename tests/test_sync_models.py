@@ -376,6 +376,14 @@ class SyncModelsTests(unittest.TestCase):
                 sync_models.main(["--mode", "report", "--source", "openrouter", "--models-url", "http://[invalid"]),
                 3,
             )
+            # R3-F5: URLs triggering http.client.InvalidURL (spaces / nonnumeric port) must exit 3.
+            for bad_url in ("http://example.com/a b", "http://example.com:abc/models"):
+                with self.assertRaises(sync_models.SyncError):
+                    sync_models._fetch_json(bad_url)
+                self.assertEqual(
+                    sync_models.main(["--mode", "report", "--source", "openrouter", "--models-url", bad_url]),
+                    3,
+                )
 
             # F6: Unwritable/directory output targets must exit 3 (not uncaught OSError).
             feed = root / "feed.json"

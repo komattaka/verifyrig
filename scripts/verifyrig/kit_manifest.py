@@ -224,8 +224,11 @@ def export_manifest(kit_root: Path) -> Dict[str, Any]:
     is_source_kit = (root / "templates" / "install_into_repo.py").is_file()
     if not is_source_kit:
         data_path = root / DATA_RELPATH
-        if data_path.is_file():
-            return parse_and_validate_manifest_bytes(data_path.read_bytes(), str(data_path), require_canonical=True)
+        if data_path.is_symlink():
+            raise ManifestError(f"symlink forbidden for installed kit manifest {data_path}")
+        if not data_path.is_file():
+            raise ManifestError(f"missing installed kit manifest {data_path}")
+        return parse_and_validate_manifest_bytes(data_path.read_bytes(), str(data_path), require_canonical=True)
     return compute_kit_manifest(root)
 
 
@@ -513,6 +516,8 @@ def verify_installed(
         return _verify_against_tree(root, head_tree, manifest_doc)
 
     vr_dir = root / ".verifyrig"
+    if vr_dir.is_symlink():
+        return ["symlink forbidden for .verifyrig/ root directory"]
     if not vr_dir.is_dir():
         return [".verifyrig/ directory is missing"]
 
@@ -710,16 +715,23 @@ def run(cwd: Path, args: Any) -> int:
         return EXIT_OK
 
     if cmd == "verify":
+        ext_doc: Optional[Dict[str, Any]] = None
         try:
             root = patchid.repo_toplevel(cwd)
             mpath = Path(args.manifest) if getattr(args, "manifest", None) else None
-            if mpath is not None and not mpath.is_absolute():
-                mpath = Path(cwd) / mpath
+            if mpath is not None:
+                if not mpath.is_absolute():
+                    mpath = Path(cwd) / mpath
+                try:
+                    ext_raw = mpath.read_bytes()
+                except OSError as exc:
+                    raise ManifestError(f"cannot read external manifest {mpath}: {exc.strerror or exc}") from exc
+                ext_doc = parse_and_validate_manifest_bytes(ext_raw, str(mpath), require_canonical=False)
             problems = verify_installed(root, manifest_path=mpath)
         except (patchid.PatchIdError, ManifestError) as exc:
             sys.stderr.write(f"vr kit verify: config error: {getattr(exc, 'message', exc)}\n")
             return EXIT_CONFIG
-        active_doc, _ = _active_manifest_digests(root)
+        active_doc = ext_doc if ext_doc is not None else _active_manifest_digests(root)[0]
         core_sha = str(active_doc["core_tree_sha256"]) if active_doc else CORE_TREE_SHA256
         kit_sha = str(active_doc["kit_tree_sha256"]) if active_doc else KIT_TREE_SHA256
         dec_id, dec_err = (

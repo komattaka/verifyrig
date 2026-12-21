@@ -15,6 +15,7 @@ Modes:
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import math
 import os
@@ -154,7 +155,7 @@ def _fetch_json(url: str, timeout: int = 30) -> Any:
         )
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8", "replace")
-    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+    except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError, ValueError) as exc:
         raise SyncError(f"failed to fetch {url}: {exc}") from exc
     try:
         return json.loads(raw, parse_constant=_reject_json_constant)
