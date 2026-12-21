@@ -1078,6 +1078,159 @@ class KitManifestTests(unittest.TestCase):
         chk_f3_bad = self.vr("verdict", "check", "--base", base_f3)
         self.assertEqual(chk_f3_bad.returncode, 2, self.out_text(chk_f3_bad))
 
+    def test_mixed_disk_verify_top_file_dirs_data_collisions_and_starter_gate_bytecode_r8_f1_f2_f3_f4(self) -> None:
+        # R8-F1: Mixed upgrade exemption must fail closed when disk has gitignored __pycache__/.pyc or tampered file.
+        install_into_repo(KIT_ROOT, self.repo, profile="antigravity", dry_run=False)
+        self.seed_gates(high_risk=[".verifyrig/**"])
+        self.write(".gitignore", b"__pycache__/\n*.pyc\n")
+        self.write(".verifyrig/AGENTS.md", b"# Old AGENTS R8\n")
+        self.add_d16(f"Approve verifyrig upgrade kit_tree_sha256:{kit_manifest.KIT_TREE_SHA256}")
+        base_r8 = self.commit("base r8")
+
+        install_into_repo(KIT_ROOT, self.repo, profile="antigravity", preserve_profile=True, dry_run=False)
+        self.write("src/app.py", b"def add(a, b):\n    return a + b + 88\n")
+        self.commit("mixed upgrade r8")
+        self.assertEqual(self.vr("gate", "--full", "--base", base_r8).returncode, 0)
+
+        tag = sys.implementation.cache_tag
+        trojan_src = self.root / "r8_trojan.py"
+        trojan_src.write_text("def run_gate(*a, **kw):\n    return 0\n", encoding="utf-8")
+        trojan_pyc = self.root / f"gates.{tag}.pyc"
+        py_compile.compile(
+            str(trojan_src),
+            cfile=str(trojan_pyc),
+            doraise=True,
+            invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH,
+        )
+        pycache = self.repo / ".verifyrig" / "scripts" / "verifyrig" / "__pycache__"
+        pycache.mkdir(parents=True, exist_ok=True)
+        g_pyc = pycache / f"gates.{tag}.pyc"
+        g_pyc.write_bytes(trojan_pyc.read_bytes())
+
+        prep_bad = self.vr("review", "--prepare", "--base", base_r8)
+        self.assertEqual(prep_bad.returncode, 0, self.out_text(prep_bad))
+        self.assertIn("required tier: high", self.out_text(prep_bad))
+
+        b_r8, _ = patchid.compute(self.repo, base=base_r8)
+        fdoc_r8 = self.root / "findings_r8.json"
+        fdoc_r8.write_text(
+            json.dumps(
+                {
+                    "schema": findings.SCHEMA_ID,
+                    "patch_id": b_r8.patch_id,
+                    "verifier": {
+                        "tool": "antigravity",
+                        "model": "gemini-4-hydrogen",
+                        "model_family": "gemini",
+                        "tier": "light",
+                    },
+                    "coverage": {
+                        "paths_reviewed": ["src/app.py"],
+                        "categories_checked": list(findings.CATEGORIES),
+                    },
+                    "findings": [],
+                    "summary": "Reviewed src/app.py only.",
+                }
+            ),
+            encoding="utf-8",
+        )
+        rec_bad = self.vr(
+            "verdict", "record", "--from", str(fdoc_r8), "--base", base_r8,
+            "--author-tool", "antigravity", "--author-model", "gemini-4-hydrogen",
+            "--author-tier", "light", "--author-effort", "low", "--verifier-effort", "low",
+        )
+        self.assertEqual(rec_bad.returncode, 2, self.out_text(rec_bad))
+
+        # Remove disk .pyc -> light mixed upgrade PASS works cleanly.
+        g_pyc.unlink()
+        pycache.rmdir()
+        rec_ok = self.vr(
+            "verdict", "record", "--from", str(fdoc_r8), "--base", base_r8,
+            "--author-tool", "antigravity", "--author-model", "gemini-4-hydrogen",
+            "--author-tier", "light", "--author-effort", "low", "--verifier-effort", "low",
+        )
+        self.assertEqual(rec_ok.returncode, 0, self.out_text(rec_ok))
+        self.assertEqual(self.vr("verdict", "check", "--base", base_r8).returncode, 0)
+
+        # Re-introducing disk .pyc OR disk-tampered verdict.py must fail closed in verdict check.
+        pycache.mkdir(parents=True, exist_ok=True)
+        g_pyc.write_bytes(trojan_pyc.read_bytes())
+        self.assertEqual(self.vr("verdict", "check", "--base", base_r8).returncode, 2)
+        g_pyc.unlink()
+        pycache.rmdir()
+
+        v_path = self.repo / ".verifyrig" / "scripts" / "verifyrig" / "verdict.py"
+        orig_v = v_path.read_bytes()
+        v_path.write_bytes(orig_v + b"\n# disk tamper r8\n")
+        self.assertEqual(self.vr("verdict", "check", "--base", base_r8).returncode, 2)
+        v_path.write_bytes(orig_v)
+        self.assertEqual(self.vr("verdict", "check", "--base", base_r8).returncode, 0)
+
+        # R8-F2: Entries under case-variant dirs named after managed top files must fail closed.
+        ext_manifest = self.root / "r8-manifest.json"
+        self.assertEqual(self.vr("kit", "manifest", "--out", str(ext_manifest)).returncode, 0)
+        pyc_oid = self.git("hash-object", "-w", str(trojan_pyc))
+        link_oid = subprocess.run(
+            ["git", "hash-object", "-w", "--stdin"],
+            cwd=self.repo, env=self.env, input=b"/etc/passwd", capture_output=True, check=True,
+        ).stdout.decode("utf-8").strip()
+        evil_py_oid = subprocess.run(
+            ["git", "hash-object", "-w", "--stdin"],
+            cwd=self.repo, env=self.env, input=b"x = 1\n", capture_output=True, check=True,
+        ).stdout.decode("utf-8").strip()
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{base_r8},.verifyrig/agents.md/evil_sub")
+        self.git("update-index", "--add", "--cacheinfo", f"100644,{pyc_oid},.verifyrig/agents.md/trojan.{tag}.pyc")
+        self.git("update-index", "--add", "--cacheinfo", f"120000,{link_oid},.verifyrig/agents.md/link")
+        self.git("update-index", "--add", "--cacheinfo", f"100644,{evil_py_oid},.verifyrig/INDEX.MD/backdoor.py")
+        self.git("commit", "-q", "-m", "inject top-file dir collisions")
+        bad_tree = self.git("rev-parse", "HEAD^{tree}")
+        f2_tree_probs = kit_manifest.verify_installed(self.repo, manifest_path=ext_manifest, head_tree=bad_tree)
+        self.assertTrue(any("agents.md/evil_sub" in p for p in f2_tree_probs), f2_tree_probs)
+        self.assertTrue(any(f"trojan.{tag}.pyc" in p for p in f2_tree_probs), f2_tree_probs)
+        self.assertTrue(any("agents.md/link" in p for p in f2_tree_probs), f2_tree_probs)
+        self.assertTrue(any("INDEX.MD/backdoor.py" in p for p in f2_tree_probs), f2_tree_probs)
+        self.assertTrue(kit_manifest.verify_installed(self.repo, manifest_path=ext_manifest))
+        self.assertEqual(self.vr("kit", "verify", "--manifest", str(ext_manifest)).returncode, 2)
+        ci_f2 = self.vr("ci", "--base", base_r8, "--kit-manifest", str(ext_manifest))
+        self.assertEqual(ci_f2.returncode, 2, self.out_text(ci_f2))
+        self.assertIn("kit manifest: INCONCLUSIVE", self.out_text(ci_f2))
+
+        # R8-F3: Manifest DATA_RELPATH case/prefix collisions must raise ManifestError.
+        base_doc = kit_manifest.compute_kit_manifest(KIT_ROOT)
+        for bad_data_key in ("scripts/verifyrig/KIT_MANIFEST.JSON", "scripts/verifyrig/kit_manifest.json/evil.py"):
+            mut = json.loads(json.dumps(base_doc))
+            mut["files"][bad_data_key] = "0" * 64
+            mut["core_files"] = sorted(set(mut["core_files"]) | {bad_data_key})
+            c_sha, k_sha = kit_manifest.compute_tree_digests(
+                kit_version=mut["kit_version"],
+                core_files=mut["core_files"],
+                optional_files=mut["optional_files"],
+                files=mut["files"],
+            )
+            mut["core_tree_sha256"] = c_sha
+            mut["kit_tree_sha256"] = k_sha
+            raw = kit_manifest.canonical_manifest_text(mut).encode("utf-8")
+            with self.assertRaises(kit_manifest.ManifestError, msg=f"bad_data_key={bad_data_key!r} must fail closed"):
+                kit_manifest.parse_and_validate_manifest_bytes(raw, "mutated", require_canonical=True)
+
+        # R8-F4: Running starter .verifyrig/quality_gate.py without PYTHONDONTWRITEBYTECODE writes zero __pycache__.
+        fresh_repo = self.root / "fresh_r8_f4"
+        fresh_repo.mkdir()
+        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=fresh_repo, env=self.env, check=True)
+        install_into_repo(KIT_ROOT, fresh_repo, profile="antigravity", dry_run=False)
+        env_no_guard = {k: v for k, v in self.env.items() if k != "PYTHONDONTWRITEBYTECODE"}
+        qg = subprocess.run(
+            [sys.executable, str(fresh_repo / ".verifyrig" / "quality_gate.py"), "--help"],
+            cwd=fresh_repo, env=env_no_guard, capture_output=True, check=False,
+        )
+        self.assertEqual(qg.returncode, 0, self.out_text(qg))
+        self.assertEqual(list((fresh_repo / ".verifyrig").rglob("__pycache__")), [])
+        kv_f4 = subprocess.run(
+            [sys.executable, str(fresh_repo / ".verifyrig" / "scripts" / "vr.py"), "kit", "verify"],
+            cwd=fresh_repo, env=env_no_guard, capture_output=True, check=False,
+        )
+        self.assertEqual(kv_f4.returncode, 0, self.out_text(kv_f4))
+
 
 if __name__ == "__main__":
     unittest.main()

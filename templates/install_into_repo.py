@@ -18,6 +18,8 @@ import os
 import re
 import shutil
 import sys
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
 from pathlib import Path
 
 MANAGED_DIRS = ("profiles", "principles", "playbooks", "skills", "templates", "schemas", "adapters")

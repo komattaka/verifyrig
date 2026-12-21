@@ -7,6 +7,7 @@ Same as `python3 .verifyrig/scripts/vr.py gate --fast`. Names below are re-expor
 from __future__ import annotations
 
 import sys
+sys.dont_write_bytecode = True
 from pathlib import Path
 
 _HERE = Path(__file__).resolve().parent

@@ -396,16 +396,35 @@ def diff_stats(repo_root: Path, binding: patchid.Binding, exclude_paths: Sequenc
     return DiffStats(len(paths), added, deleted, paths)
 
 
+def _binding_uses_working_tree(repo_root: Path, binding: patchid.Binding) -> bool:
+    """True when ``binding`` describes the live working tree/index (staged or HEAD)."""
+    if binding.scope == "staged":
+        return True
+    if not binding.head:
+        return False
+    proc = _git(repo_root, "rev-parse", "--verify", "--quiet", "HEAD")
+    if proc.returncode != 0:
+        return False
+    live_head = proc.stdout.decode("utf-8", "replace").strip()
+    return bool(live_head and binding.head == live_head)
+
+
 def effective_review_paths(
     repo_root: Path, binding: patchid.Binding, diff_paths: Sequence[str]
 ) -> Tuple[List[str], List[str], Optional[str], List[str]]:
     """Split ``diff_paths`` into ``(review_paths, exempt_paths, decision_id, problems)``.
 
-    Fail-closed: only verified upstream kit files covered by an active D16 decision are exempt.
+    Fail-closed: only verified upstream kit files covered by an active D16 decision are exempt;
+    when ``binding`` targets the live working tree/index (staged or ``HEAD``), disk integrity
+    must also pass with zero problems.
     """
     exempt, dec_id, problems = kit_manifest.verified_upgrade_exempt_paths(
         repo_root, diff_paths, head_tree=binding.head_tree
     )
+    if exempt and _binding_uses_working_tree(repo_root, binding):
+        disk_probs = kit_manifest.verify_installed(repo_root)
+        if disk_probs:
+            return list(diff_paths), [], None, list(dict.fromkeys(list(problems) + list(disk_probs)))
     exempt_set = set(exempt)
     review_paths = [p for p in diff_paths if p not in exempt_set]
     return review_paths, exempt, dec_id, problems
@@ -1317,8 +1336,7 @@ def verify(repo_root: Path, binding: patchid.Binding) -> CheckResult:
     upgrade_problems: List[str] = []
     if is_kit_upgrade:
         upgrade_problems = list(kit_manifest.verify_installed(repo_root, head_tree=binding.head_tree))
-        live_head = _git(repo_root, "rev-parse", "--verify", "--quiet", "HEAD").stdout.decode("utf-8", "replace").strip()
-        if binding.scope == "staged" or (binding.head and live_head and binding.head == live_head):
+        if _binding_uses_working_tree(repo_root, binding):
             upgrade_problems.extend(kit_manifest.verify_installed(repo_root))
         _live_dec, live_dec_err = kit_manifest.approved_upgrade_decision(repo_root, head_tree=binding.head_tree)
         if live_dec_err:

@@ -42,6 +42,7 @@ _MANAGED_TOP_FILES = frozenset({"AGENTS.md", "index.md"})
 _MANAGED_TOP_FILES_LOWER = frozenset(p.lower() for p in _MANAGED_TOP_FILES)
 _MANAGED_TOP_DIRS = frozenset((*MANAGED_SUBDIRS, "scripts"))
 _MANAGED_TOP_DIRS_LOWER = frozenset(d.lower() for d in _MANAGED_TOP_DIRS)
+_MANAGED_TOP_NAMES_LOWER = _MANAGED_TOP_DIRS_LOWER | _MANAGED_TOP_FILES_LOWER
 CORE_HELPER_SCRIPTS = ("preflight.py", "vr.py")
 BENCH_HELPER_SCRIPTS = ("run_replay.py", "replay_report.py")
 SYNC_HELPER_SCRIPTS = ("sync_models.py",)
@@ -57,6 +58,7 @@ NEVER_EXEMPT_PATHS = frozenset(
         "AGENTS.md",
     }
 )
+_NEVER_EXEMPT_LOWER = frozenset(p.lower() for p in NEVER_EXEMPT_PATHS)
 _MANIFEST_KEYS = frozenset(
     {"schema", "kit_version", "core_files", "optional_files", "files", "core_tree_sha256", "kit_tree_sha256"}
 )
@@ -255,16 +257,13 @@ def _is_canonical_managed_tree_rel(rel: str) -> bool:
     """True only for exact canonical casing under managed subdirs, ``scripts/``, or managed root docs."""
     if rel in _MANAGED_TOP_FILES:
         return True
-    top = rel.split("/", 1)[0]
-    return top in _MANAGED_TOP_DIRS
+    return "/" in rel and rel.split("/", 1)[0] in _MANAGED_TOP_DIRS
 
 
 def _is_managed_tree_rel(rel: str) -> bool:
-    """Case-insensitive check for managed subdirs, ``scripts/``, or managed root docs."""
-    if rel.lower() in _MANAGED_TOP_FILES_LOWER:
-        return True
+    """Case-insensitive check for any entry under managed dirs or colliding with managed root docs."""
     top = rel.split("/", 1)[0].lower()
-    return top in _MANAGED_TOP_DIRS_LOWER
+    return top in _MANAGED_TOP_NAMES_LOWER
 
 
 def _is_valid_manifest_relpath(rel: str) -> bool:
@@ -278,7 +277,7 @@ def _is_valid_manifest_relpath(rel: str) -> bool:
         return False
     if parts[-1] == ".DS_Store" or parts[-1].lower().endswith((".pyc", ".pyo")):
         return False
-    if rel == DATA_RELPATH or f".verifyrig/{rel}" in NEVER_EXEMPT_PATHS:
+    if rel.lower() == DATA_RELPATH.lower() or f".verifyrig/{rel}".lower() in _NEVER_EXEMPT_LOWER:
         return False
     if rel in _MANAGED_TOP_FILES:
         return True
@@ -328,14 +327,15 @@ def parse_and_validate_manifest_bytes(raw: bytes, label: str, *, require_canonic
         if not isinstance(k, str) or not _is_valid_manifest_relpath(k) or not isinstance(v, str) or not _HEX64.match(v):
             raise ManifestError(f"manifest {label}: invalid file entry {k!r}")
         clean_files[k] = v
-    if len({k.lower() for k in clean_files}) != len(clean_files):
+    all_manifest_paths = (*clean_files, DATA_RELPATH)
+    if len({k.lower() for k in all_manifest_paths}) != len(all_manifest_paths):
         raise ManifestError(f"manifest {label}: case-colliding file entries are forbidden")
     parent_dirs_lower: set[str] = set()
-    for path_key in (*clean_files, DATA_RELPATH):
+    for path_key in all_manifest_paths:
         p_parts = path_key.split("/")
         for i in range(1, len(p_parts)):
             parent_dirs_lower.add("/".join(p_parts[:i]).lower())
-    for k in clean_files:
+    for k in all_manifest_paths:
         if k.lower() in parent_dirs_lower:
             raise ManifestError(f"manifest {label}: file entry {k!r} collides with a directory prefix")
     if SELF_RELPATH not in core_files or SELF_RELPATH not in clean_files:
