@@ -1,0 +1,4 @@
+# Managed by verifyrig (dogfooding). Outputs stay local (design v0.5 D1).
+run/
+verdicts/
+telemetry/

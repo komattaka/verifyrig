@@ -1035,10 +1035,13 @@ def launch(
 
 
 def _vr_command(wt: Path) -> str:
-    """The vr command the verifier is told to run: the worktree's installed copy, else the kit's."""
+    """The vr command the verifier is told to run: installed copy, kit self-repo copy, else fallback."""
     kit = findings.kit_dir()
-    vr_path = wt / VR_RELPATH
-    return "python3 " + (VR_RELPATH.as_posix() if vr_path.is_file() else (kit / "scripts" / "vr.py").resolve().as_posix())
+    if (wt / VR_RELPATH).is_file():
+        return "python3 " + VR_RELPATH.as_posix()
+    if (wt / "scripts" / "vr.py").is_file():
+        return "python3 scripts/vr.py"
+    return "python3 " + (kit / "scripts" / "vr.py").resolve().as_posix()
 
 
 def _brief_text(

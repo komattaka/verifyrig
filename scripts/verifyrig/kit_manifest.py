@@ -213,7 +213,7 @@ KIT_FILES_SHA256: Dict[str, str] = {
     'scripts/replay_report.py': '5692c91eab1485ce70752205d5f97ae9c72e7e6e24f0c7319d2c4d4378262941',
     'scripts/run_replay.py': '9076e6f9b385d0cc6a60e9c8d902b9420551a2acb8f564a159eee13b50ccc0f8',
     'scripts/sync_models.py': '5cb524ab0e9cf209cbdb3d82df3c458f89d3d6fd029ae898c2dc0e4935c353f8',
-    'scripts/verifyrig/__init__.py': '750bd68f0e3b2a320d445a8b6421b83a9f1241e54a66eacfa9e2a535228b54e6',
+    'scripts/verifyrig/__init__.py': 'f14f429c3dffcd7b4ea10a5b1f64108ba00f8a9b1ff5050b619f88633a3a24c1',
     'scripts/verifyrig/decisions.py': 'c9fe074636a7d913fb638ca111c5ec9a649b5c7a0f2bb31d70579130b67f6079',
     'scripts/verifyrig/findings.py': '712fd868b8af5e5bb6d2621096920e6626ec93644628280df6bfb21def646888',
     'scripts/verifyrig/gates.py': 'cedfeeb73a4544187a8c7a676f886ae00bc94707311c23dcb5a8b3cc0794f0d5',
@@ -229,7 +229,7 @@ KIT_FILES_SHA256: Dict[str, str] = {
     'scripts/verifyrig/routing.py': '52ed504c1a5e86b1c0ac9b0810c3a2462f3697699ad52d3366b881e1aeb8174d',
     'scripts/verifyrig/routing_propose.py': 'dc6d5e7e02971b9a09cb53e50a8be346a0c08bd0f6976c0c3320097946a0db0e',
     'scripts/verifyrig/routing_report.py': '498cc0742215f4e64971244f10e0f8d179ac9c2ddc8a7ba8db12e56962630253',
-    'scripts/verifyrig/runner.py': 'c50b74b9ccc05dd702a8252eeac671d82c5d365e5374b292ad8b68f6b6443ca6',
+    'scripts/verifyrig/runner.py': '906472dd99bf9b40d381e202d0d1fb702e6e8dc704c0473693fa70cf64061cd4',
     'scripts/verifyrig/status.py': '57c52ae66b2444d9442dfce306b04031a350855fb1ab45b0780c1a8e10ce4e4e',
     'scripts/verifyrig/verdict.py': 'df40cbfe2bcd0f6f481d2e785bc23ed02dbc124d10dadd8d2a46170750691d07',
     'scripts/vr.py': 'a192e3c11992e37f71d08f5c84b9027d3f902b3e7396384de15c95e586895006',
@@ -252,8 +252,8 @@ KIT_FILES_SHA256: Dict[str, str] = {
     'templates/quality_gate.template.py': '406e3433355790a6233b2f6664c58a7f3f0f67f4cf11df49da9fb1e676549aef',
     'templates/verifier-brief.md': '5982856d5a941495b45b1fa4bf9c3f42d0667a9eda97e83c086ac467b7556cc8',
 }
-CORE_TREE_SHA256: str = 'b85681cb654ea1d686e26c90c010f5cf1f542074a3fc13dd78089ff1d6a398ae'
-KIT_TREE_SHA256: str = '92311b5304d83fb396f14987c892c9fd3937688d97adbe6825eb30890760ad7e'
+CORE_TREE_SHA256: str = '9ea5222dcc7c968fc369c67c384bc0ac7b4f98029dbb54747c3cee984db70671'
+KIT_TREE_SHA256: str = '62fff69c2c6778392b587489854d664c1b6fd5dd6ba97a95f3e64ae889520088'
 # END GENERATED MANIFEST
 
 

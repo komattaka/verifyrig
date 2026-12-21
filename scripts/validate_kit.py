@@ -128,6 +128,11 @@ def check_script_references(kit_root: Path) -> list[str]:
 def check_markdown_links(kit_root: Path) -> list[str]:
     errors: list[str] = []
     for md_file in sorted(kit_root.rglob("*.md")):
+        rel_parts = md_file.relative_to(kit_root).parts
+        if ".verifyrig" in rel_parts:
+            idx = rel_parts.index(".verifyrig")
+            if idx + 1 < len(rel_parts) and rel_parts[idx + 1] in ("run", "verdicts", "telemetry"):
+                continue
         raw = md_file.read_text(encoding="utf-8")
         cleaned = CODE_FENCE_PATTERN.sub("", raw)
         for match in MD_LINK_PATTERN.finditer(cleaned):

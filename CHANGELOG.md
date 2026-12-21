@@ -3,9 +3,10 @@
 All notable changes to **verifyrig** are documented in this file.
 The project adopts [Semantic Versioning](https://semver.org/) starting at `0.8.0`.
 
-## [Unreleased]
+## [0.9.0] - 2026-12-21
 
 ### Added
+- **Self-dogfooding in `verifyrig` (`.verifyrig/gates.json`, `.verifyrig/profile.yaml`, `.verifyrig/.gitignore`, `docs/decisions/decision-ledger.md`)**: Configured minimal repository-owned Layer 1 + independent `vr review --runner` self-audit directly on `verifyrig` (updating `runner._vr_command()` to run `scripts/vr.py` inside self-clones and excluding runtime `.verifyrig/{run,verdicts,telemetry}/` artifacts from `validate_kit.py` link scans).
 - **Official kit manifest & verified upgrade flow (`docs/design/v0.9-kit-manifest.md`, `scripts/verifyrig/kit_manifest.py`, `scripts/vr.py`, `scripts/verifyrig/verdict.py`, `scripts/verifyrig/review.py`, `scripts/verifyrig/runner.py`, `scripts/verifyrig/hooks.py`, `scripts/verifyrig/routing.py`, `scripts/validate_kit.py`, `schemas/verdict.schema.json`)**:
   - Shipped LF-normalized SHA-256 manifest (`KIT_FILES_SHA256`, `CORE_TREE_SHA256`, `KIT_TREE_SHA256`) with `vr kit verify [--manifest FILE] [--json]`, `vr kit manifest [--json] [--out FILE]`, `vr ci --kit-manifest FILE`, and `scripts/validate_kit.py --update-manifest`.
   - Added fail-closed per-file exemption for verified upstream `.verifyrig/` files when backed by an active D16 human decision approving `core_tree_sha256` / `kit_tree_sha256` (project-owned `.verifyrig/profile.yaml`, `gates.json`, `decisions.jsonl`, `quality_gate.py`, `.gitignore`, root `AGENTS.md`, and application code are never exempt).

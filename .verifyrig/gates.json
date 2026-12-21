@@ -1,0 +1,58 @@
+{
+  "pre_commit_commands": [
+    {
+      "command": ["python", "scripts/validate_kit.py"],
+      "kind": "quality_gate"
+    }
+  ],
+  "quality_gate_commands": [
+    {
+      "command": ["python", "scripts/validate_kit.py"],
+      "kind": "quality_gate"
+    },
+    {
+      "command": [
+        "python",
+        "-m",
+        "unittest",
+        "tests.test_integrity",
+        "tests.test_sync_models",
+        "tests.test_routing_propose",
+        "tests.test_agy_transport",
+        "tests.test_validate_kit",
+        "tests.test_kit_manifest"
+      ]
+    }
+  ],
+  "verdict": {
+    "enforce_at": "push",
+    "storage": "local",
+    "high_risk_paths": [
+      "scripts/verifyrig/**",
+      "scripts/vr.py",
+      "schemas/**",
+      "profiles/**",
+      "templates/install_into_repo.py",
+      ".verifyrig/**"
+    ],
+    "runner": {
+      "tool": "antigravity",
+      "argv": [
+        "agy", "-p", "{prompt}",
+        "--output-format", "json",
+        "--json-schema", "{schema}",
+        "--model", "{model}",
+        "--effort", "{effort}",
+        "--settings", "{settings}",
+        "--disable-slash-commands"
+      ],
+      "extract": "agy-json",
+      "stdin": "none",
+      "model_family": "gemini",
+      "schema_dialect": "gemini",
+      "effort_from_slug": true,
+      "timeout_seconds": 1800,
+      "isolation": "clone"
+    }
+  }
+}

@@ -254,7 +254,7 @@ class VerifyRigTests(unittest.TestCase):
     def test_mutation_kill_broken_markdown_link(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             copy_root = Path(tmp) / "kit"
-            shutil.copytree(KIT_ROOT, copy_root, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+            shutil.copytree(KIT_ROOT, copy_root, ignore=shutil.ignore_patterns(".git", "__pycache__", ".verifyrig"))
             agents = copy_root / "AGENTS.md"
             agents.write_text(
                 agents.read_text(encoding="utf-8") + "\n- Broken: [ghost](playbooks/does-not-exist.md)\n",
@@ -267,7 +267,7 @@ class VerifyRigTests(unittest.TestCase):
     def test_mutation_kill_hardcoded_model_leak_in_playbook(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             copy_root = Path(tmp) / "kit"
-            shutil.copytree(KIT_ROOT, copy_root, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+            shutil.copytree(KIT_ROOT, copy_root, ignore=shutil.ignore_patterns(".git", "__pycache__", ".verifyrig"))
             pb = copy_root / "playbooks" / "bugfix.md"
             pb.write_text(
                 pb.read_text(encoding="utf-8") + "\nRun on sonnet-4 directly.\n",
@@ -280,7 +280,7 @@ class VerifyRigTests(unittest.TestCase):
     def test_mutation_kill_agents_router_line_budget_overflow(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             copy_root = Path(tmp) / "kit"
-            shutil.copytree(KIT_ROOT, copy_root, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+            shutil.copytree(KIT_ROOT, copy_root, ignore=shutil.ignore_patterns(".git", "__pycache__", ".verifyrig"))
             agents = copy_root / "AGENTS.md"
             padding = "\n".join(f"<!-- filler {i} -->" for i in range(60))
             agents.write_text(agents.read_text(encoding="utf-8") + "\n" + padding + "\n", encoding="utf-8")
@@ -334,7 +334,7 @@ class VerifyRigTests(unittest.TestCase):
     def test_mutation_kill_profile_missing_replay_execution(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             copy_root = Path(tmp) / "kit"
-            shutil.copytree(KIT_ROOT, copy_root, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+            shutil.copytree(KIT_ROOT, copy_root, ignore=shutil.ignore_patterns(".git", "__pycache__", ".verifyrig"))
             codex_profile = copy_root / "profiles" / "codex.yaml"
             lines = codex_profile.read_text(encoding="utf-8").splitlines()
             stripped = "\n".join(line for line in lines if not line.startswith("replay_execution:") and "exec_cli_worktree_loop" not in line) + "\n"
@@ -808,7 +808,7 @@ class VerifyRigTests(unittest.TestCase):
     def test_installer_excludes_pycache_and_skips_starter_gate_when_project_gate_exists(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             fake_kit = Path(tmp) / "kit"
-            shutil.copytree(KIT_ROOT, fake_kit, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+            shutil.copytree(KIT_ROOT, fake_kit, ignore=shutil.ignore_patterns(".git", "__pycache__", ".verifyrig"))
             cache_dir = fake_kit / "templates" / "__pycache__"
             cache_dir.mkdir(parents=True, exist_ok=True)
             (cache_dir / "install_into_repo.cpython-314.pyc").write_bytes(b"pyc-bytes")
@@ -980,7 +980,7 @@ class VerifyRigTests(unittest.TestCase):
     def test_mutation_kill_orphan_skill_detected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             copy_root = Path(tmp) / "kit"
-            shutil.copytree(KIT_ROOT, copy_root, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+            shutil.copytree(KIT_ROOT, copy_root, ignore=shutil.ignore_patterns(".git", "__pycache__", ".verifyrig"))
             ghost = copy_root / "skills" / "ghost-skill" / "SKILL.md"
             ghost.parent.mkdir(parents=True)
             ghost.write_text(
@@ -998,7 +998,7 @@ class VerifyRigTests(unittest.TestCase):
     def test_mutation_kill_missing_script_reference_detected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             copy_root = Path(tmp) / "kit"
-            shutil.copytree(KIT_ROOT, copy_root, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+            shutil.copytree(KIT_ROOT, copy_root, ignore=shutil.ignore_patterns(".git", "__pycache__", ".verifyrig"))
             pb = copy_root / "playbooks" / "ship.md"
             pb.write_text(
                 pb.read_text(encoding="utf-8")
@@ -1013,7 +1013,7 @@ class VerifyRigTests(unittest.TestCase):
     def test_mutation_kill_agents_router_exactly_90_lines_fails(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             copy_root = Path(tmp) / "kit"
-            shutil.copytree(KIT_ROOT, copy_root, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+            shutil.copytree(KIT_ROOT, copy_root, ignore=shutil.ignore_patterns(".git", "__pycache__", ".verifyrig"))
             agents = copy_root / "AGENTS.md"
             lines = agents.read_text(encoding="utf-8").splitlines()
             lines.extend(f"<!-- pad {i} -->" for i in range(90 - len(lines)))
@@ -1083,7 +1083,7 @@ class VerifyRigTests(unittest.TestCase):
         self.assertEqual(check_python_hygiene(KIT_ROOT), [])
         with tempfile.TemporaryDirectory() as tmp:
             copy_root = Path(tmp) / "kit"
-            shutil.copytree(KIT_ROOT, copy_root, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+            shutil.copytree(KIT_ROOT, copy_root, ignore=shutil.ignore_patterns(".git", "__pycache__", ".verifyrig"))
             (copy_root / "scripts" / "bad_net.py").write_text(
                 "import urllib.request\ndef fetch(u):\n    return urllib.request.urlopen(u)\n",
                 encoding="utf-8",
@@ -1135,6 +1135,24 @@ class VerifyRigTests(unittest.TestCase):
             self.assertTrue((scripts_dir / "preflight.py").is_file())
             ok_vr, errs_vr = validate_kit(repo / ".verifyrig")
             self.assertTrue(ok_vr, errs_vr)
+
+    def test_dogfooding_markdown_link_skip_and_runner_vr_command(self) -> None:
+        from verifyrig import runner
+
+        with tempfile.TemporaryDirectory() as tmp:
+            wt = Path(tmp) / "kit_clone"
+            (wt / "scripts").mkdir(parents=True)
+            (wt / "scripts" / "vr.py").write_text("# vr\n", encoding="utf-8")
+            self.assertEqual(runner._vr_command(wt), "python3 scripts/vr.py")
+            (wt / ".verifyrig" / "scripts").mkdir(parents=True)
+            (wt / ".verifyrig" / "scripts" / "vr.py").write_text("# installed vr\n", encoding="utf-8")
+            self.assertEqual(runner._vr_command(wt), "python3 .verifyrig/scripts/vr.py")
+
+            # Runtime artifacts under .verifyrig/run/ must not trip check_markdown_links.
+            brief = wt / ".verifyrig" / "run" / "abc123" / "brief.md"
+            brief.parent.mkdir(parents=True)
+            brief.write_text("See [broken](does-not-exist.md)\n", encoding="utf-8")
+            self.assertEqual(check_markdown_links(wt), [])
 
 
 if __name__ == "__main__":

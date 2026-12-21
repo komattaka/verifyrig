@@ -1,0 +1,40 @@
+# Antigravity Harness Profile (verifyrig self-dogfooding)
+# Verifier strength (model_order, effort_order, verifier_strength) is inherited from
+# profiles/antigravity.yaml (the hash-verified kit default).
+harness: antigravity
+orchestration: native
+
+tiers:  # ordered low -> high; names fixed by the kit
+  light: {model: gemini-4-hydrogen, effort: low}
+  standard: {model: gemini-4-neon, effort: medium}
+  high: {model: gemini-4-neon, effort: high}
+
+roles:
+  reasoning:
+    tier: high
+    preferred_family: gemini-pro
+    usage: "Plan mode architecture, ladder step 3 intervention, complex tradeoffs"
+  execution:
+    tier: standard
+    preferred_family: gemini-flash-or-standard
+    usage: "Targeted code edits, unit/E2E execution, hook/gate runs"
+  researcher:
+    tier: light
+    preferred_family: gemini-flash
+    usage: "Read-only codebase survey, how-why, blast-radius scanning"
+  verifier:
+    tier: required
+    preferred_family: gemini-pro-or-distinct
+    isolation: fresh_context_read_only
+    cross_family: false
+    usage: "Independent review in a fresh read-only context, tier computed per diff"
+
+parallelism:
+  workspace_mode: share_or_worktree
+  require_scope_lease: true
+
+replay_execution:
+  mode: subagent_or_workflow_fanout
+  isolation: "Independent invoke_subagent(Workspace='share') or run_workflow parallel fan-out against pinned snapshots with zero cross-trial memory"
+  recommended_command: "python3 scripts/run_replay.py --commit <pinned_commit> --task .verifyrig/eval/tasks/<id>.md --grader-dir <dir-outside-the-repo> --verify-cmd \"<grader command>\" --agent-cmd \"<script that sends stdin to a fresh subagent run and waits>\""
+  fallback: "Launch fresh subagent conversations per pinned worktree/share; give each only the task text and keep graders outside the repository"
