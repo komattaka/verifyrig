@@ -193,10 +193,11 @@ class KitManifestTests(unittest.TestCase):
         self.commit("upgrade verifyrig")
         self.assertEqual(self.vr("gate", "--full", "--base", base_sha).returncode, 0)
 
-        # Without D16 approval -> refused fail-closed (exit 2).
+        # Without D16 approval -> refused fail-closed (exit 2) without misleading non-exempt noise.
         no_d16 = self.vr("verdict", "record", "--kit-upgrade", "--base", base_sha)
         self.assertEqual(no_d16.returncode, 2, self.out_text(no_d16))
         self.assertIn("no active D16 decision", self.out_text(no_d16))
+        self.assertNotIn("non-exempt path(s) changed", self.out_text(no_d16))
 
         # Expired D16 approval -> still refused fail-closed.
         created_past = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=5)
@@ -856,20 +857,47 @@ class KitManifestTests(unittest.TestCase):
         (root_pycache / f"quality_gate.{tag}.pyc").write_bytes(b"root-stale-pyc")
         root_pyc = self.repo / ".verifyrig" / "stray.pyc"
         root_pyc.write_bytes(b"root-stray-pyc")
+        # Legacy v0.8.x non-managed files copied by older installers must also be purged on upgrade.
+        legacy_agy = self.repo / ".verifyrig" / "adapters" / "antigravity" / "trial_repo.py"
+        legacy_codex = self.repo / ".verifyrig" / "adapters" / "codex" / "trial_repo.py"
+        legacy_inst = self.repo / ".verifyrig" / "templates" / "install_into_repo.py"
+        for lp in (legacy_agy, legacy_codex, legacy_inst):
+            lp.parent.mkdir(parents=True, exist_ok=True)
+            lp.write_text("# legacy v0.8 file\n", encoding="utf-8")
         pre_probs = kit_manifest.verify_installed(self.repo)
         self.assertTrue(any(".verifyrig/__pycache__" in p for p in pre_probs), pre_probs)
         self.assertTrue(any(".verifyrig/stray.pyc" in p for p in pre_probs), pre_probs)
+        self.assertTrue(any("trial_repo.py" in p for p in pre_probs), pre_probs)
 
-        # Slim upgrade must purge optional scripts, root & nested __pycache__ dirs, and stray .pyc/.pyo files.
-        plan = install_into_repo(KIT_ROOT, self.repo, profile="antigravity", preserve_profile=True, dry_run=False)
+        # Slim upgrade via CLI must purge optional scripts, legacy files, root & nested __pycache__ dirs,
+        # and print categorized cleanup lines plus a copy-paste D16 approval command.
+        cli_inst = subprocess.run(
+            [
+                sys.executable,
+                str(KIT_ROOT / "templates" / "install_into_repo.py"),
+                "--target", str(self.repo),
+                "--profile", "antigravity",
+                "--preserve-profile",
+            ],
+            capture_output=True,
+            check=False,
+        )
+        cli_out = self.out_text(cli_inst)
+        self.assertEqual(cli_inst.returncode, 0, cli_out)
+        self.assertIn("Removed stale optional scripts:", cli_out)
+        self.assertIn("Removed legacy kit files:", cli_out)
+        self.assertIn("Removed stale bytecode caches:", cli_out)
+        self.assertIn("D16 approval command", cli_out)
+        self.assertIn(f"kit_tree_sha256:{kit_manifest.KIT_TREE_SHA256}", cli_out)
         self.assertFalse((self.repo / ".verifyrig" / "scripts" / "sync_models.py").exists())
         self.assertFalse(opt_pycache.exists())
         self.assertFalse(pkg_pycache.exists())
         self.assertFalse(loose_pyo.exists())
         self.assertFalse(root_pycache.exists())
         self.assertFalse(root_pyc.exists())
+        for lp in (legacy_agy, legacy_codex, legacy_inst):
+            self.assertFalse(lp.exists(), f"{lp} should have been purged")
         self.assertEqual(kit_manifest.verify_installed(self.repo), [])
-        self.assertTrue(any("__pycache__" in p for p in plan["removed"]), plan["removed"])
 
         # Immediately verify cleanly without PYTHONDONTWRITEBYTECODE.
         env_no_guard = {k: v for k, v in self.env.items() if k != "PYTHONDONTWRITEBYTECODE"}

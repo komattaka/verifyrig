@@ -986,7 +986,7 @@ def record_kit_upgrade(
     refusals: List[str] = list(dict.fromkeys(list(kit_problems) + list(disk_problems)))
     if not exempt_paths and not refusals:
         refusals.append("no verified upstream .verifyrig/ kit files changed in this diff")
-    if review_paths:
+    if review_paths and not refusals:
         shown = ", ".join(review_paths[:5]) + (" ..." if len(review_paths) > 5 else "")
         refusals.append(
             f"non-exempt path(s) changed ({shown}): `--kit-upgrade` applies only to pure verified kit upgrades; "

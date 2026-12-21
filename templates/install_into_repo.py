@@ -221,6 +221,9 @@ def install_into_repo(
         "preserved": [],
         "created_templates": [],
         "removed": [],
+        "removed_optional_scripts": [],
+        "removed_legacy_files": [],
+        "removed_bytecode": [],
         "warnings": [],
     }
     vr_dir = target_repo / ".verifyrig"
@@ -282,9 +285,30 @@ def install_into_repo(
             continue
         stale = vr_dir / "scripts" / opt_name
         if stale.exists() or stale.is_symlink():
-            plan["removed"].append(stale.relative_to(target_repo).as_posix())
+            rel = stale.relative_to(target_repo).as_posix()
+            plan["removed"].append(rel)
+            plan["removed_optional_scripts"].append(rel)
             if not dry_run:
                 stale.unlink()
+
+    # Remove legacy non-managed files copied by v0.8.x installers (e.g. adapters/*/trial_repo.py).
+    legacy_files: list[Path] = []
+    adapters_dir = vr_dir / "adapters"
+    if adapters_dir.is_dir() and not adapters_dir.is_symlink():
+        for child in sorted(adapters_dir.iterdir()):
+            if child.is_dir() and not child.is_symlink():
+                trial_py = child / "trial_repo.py"
+                if trial_py.is_file() or trial_py.is_symlink():
+                    legacy_files.append(trial_py)
+    legacy_installer = vr_dir / "templates" / "install_into_repo.py"
+    if legacy_installer.is_file() or legacy_installer.is_symlink():
+        legacy_files.append(legacy_installer)
+    for legacy_path in legacy_files:
+        rel = legacy_path.relative_to(target_repo).as_posix()
+        plan["removed"].append(rel)
+        plan["removed_legacy_files"].append(rel)
+        if not dry_run:
+            legacy_path.unlink()
 
     # Portable core package used by scripts/vr.py (design v0.5 §2, v0.9 kit_manifest.json).
     core_src = kit_root / "scripts" / CORE_PACKAGE
@@ -322,14 +346,18 @@ def install_into_repo(
             elif (item.is_file() or item.is_symlink()) and item.suffix.lower() in SKIP_COPY_SUFFIXES:
                 purge_files.append(item)
     for stale_dir in sorted(purge_dirs, key=lambda p: len(p.parts), reverse=True):
-        plan["removed"].append(stale_dir.relative_to(target_repo).as_posix())
+        rel = stale_dir.relative_to(target_repo).as_posix()
+        plan["removed"].append(rel)
+        plan["removed_bytecode"].append(rel)
         if not dry_run:
             if stale_dir.is_symlink():
                 stale_dir.unlink()
             else:
                 shutil.rmtree(stale_dir)
     for stale_file in purge_files:
-        plan["removed"].append(stale_file.relative_to(target_repo).as_posix())
+        rel = stale_file.relative_to(target_repo).as_posix()
+        plan["removed"].append(rel)
+        plan["removed_bytecode"].append(rel)
         if not dry_run:
             stale_file.unlink()
 
@@ -440,8 +468,15 @@ def main(argv: list[str] | None = None) -> int:
     print(f"  Copied/updated generic files: {len(result['copied'])}")
     print(f"  Created starter templates:    {len(result['created_templates'])} -> {result['created_templates']}")
     print(f"  Preserved existing project:   {len(result['preserved'])} -> {result['preserved']}")
-    if result.get("removed"):
-        print(f"  Removed stale optional files: {len(result['removed'])} -> {result['removed']}")
+    if result.get("removed_optional_scripts"):
+        items = result["removed_optional_scripts"]
+        print(f"  Removed stale optional scripts: {len(items)} -> {items}")
+    if result.get("removed_legacy_files"):
+        items = result["removed_legacy_files"]
+        print(f"  Removed legacy kit files:       {len(items)} -> {items}")
+    if result.get("removed_bytecode"):
+        items = result["removed_bytecode"]
+        print(f"  Removed stale bytecode caches:  {len(items)} -> {items}")
     manifest_file = kit_root / "scripts" / CORE_PACKAGE / "kit_manifest.json"
     if manifest_file.is_file():
         try:
@@ -453,8 +488,17 @@ def main(argv: list[str] | None = None) -> int:
         if core_sha and kit_sha:
             print(f"  Kit manifest digests:         kit_tree_sha256={kit_sha} core_tree_sha256={core_sha}")
             print(
-                "  Verified upgrade flow (v0.9): approve kit_tree_sha256 via `vr decision add` (scope .verifyrig/**), "
-                "then run `vr kit verify` and `vr verdict record --kit-upgrade`."
+                "  D16 approval command (run at terminal):\n"
+                f"    python .verifyrig/scripts/vr.py decision add "
+                f'--statement "Approve verifyrig upgrade kit_tree_sha256:{kit_sha}" '
+                '--scope ".verifyrig/**" --source-kind human-cli --source-ref terminal '
+                '--utterance "Approve verifyrig upgrade"'
+            )
+            print(
+                "  Verified upgrade flow (v0.9): run the D16 command above at a terminal, "
+                "then run `vr kit verify` and `vr verdict record --kit-upgrade`. "
+                "To require `high` tier for project config edits (.verifyrig/profile.yaml, gates.json, decisions.jsonl), "
+                "include `.verifyrig/**` in gates.json `verdict.high_risk_paths`."
             )
     for warn in result.get("warnings", ()):
         print(f"  [WARN] {warn}")
