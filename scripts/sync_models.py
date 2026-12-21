@@ -24,6 +24,7 @@ import shutil
 import subprocess
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import timedelta
 from pathlib import Path
@@ -127,7 +128,19 @@ def _reject_json_constant(token: str) -> Any:
     raise ValueError(f"non-standard JSON constant {token!r} is not allowed")
 
 
+def _write_text(path: Path, text: str, label: str, *, mode: str = "w") -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(str(path), mode, encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+    except OSError as exc:
+        raise SyncError(f"cannot write {label} {path}: {exc}") from exc
+
+
 def _fetch_json(url: str, timeout: int = 30) -> Any:
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        raise SyncError(f"unsupported URL {url!r}: only http and https URLs are allowed")
     try:
         req = urllib.request.Request(
             url,
@@ -492,11 +505,13 @@ def _write_github_output(path_str: Optional[str], changed: bool, added: int, rem
     target = path_str or os.environ.get("GITHUB_OUTPUT")
     if not target:
         return
-    with open(target, "a", encoding="utf-8", newline="\n") as fh:
-        fh.write(f"changed={'true' if changed else 'false'}\n")
-        fh.write(f"added={added}\n")
-        fh.write(f"removed={removed}\n")
-        fh.write(f"updated={updated}\n")
+    body = (
+        f"changed={'true' if changed else 'false'}\n"
+        f"added={added}\n"
+        f"removed={removed}\n"
+        f"updated={updated}\n"
+    )
+    _write_text(Path(target), body, "github-output", mode="a")
 
 
 def run_report(models: List[Dict[str, Any]], as_json: bool) -> int:
@@ -512,8 +527,9 @@ def run_report(models: List[Dict[str, Any]], as_json: bool) -> int:
 
 def run_kit_sync(args: argparse.Namespace, models: List[Dict[str, Any]]) -> int:
     snap_path = Path(args.snapshot)
+    snap_existed = snap_path.is_file()
     prev_models: List[Dict[str, Any]] = []
-    if snap_path.is_file():
+    if snap_existed:
         try:
             prev_data = json.loads(snap_path.read_text(encoding="utf-8-sig"), parse_constant=_reject_json_constant)
         except (OSError, UnicodeDecodeError, ValueError) as exc:
@@ -522,27 +538,28 @@ def run_kit_sync(args: argparse.Namespace, models: List[Dict[str, Any]]) -> int:
             raise SyncError(f"invalid existing snapshot {snap_path}: expected JSON object with 'models' list")
         prev_models = normalize_catalog_payload(prev_data, providers=None)
     diff = diff_catalogs(prev_models, models)
+    effective_changed = bool(diff["changed"] or not snap_existed)
+    diff["changed"] = effective_changed
     ts = decisions.fmt_ts(decisions.utc_now())
-    if diff["changed"] or not snap_path.is_file():
-        snap_path.parent.mkdir(parents=True, exist_ok=True)
+    if effective_changed:
         doc = _catalog_doc(models, args.source, ts)
-        with open(str(snap_path), "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(json.dumps(doc, indent=2, sort_keys=True, ensure_ascii=True, allow_nan=False) + "\n")
+        _write_text(
+            snap_path,
+            json.dumps(doc, indent=2, sort_keys=True, ensure_ascii=True, allow_nan=False) + "\n",
+            "snapshot",
+        )
     report_text = render_kit_sync_report(diff, args.source, ts, len(models))
     if args.report_out:
-        out_path = Path(args.report_out)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(str(out_path), "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(report_text)
+        _write_text(Path(args.report_out), report_text, "report")
     _write_github_output(
         args.github_output,
-        diff["changed"],
+        effective_changed,
         len(diff["added"]),
         len(diff["removed"]),
         len(diff["updated"]),
     )
     print(
-        f"kit-sync: changed={'true' if diff['changed'] else 'false'} "
+        f"kit-sync: changed={'true' if effective_changed else 'false'} "
         f"(added={len(diff['added'])}, removed={len(diff['removed'])}, updated={len(diff['updated'])})"
     )
     return 0
@@ -583,15 +600,23 @@ def build_d16_model_draft(
 
     order = list(repo_profile.model_order if repo_profile and repo_profile.model_order is not None else kit.model_order or [])
     order_norms = [profiles.norm(m) for m in order]
-    if norm_model not in order_norms:
-        if after is not None:
-            after_norm = profiles.norm(after)
-            if after_norm not in order_norms:
-                raise SyncError(f"--after model {after!r} was not found in model_order {order}")
+    if after is not None:
+        after_norm = profiles.norm(after)
+        if after_norm == norm_model:
+            raise SyncError(f"--after model {after!r} cannot be the same as --model {model!r}")
+        if after_norm not in order_norms:
+            raise SyncError(f"--after model {after!r} was not found in model_order {order}")
+        if norm_model in order_norms:
+            existing_idx = order_norms.index(norm_model)
+            existing_val = order.pop(existing_idx)
+            order_norms.pop(existing_idx)
+            idx = order_norms.index(after_norm) + 1
+            order.insert(idx, existing_val)
+        else:
             idx = order_norms.index(after_norm) + 1
             order.insert(idx, norm_model)
-        else:
-            order.append(norm_model)
+    elif norm_model not in order_norms:
+        order.append(norm_model)
 
     strength: Dict[str, Dict[str, str]] = {}
     if repo_profile and repo_profile.verifier_strength:
@@ -667,9 +692,11 @@ def run_d16_draft(args: argparse.Namespace) -> int:
     )
     if args.out_draft:
         out_path = Path(args.out_draft)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(str(out_path), "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(json.dumps(res["draft"], indent=2, ensure_ascii=True, allow_nan=False) + "\n")
+        _write_text(
+            out_path,
+            json.dumps(res["draft"], indent=2, ensure_ascii=True, allow_nan=False) + "\n",
+            "D16 draft",
+        )
         print(f"wrote D16 draft: {out_path}")
     else:
         print("# D16 draft JSON:")

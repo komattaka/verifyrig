@@ -211,7 +211,7 @@ def parse_runner(raw: object) -> RunnerConfig:
 def load_runner(repo_root: Path) -> RunnerConfig:
     verdict.load_config(repo_root)  # validates the whole verdict section first
     path = repo_root / patchid.GATES_RELPATH
-    data = json.loads(path.read_bytes().decode("utf-8-sig")) if path.is_file() else {}
+    data = json.loads(path.read_bytes().decode("utf-8-sig"), parse_constant=findings._reject_constant) if path.is_file() else {}
     return parse_runner((data.get("verdict") or {}).get("runner"))
 
 
@@ -514,6 +514,7 @@ def _maybe_raise_r4_launch(
         binding.patch_id,
         base_ref=binding.base_ref,
         base_sha=binding.base_sha,
+        scope=binding.scope,
     )
     r4_authors: List[Dict[str, Any]] = [author] + (list(earlier) if isinstance(earlier, list) else [])
     return resolve_r4_launch(
@@ -586,7 +587,7 @@ def verifier_settings(
             if form not in wseen:
                 wseen.append(form)
     allow += [f"write_file({form})" for form in wseen]
-    return json.dumps({"permissions": {"allow": allow}}, separators=(",", ":"))
+    return json.dumps({"permissions": {"allow": allow}}, separators=(",", ":"), allow_nan=False)
 
 
 # --------------------------------------------------------------------------- extractors
@@ -613,7 +614,7 @@ def _json_object(raw: bytes) -> Optional[Dict[str, Any]]:
 
 
 def _dump(obj: Dict[str, Any]) -> bytes:
-    return (json.dumps(obj, indent=2, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8")
+    return (json.dumps(obj, indent=2, sort_keys=True, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
 
 
 def _unparseable(detail: str, status: Optional[str] = None) -> Extraction:
@@ -1043,6 +1044,7 @@ def _vr_command(wt: Path) -> str:
 def _brief_text(
     root: Path, wt: Path, binding: patchid.Binding, cfg: verdict.VerdictConfig, tier: str, reasons: List[str],
     tm_text: Optional[str], tm_sha: Optional[str], kind: str = "worktree",
+    exempt_paths: Optional[List[str]] = None,
 ) -> Tuple[str, Dict[str, Any]]:
     """The brief plus the kit's verifier procedure, so the verifier needs no file outside its tree."""
     kit = findings.kit_dir()
@@ -1051,7 +1053,7 @@ def _brief_text(
     text = review.render_brief(
         binding, evidence, tier, reasons, vr_cmd,
         "the section below", "the findings schema the runner passed (or the contract below)",
-        tm_text, tm_sha,
+        tm_text, tm_sha, exempt_paths=exempt_paths,
     )
     procedure = (kit / "templates" / "verifier-brief.md").read_text(encoding="utf-8")
     text += "\n---\n\n" + procedure.strip() + "\n"
@@ -1061,7 +1063,7 @@ def _brief_text(
         " `.verifyrig-probe/` and run each with one plain command (step 4); run `vr gate --full` (a valid gate needs `--fast` or `--full`; add the scope flags of the `vr diff`"
         " command) before you write any, since they make the tree dirty. Never edit the changed files.\n"
     )
-    return text, review.brief_meta(binding, tier, reasons, evidence, tm_sha)
+    return text, review.brief_meta(binding, tier, reasons, evidence, tm_sha, exempt_paths=exempt_paths)
 
 
 def _apply_launch_facts(raw: bytes, rcfg: RunnerConfig, tier: Optional[str], model: Optional[str]) -> bytes:
@@ -1148,7 +1150,9 @@ def run(
         fschema = findings.load_schema(findings.SCHEMA_FILE)
         vschema = findings.load_schema(findings.VERDICT_SCHEMA_FILE)
         stats = verdict.diff_stats(root, binding)
-        required, reasons = verdict.required_tier(stats, cfg)
+        _review_paths, exempt_paths, _dec_id, _ = verdict.effective_review_paths(root, binding, stats.paths)
+        eff_stats = verdict.diff_stats(root, binding, exclude_paths=exempt_paths) if exempt_paths else stats
+        required, reasons = verdict.required_tier(eff_stats, cfg)
         tiers = launch_tiers(root, rcfg)
         if tier is not None and not tiers:
             raise verdict.ConfigError("--tier needs tiers (a model per tier) in the profile, .verifyrig/profile.yaml")
@@ -1207,10 +1211,10 @@ def run(
     try:
         with open_isolated(isolation_kind(rcfg.isolation), root, commit, binding.head_tree) as wt:
             brief, meta = _brief_text(root, wt.path, binding, cfg, required, reasons, tm_text, tm_sha,
-                                      isolation_kind(rcfg.isolation))
+                                      isolation_kind(rcfg.isolation), exempt_paths=exempt_paths or None)
             review.write_brief(root, binding, brief, meta)
             transport = gemini_schema(fschema) if rcfg.schema_dialect == "gemini" else runner_schema(fschema)
-            schema_json = json.dumps(transport, separators=(",", ":"))
+            schema_json = json.dumps(transport, separators=(",", ":"), allow_nan=False)
             probe_dir = wt.path / ".verifyrig-probe"
             probe_dir.mkdir(exist_ok=True)  # the one place the verifier may write
             schema_copy = wt.tmp / "findings.runner.schema.json"  # outside both trees

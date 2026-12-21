@@ -329,7 +329,7 @@ def run(cwd: Path, args: Any) -> int:
     except (routing.RoutingError, jsonschema_lite.SchemaError) as exc:
         sys.stderr.write(f"vr routing propose: INCONCLUSIVE: {exc}\n")
         return EXIT_BROKEN
-    rendered = json.dumps(doc, indent=2, sort_keys=True) + "\n" if args.json else render_markdown(doc)
+    rendered = json.dumps(doc, indent=2, sort_keys=True, allow_nan=False) + "\n" if args.json else render_markdown(doc)
     sys.stdout.write(rendered)
     if args.out is not None:
         out_path = Path(args.out)

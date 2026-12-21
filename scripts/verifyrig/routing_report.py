@@ -795,7 +795,7 @@ def run(cwd: Path, args: Any) -> int:
         sys.stderr.write(f"vr routing report: INCONCLUSIVE: {exc}\n")
         return EXIT_BROKEN
     if args.json:
-        print(json.dumps(report, indent=2, sort_keys=True))
+        print(json.dumps(report, indent=2, sort_keys=True, allow_nan=False))
     else:
         sys.stdout.write(render_text(report))
     return EXIT_OK

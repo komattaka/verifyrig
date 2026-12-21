@@ -22,7 +22,11 @@ from pathlib import Path
 
 MANAGED_DIRS = ("profiles", "principles", "playbooks", "skills", "templates", "schemas", "adapters")
 PROFILE_ALIASES = {"cursor": "grok-build"}  # Grok Build was Cursor (design v0.5 D6)
-HELPER_SCRIPTS = ("preflight.py", "run_replay.py", "replay_report.py", "sync_models.py", "vr.py")
+CORE_HELPER_SCRIPTS = ("preflight.py", "vr.py")
+BENCH_HELPER_SCRIPTS = ("run_replay.py", "replay_report.py")
+SYNC_HELPER_SCRIPTS = ("sync_models.py",)
+OPTIONAL_HELPER_SCRIPTS = BENCH_HELPER_SCRIPTS + SYNC_HELPER_SCRIPTS
+HELPER_SCRIPTS = CORE_HELPER_SCRIPTS
 CORE_PACKAGE = "verifyrig"  # scripts/verifyrig/ -> .verifyrig/scripts/verifyrig/
 EXISTING_GATE_CANDIDATES = (
     "services/eval/scripts/quality_gate.py",
@@ -196,6 +200,8 @@ def install_into_repo(
     dry_run: bool = False,
     skip_starter_gate: bool = False,
     preserve_profile: bool = False,
+    with_bench: bool = False,
+    with_sync: bool = False,
 ) -> dict[str, list[str]]:
     kit_root = kit_root.resolve()
     target_repo = target_repo.resolve()
@@ -208,7 +214,13 @@ def install_into_repo(
     if not target_repo.exists():
         raise FileNotFoundError(f"Target repository does not exist: {target_repo}")
 
-    plan: dict[str, list[str]] = {"copied": [], "preserved": [], "created_templates": [], "warnings": []}
+    plan: dict[str, list[str]] = {
+        "copied": [],
+        "preserved": [],
+        "created_templates": [],
+        "removed": [],
+        "warnings": [],
+    }
     vr_dir = target_repo / ".verifyrig"
 
     def record_copy(src: Path, dst: Path) -> None:
@@ -251,10 +263,26 @@ def install_into_repo(
             rel_inside = item.relative_to(src_dir)
             record_copy(item, vr_dir / subdir / rel_inside)
 
-    for script_name in HELPER_SCRIPTS:
+    selected_scripts: list[str] = list(CORE_HELPER_SCRIPTS)
+    if with_bench:
+        selected_scripts.extend(BENCH_HELPER_SCRIPTS)
+    if with_sync:
+        selected_scripts.extend(SYNC_HELPER_SCRIPTS)
+    selected_set = set(selected_scripts)
+
+    for script_name in selected_scripts:
         src_script = kit_root / "scripts" / script_name
         if src_script.is_file():
             record_copy(src_script, vr_dir / "scripts" / script_name)
+
+    for opt_name in OPTIONAL_HELPER_SCRIPTS:
+        if opt_name in selected_set:
+            continue
+        stale = vr_dir / "scripts" / opt_name
+        if stale.exists() or stale.is_symlink():
+            plan["removed"].append(stale.relative_to(target_repo).as_posix())
+            if not dry_run:
+                stale.unlink()
 
     # Portable core package used by scripts/vr.py (design v0.5 §2).
     core_src = kit_root / "scripts" / CORE_PACKAGE
@@ -341,6 +369,16 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Keep an existing .verifyrig/profile.yaml when the selected --profile harness matches",
     )
+    parser.add_argument(
+        "--with-bench",
+        action="store_true",
+        help="Also install optional benchmark scripts (run_replay.py, replay_report.py)",
+    )
+    parser.add_argument(
+        "--with-sync",
+        action="store_true",
+        help="Also install optional model catalog sync script (sync_models.py)",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Print planned changes without writing")
     args = parser.parse_args(argv)
 
@@ -353,12 +391,34 @@ def main(argv: list[str] | None = None) -> int:
         dry_run=args.dry_run,
         skip_starter_gate=args.skip_starter_gate,
         preserve_profile=args.preserve_profile,
+        with_bench=args.with_bench,
+        with_sync=args.with_sync,
     )
     mode = "DRY-RUN" if args.dry_run else "INSTALLED"
     print(f"[verifyrig:{mode}] profile={args.profile} target={args.target.resolve()}")
     print(f"  Copied/updated generic files: {len(result['copied'])}")
     print(f"  Created starter templates:    {len(result['created_templates'])} -> {result['created_templates']}")
     print(f"  Preserved existing project:   {len(result['preserved'])} -> {result['preserved']}")
+    if result.get("removed"):
+        print(f"  Removed stale optional files: {len(result['removed'])} -> {result['removed']}")
+    manifest_file = kit_root / "scripts" / CORE_PACKAGE / "kit_manifest.py"
+    if manifest_file.is_file():
+        import ast
+
+        tree = ast.parse(manifest_file.read_text(encoding="utf-8"), filename=str(manifest_file))
+        consts: dict[str, object] = {}
+        for node in tree.body:
+            if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value is not None:
+                if node.target.id in ("CORE_TREE_SHA256", "KIT_TREE_SHA256"):
+                    consts[node.target.id] = ast.literal_eval(node.value)
+        core_sha = consts.get("CORE_TREE_SHA256")
+        kit_sha = consts.get("KIT_TREE_SHA256")
+        if core_sha and kit_sha:
+            print(f"  Kit manifest digests:         core_tree_sha256={core_sha} kit_tree_sha256={kit_sha}")
+            print(
+                "  Verified upgrade flow (v0.9): approve core_tree_sha256 via `vr decision add` (scope .verifyrig/**), "
+                "then run `vr kit verify` and `vr verdict record --kit-upgrade`."
+            )
     for warn in result.get("warnings", ()):
         print(f"  [WARN] {warn}")
     print(HOOKS_HINT)

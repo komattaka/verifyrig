@@ -56,6 +56,7 @@ def render_brief(
     schema_ref: str,
     tm_text: Optional[str],
     tm_sha: Optional[str],
+    exempt_paths: Optional[List[str]] = None,
 ) -> str:
     scope = scope_arg(binding)
     lines = [
@@ -75,6 +76,11 @@ def render_brief(
         f" one record: `{vr_cmd} decision show <id>`",
         "- Windows: use `py -3` instead of `python3`.",
     ]
+    if exempt_paths:
+        lines.append(
+            f"- verified upstream kit paths (D16-approved, exempt from manual audit; focus on the remaining diff paths): "
+            f"{len(exempt_paths)} file(s) under `.verifyrig/`"
+        )
     if tm_text is not None:
         lines += [
             "",
@@ -99,15 +105,20 @@ def write_brief(root: Path, binding: patchid.Binding, text: str, meta: Dict[str,
         fh.write(text)
     tmp = run / "brief.json.tmp"
     with open(str(tmp), "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(json.dumps(meta, indent=2, sort_keys=True) + "\n")
+        fh.write(json.dumps(meta, indent=2, sort_keys=True, allow_nan=False) + "\n")
     os.replace(str(tmp), str(run / "brief.json"))
     return brief_md
 
 
 def brief_meta(
-    binding: patchid.Binding, tier: str, tier_reasons: List[str], evidence: List[str], tm_sha: Optional[str]
+    binding: patchid.Binding,
+    tier: str,
+    tier_reasons: List[str],
+    evidence: List[str],
+    tm_sha: Optional[str],
+    exempt_paths: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
-    return {
+    meta: Dict[str, Any] = {
         "schema": BRIEF_SCHEMA,
         "patch_id": binding.patch_id,
         "scope": binding.scope,
@@ -119,6 +130,9 @@ def brief_meta(
         "evidence_paths": evidence,
         "threat_model_sha256": tm_sha,
     }
+    if exempt_paths:
+        meta["exempt_paths"] = list(exempt_paths)
+    return meta
 
 
 def prepare(cwd: Path, staged: bool = False, base: Optional[str] = None, threat_model: Optional[str] = None) -> int:
@@ -128,7 +142,9 @@ def prepare(cwd: Path, staged: bool = False, base: Optional[str] = None, threat_
         cfg = verdict.load_config(root)
         findings.load_schema(findings.SCHEMA_FILE)  # the brief points at it: it must be usable
         stats = verdict.diff_stats(root, binding)
-        tier, tier_reasons = verdict.required_tier(stats, cfg)
+        _review_paths, exempt_paths, _dec_id, _ = verdict.effective_review_paths(root, binding, stats.paths)
+        eff_stats = verdict.diff_stats(root, binding, exclude_paths=exempt_paths) if exempt_paths else stats
+        tier, tier_reasons = verdict.required_tier(eff_stats, cfg)
         tm_text, tm_sha = read_threat_model(cwd, threat_model)
     except (patchid.PatchIdError, verdict.ConfigError, jsonschema_lite.SchemaError) as exc:
         sys.stderr.write(f"vr review: config error: {getattr(exc, 'message', exc)}\n")
@@ -150,8 +166,11 @@ def prepare(cwd: Path, staged: bool = False, base: Optional[str] = None, threat_
         f"`{_display(findings.schema_path(findings.SCHEMA_FILE), root)}`",
         tm_text,
         tm_sha,
+        exempt_paths=exempt_paths or None,
     )
-    brief_md = write_brief(root, binding, text, brief_meta(binding, tier, tier_reasons, evidence, tm_sha))
+    brief_md = write_brief(
+        root, binding, text, brief_meta(binding, tier, tier_reasons, evidence, tm_sha, exempt_paths=exempt_paths or None)
+    )
     print(f"brief: {brief_md.relative_to(root).as_posix()}")
     print(f"patch-id: {binding.patch_id}")
     print(f"required tier: {tier}")

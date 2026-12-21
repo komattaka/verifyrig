@@ -253,12 +253,16 @@ def repo_toplevel(cwd: Path) -> Path:
     return Path(out)
 
 
+def _reject_constant(token: str) -> None:
+    raise ValueError(f"non-standard JSON constant {token!r}")
+
+
 def _gates_verdict(toplevel: Path) -> Optional[dict]:
     path = toplevel / GATES_RELPATH
     if not path.is_file():
         return None
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"), parse_constant=_reject_constant)
     except (OSError, UnicodeDecodeError, ValueError) as exc:
         raise PatchIdError(f"{GATES_RELPATH.as_posix()} is not valid JSON: {exc}") from exc
     if not isinstance(data, dict):

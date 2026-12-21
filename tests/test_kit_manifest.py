@@ -1,0 +1,328 @@
+"""WP3 (v0.9): official kit manifest verification, D16-approved upgrade flow, and per-file exemption."""
+
+from __future__ import annotations
+
+import datetime
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+KIT_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(KIT_ROOT / "scripts"))
+sys.path.insert(0, str(KIT_ROOT / "templates"))
+
+from install_into_repo import install_into_repo  # noqa: E402
+from verifyrig import decisions, findings, kit_manifest, patchid, verdict  # noqa: E402
+
+
+def _clean_env() -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env.setdefault("GIT_AUTHOR_NAME", "Test")
+    env.setdefault("GIT_AUTHOR_EMAIL", "test@example.com")
+    env.setdefault("GIT_COMMITTER_NAME", "Test")
+    env.setdefault("GIT_COMMITTER_EMAIL", "test@example.com")
+    return env
+
+
+class KitManifestTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.repo = self.root / "app"
+        self.repo.mkdir()
+        self.env = _clean_env()
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "user.name", "Test")
+        self.git("config", "user.email", "test@example.com")
+        self.git("config", "core.autocrlf", "false")
+        self.write("src/app.py", b"def add(a, b):\n    return a + b\n")
+        self.commit("initial app")
+
+    def git(self, *args: str) -> str:
+        proc = subprocess.run(
+            ["git", *args], cwd=self.repo, env=self.env, capture_output=True, check=False
+        )
+        if proc.returncode != 0:
+            raise AssertionError(
+                f"git {' '.join(args)} failed ({proc.returncode}): "
+                f"{proc.stderr.decode('utf-8', 'replace')}"
+            )
+        return proc.stdout.decode("utf-8", "replace").strip()
+
+    def vr(self, *args: str) -> subprocess.CompletedProcess:
+        vr_py = self.repo / ".verifyrig" / "scripts" / "vr.py"
+        script = vr_py if vr_py.is_file() else (KIT_ROOT / "scripts" / "vr.py")
+        return subprocess.run(
+            [sys.executable, str(script), *args],
+            cwd=self.repo,
+            env=self.env,
+            capture_output=True,
+            check=False,
+        )
+
+    def out_text(self, proc: subprocess.CompletedProcess) -> str:
+        return (proc.stdout + proc.stderr).decode("utf-8", "replace")
+
+    def write(self, rel: str, data: bytes) -> Path:
+        path = self.repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        return path
+
+    def commit(self, msg: str) -> str:
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", msg)
+        return self.git("rev-parse", "HEAD")
+
+    def add_d16(
+        self,
+        statement: str,
+        *,
+        scope: list[str] | None = None,
+        expires_at: str | None = None,
+        created_at: datetime.datetime | None = None,
+        supersedes: list[str] | None = None,
+    ) -> dict:
+        draft: dict[str, object] = {
+            "statement": statement,
+            "scope": scope or [".verifyrig/**"],
+            "source": {"kind": "human-cli", "ref": "test-cli", "utterance": statement},
+        }
+        if expires_at is not None:
+            draft["expires_at"] = expires_at
+        if supersedes is not None:
+            draft["supersedes"] = supersedes
+        rec, _ = decisions.make_record(draft, created_at or decisions.utc_now())
+        return decisions.append_record(self.repo, rec)
+
+    def seed_gates(self, high_risk: list[str] | None = None) -> None:
+        gates_doc = {
+            "quality_gate_commands": [],
+            "pre_commit_commands": [],
+            "verdict": {
+                "enforce_at": "push",
+                "high_risk_paths": high_risk if high_risk is not None else [".verifyrig/**"],
+            },
+        }
+        self.write(".verifyrig/gates.json", (json.dumps(gates_doc, indent=2) + "\n").encode("utf-8"))
+
+    def test_vr_kit_verify_clean_tamper_missing_and_unexpected_files(self) -> None:
+        install_into_repo(KIT_ROOT, self.repo, profile="antigravity", dry_run=False)
+        self.seed_gates()
+        self.commit("install verifyrig")
+
+        ok = self.vr("kit", "verify")
+        self.assertEqual(ok.returncode, 0, self.out_text(ok))
+        self.assertIn("kit verify: PASS", self.out_text(ok))
+
+        # 1-byte tamper in verdict.py -> exit 2 INCONCLUSIVE
+        vpath = self.repo / ".verifyrig" / "scripts" / "verifyrig" / "verdict.py"
+        orig_v = vpath.read_bytes()
+        vpath.write_bytes(orig_v + b"\n# tamper\n")
+        bad = self.vr("kit", "verify", "--json")
+        self.assertEqual(bad.returncode, 2, self.out_text(bad))
+        payload = json.loads(bad.stdout.decode("utf-8"))
+        self.assertFalse(payload["ok"])
+        self.assertTrue(any("verdict.py" in p for p in payload["problems"]), payload["problems"])
+        vpath.write_bytes(orig_v)
+
+        # Missing required core file -> exit 2
+        pf = self.repo / ".verifyrig" / "scripts" / "preflight.py"
+        orig_pf = pf.read_bytes()
+        pf.unlink()
+        missing = self.vr("kit", "verify")
+        self.assertEqual(missing.returncode, 2, self.out_text(missing))
+        self.assertIn("missing core kit file", self.out_text(missing))
+        pf.write_bytes(orig_pf)
+
+        # Unexpected rogue script under .verifyrig/scripts/ -> exit 2
+        rogue = self.repo / ".verifyrig" / "scripts" / "rogue.py"
+        rogue.write_text("print('evil')\n", encoding="utf-8")
+        extra = self.vr("kit", "verify")
+        self.assertEqual(extra.returncode, 2, self.out_text(extra))
+        self.assertIn("unexpected file", self.out_text(extra))
+        rogue.unlink()
+
+        self.assertEqual(self.vr("kit", "verify").returncode, 0)
+
+    def test_external_manifest_catches_kit_manifest_self_tamper_and_ci_flag(self) -> None:
+        install_into_repo(KIT_ROOT, self.repo, profile="antigravity", dry_run=False)
+        self.seed_gates()
+        base_sha = self.commit("install verifyrig")
+
+        ext_manifest = self.root / "release-manifest.json"
+        exp = self.vr("kit", "manifest", "--out", str(ext_manifest))
+        self.assertEqual(exp.returncode, 0, self.out_text(exp))
+        doc = json.loads(ext_manifest.read_text(encoding="utf-8"))
+        self.assertIn(kit_manifest.SELF_RELPATH, doc["files"])
+
+        self.assertEqual(self.vr("kit", "verify", "--manifest", str(ext_manifest)).returncode, 0)
+        self.write("src/app.py", b"def add(a, b):\n    return a + b + 0\n")
+        self.commit("small app change")
+        ci_ok = self.vr("ci", "--base", base_sha, "--kit-manifest", str(ext_manifest))
+        self.assertEqual(ci_ok.returncode, 0, self.out_text(ci_ok))
+        self.assertIn("kit manifest: PASS", self.out_text(ci_ok))
+
+        # Bootstrap attack: tamper kit_manifest.py itself -> external manifest MUST catch it.
+        km = self.repo / ".verifyrig" / "scripts" / "verifyrig" / "kit_manifest.py"
+        km.write_bytes(km.read_bytes() + b"\n# self-tamper\n")
+        self.commit("tamper kit_manifest.py")
+        bad_v = self.vr("kit", "verify", "--manifest", str(ext_manifest))
+        self.assertEqual(bad_v.returncode, 2, self.out_text(bad_v))
+        self.assertIn("kit_manifest.py", self.out_text(bad_v))
+        ci_bad = self.vr("ci", "--base", base_sha, "--kit-manifest", str(ext_manifest))
+        self.assertEqual(ci_bad.returncode, 2, self.out_text(ci_bad))
+        self.assertIn("kit manifest: INCONCLUSIVE", self.out_text(ci_bad))
+
+    def test_pure_kit_upgrade_requires_d16_passes_and_excludes_telemetry(self) -> None:
+        install_into_repo(KIT_ROOT, self.repo, profile="antigravity", with_bench=True, dry_run=False)
+        self.seed_gates()
+        # Simulate an older kit revision on base by modifying a managed file on base.
+        self.write(".verifyrig/AGENTS.md", b"# Old AGENTS\n")
+        base_sha = self.commit("old verifyrig baseline")
+
+        # Upgrade via installer (updates AGENTS.md and removes stale optional run_replay.py/replay_report.py).
+        install_into_repo(KIT_ROOT, self.repo, profile="antigravity", preserve_profile=True, dry_run=False)
+        self.commit("upgrade verifyrig")
+        self.assertEqual(self.vr("gate", "--full", "--base", base_sha).returncode, 0)
+
+        # Without D16 approval -> refused fail-closed (exit 2).
+        no_d16 = self.vr("verdict", "record", "--kit-upgrade", "--base", base_sha)
+        self.assertEqual(no_d16.returncode, 2, self.out_text(no_d16))
+        self.assertIn("no active D16 decision", self.out_text(no_d16))
+
+        # Expired D16 approval -> still refused fail-closed.
+        created_past = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=5)
+        past = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.git("reset", "--hard", base_sha)
+        self.add_d16(
+            f"Expired core_tree_sha256:{kit_manifest.CORE_TREE_SHA256}",
+            expires_at=past,
+            created_at=created_past,
+        )
+        base_expired = self.commit("base with expired d16")
+        install_into_repo(KIT_ROOT, self.repo, profile="antigravity", preserve_profile=True, dry_run=False)
+        self.commit("upgrade after expired d16")
+        self.assertEqual(self.vr("gate", "--full", "--base", base_expired).returncode, 0)
+        exp_res = self.vr("verdict", "record", "--kit-upgrade", "--base", base_expired)
+        self.assertEqual(exp_res.returncode, 2, self.out_text(exp_res))
+
+        # Now place an active D16 decision on base and run a pure kit upgrade commit.
+        self.git("reset", "--hard", base_expired)
+        dec = self.add_d16(f"Approve verifyrig upgrade core_tree_sha256:{kit_manifest.CORE_TREE_SHA256}")
+        base_approved = self.commit("human approves kit upgrade digest")
+
+        install_into_repo(KIT_ROOT, self.repo, profile="antigravity", preserve_profile=True, dry_run=False)
+        self.commit("pure verifyrig upgrade")
+        self.assertEqual(self.vr("gate", "--full", "--base", base_approved).returncode, 0)
+        rec = self.vr("verdict", "record", "--kit-upgrade", "--base", base_approved)
+        self.assertEqual(rec.returncode, 0, self.out_text(rec))
+        self.assertIn("attested_by kit-manifest", self.out_text(rec))
+
+        # Verdict check passes and routing telemetry is NOT polluted.
+        chk = self.vr("verdict", "check", "--base", base_approved)
+        self.assertEqual(chk.returncode, 0, self.out_text(chk))
+        binding, _ = patchid.compute(self.repo, base=base_approved)
+        vdoc = json.loads(verdict.verdict_path(self.repo, binding.patch_id).read_text(encoding="utf-8"))
+        self.assertEqual(vdoc["verifier"]["attested_by"], "kit-manifest")
+        self.assertEqual(vdoc["kit_upgrade_decision"], dec["id"])
+        self.assertFalse((self.repo / ".verifyrig" / "telemetry" / "routing.jsonl").exists())
+
+        # Post-PASS tamper: supersede/revoke the D16 approval -> verdict check MUST fail closed!
+        self.add_d16("Revoke previous kit upgrade approval", supersedes=[dec["id"]])
+        chk_revoked = self.vr("verdict", "check", "--base", base_approved)
+        self.assertEqual(chk_revoked.returncode, 2, self.out_text(chk_revoked))
+
+    def test_mixed_commit_refuses_kit_upgrade_and_exempts_only_verified_upstream_files(self) -> None:
+        install_into_repo(KIT_ROOT, self.repo, profile="antigravity", dry_run=False)
+        self.seed_gates(high_risk=[".verifyrig/**"])
+        self.write(".verifyrig/AGENTS.md", b"# Old AGENTS\n")
+        self.add_d16(f"Approve verifyrig upgrade core_tree_sha256:{kit_manifest.CORE_TREE_SHA256}")
+        base_sha = self.commit("base with active d16")
+
+        # Mixed commit: verified upstream upgrade + small non-high-risk app edit (src/app.py).
+        install_into_repo(KIT_ROOT, self.repo, profile="antigravity", preserve_profile=True, dry_run=False)
+        self.write("src/app.py", b"def add(a, b):\n    return a + b + 1\n")
+        self.commit("mixed upgrade + small app change")
+        self.assertEqual(self.vr("gate", "--full", "--base", base_sha).returncode, 0)
+
+        # --kit-upgrade MUST refuse because src/app.py is not exempt.
+        refused = self.vr("verdict", "record", "--kit-upgrade", "--base", base_sha)
+        self.assertEqual(refused.returncode, 2, self.out_text(refused))
+        self.assertIn("src/app.py", self.out_text(refused))
+
+        # Required tier drops to light (verified .verifyrig/AGENTS.md is exempt; only src/app.py remains).
+        prep = self.vr("review", "--prepare", "--base", base_sha)
+        self.assertEqual(prep.returncode, 0, self.out_text(prep))
+        self.assertIn("required tier: light", self.out_text(prep))
+        binding, _ = patchid.compute(self.repo, base=base_sha)
+        brief_text = (self.repo / ".verifyrig" / "run" / binding.patch_id / "brief.md").read_text(encoding="utf-8")
+        self.assertIn("exempt from manual audit", brief_text)
+
+        # Normal verdict reviewing ONLY src/app.py passes coverage & tier checks.
+        fdoc_path = self.root / "findings.json"
+        fdoc_path.write_text(
+            json.dumps(
+                {
+                    "schema": findings.SCHEMA_ID,
+                    "patch_id": binding.patch_id,
+                    "verifier": {
+                        "tool": "antigravity",
+                        "model": "gemini-4-hydrogen",
+                        "model_family": "gemini",
+                        "tier": "light",
+                    },
+                    "coverage": {
+                        "paths_reviewed": ["src/app.py"],
+                        "categories_checked": list(findings.CATEGORIES),
+                    },
+                    "findings": [],
+                    "summary": "Reviewed src/app.py cleanly.",
+                }
+            ),
+            encoding="utf-8",
+        )
+        rec = self.vr(
+            "verdict", "record", "--from", str(fdoc_path), "--base", base_sha,
+            "--author-tool", "antigravity", "--author-model", "gemini-4-hydrogen",
+            "--author-tier", "light", "--author-effort", "low", "--verifier-effort", "low",
+        )
+        self.assertEqual(rec.returncode, 0, self.out_text(rec))
+        self.assertEqual(self.vr("verdict", "check", "--base", base_sha).returncode, 0)
+
+        # Project config (.verifyrig/profile.yaml) is NEVER exempt -> required tier stays high!
+        prof = self.repo / ".verifyrig" / "profile.yaml"
+        prof.write_text(prof.read_text(encoding="utf-8") + "# project tweak\n", encoding="utf-8")
+        self.commit("touch profile.yaml too")
+        prep_hi = self.vr("review", "--prepare", "--base", base_sha)
+        self.assertEqual(prep_hi.returncode, 0, self.out_text(prep_hi))
+        self.assertIn("required tier: high", self.out_text(prep_hi))
+
+    def test_staged_index_tamper_caught_by_head_tree_verification(self) -> None:
+        install_into_repo(KIT_ROOT, self.repo, profile="antigravity", dry_run=False)
+        self.seed_gates()
+        self.write(".verifyrig/AGENTS.md", b"# Old AGENTS\n")
+        self.add_d16(f"Approve verifyrig upgrade core_tree_sha256:{kit_manifest.CORE_TREE_SHA256}")
+        self.commit("base with active d16")
+
+        # Stage a tampered verdict.py in the index, then restore clean bytes in the working tree.
+        install_into_repo(KIT_ROOT, self.repo, profile="antigravity", preserve_profile=True, dry_run=False)
+        vpath = self.repo / ".verifyrig" / "scripts" / "verifyrig" / "verdict.py"
+        clean_bytes = vpath.read_bytes()
+        vpath.write_bytes(clean_bytes + b"\n# staged tamper\n")
+        self.git("add", ".verifyrig/AGENTS.md", ".verifyrig/scripts/verifyrig/verdict.py")
+        vpath.write_bytes(clean_bytes)  # working tree looks clean, index is tampered!
+
+        res = self.vr("verdict", "record", "--kit-upgrade", "--staged")
+        self.assertEqual(res.returncode, 2, self.out_text(res))
+        self.assertIn("hash mismatch", self.out_text(res))
+
+
+if __name__ == "__main__":
+    unittest.main()

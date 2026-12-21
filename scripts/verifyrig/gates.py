@@ -466,7 +466,7 @@ def load_config(repo_root: Path) -> Tuple[Dict[str, object], Optional[str]]:
     if not cfg_path.is_file():
         return {}, None
     try:
-        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+        data = json.loads(cfg_path.read_text(encoding="utf-8"), parse_constant=decisions._reject_constant)
     except (OSError, ValueError) as exc:
         return {}, f"{patchid.GATES_RELPATH.as_posix()} is unreadable: {exc}"
     if not isinstance(data, dict):
@@ -873,7 +873,7 @@ def write_layer1(
     out_dir.mkdir(parents=True, exist_ok=True)
     out = out_dir / "layer1.json"
     with open(str(out), "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(json.dumps(doc, indent=2, sort_keys=True) + "\n")
+        fh.write(json.dumps(doc, indent=2, sort_keys=True, allow_nan=False) + "\n")
     return out
 
 

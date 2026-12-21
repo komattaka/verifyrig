@@ -113,9 +113,14 @@ def _build_parser() -> argparse.ArgumentParser:
     p_verdict = sub.add_parser("verdict", help="record: compute the verdict from findings; check: is there a valid PASS?")
     vsub = p_verdict.add_subparsers(dest="verdict_command", metavar="<record|check>", parser_class=_Parser)
     vsub.required = True
-    p_rec = vsub.add_parser("record", help="validate findings, compute and write the verdict (attested_by: self)")
-    p_rec.add_argument("--from", dest="source", required=True, metavar="FILE|-", help="findings JSON (- = stdin)")
-    _add_author(p_rec, required=True)
+    p_rec = vsub.add_parser("record", help="validate findings (or --kit-upgrade), compute and write the verdict")
+    p_rec.add_argument("--from", dest="source", default=None, metavar="FILE|-", help="findings JSON (- = stdin)")
+    p_rec.add_argument(
+        "--kit-upgrade",
+        action="store_true",
+        help="record a deterministic PASS for a pure D16-approved verified upstream kit upgrade",
+    )
+    _add_author(p_rec, required=False)
     _add_cost(p_rec)
     p_rec.add_argument("--verifier-effort", default=None,
                        help="effort the verifier ran at (low, medium, high, xhigh, max); without it the verdict is INCONCLUSIVE")
@@ -142,8 +147,19 @@ def _build_parser() -> argparse.ArgumentParser:
     p_hook.add_argument("name", choices=("pre-commit", "pre-push"))
     p_hook.add_argument("hook_args", nargs=argparse.REMAINDER)
 
-    p_ci = sub.add_parser("ci", help="CI: vr gate --full, plus vr verdict check when verdict.storage is committed")
+    p_ci = sub.add_parser("ci", help="CI: vr gate --full, optional --kit-manifest, plus vr verdict check when storage is committed")
     p_ci.add_argument("--base", default=None, help="base ref (default resolution in design §3.2)")
+    p_ci.add_argument("--kit-manifest", default=None, metavar="FILE", help="verify installed .verifyrig/ against an external release manifest JSON")
+
+    p_kit = sub.add_parser("kit", help="official kit manifest integrity: verify|manifest (design v0.9)")
+    ksub = p_kit.add_subparsers(dest="kit_command", metavar="<verify|manifest>", parser_class=_Parser)
+    ksub.required = True
+    p_kv = ksub.add_parser("verify", help="verify installed .verifyrig/ files against the embedded or --manifest digest table")
+    p_kv.add_argument("--manifest", default=None, metavar="FILE", help="external release manifest JSON (verifies kit_manifest.py itself)")
+    p_kv.add_argument("--json", action="store_true")
+    p_km = ksub.add_parser("manifest", help="print or export the kit manifest JSON (including kit_manifest.py)")
+    p_km.add_argument("--json", action="store_true")
+    p_km.add_argument("--out", default=None, metavar="FILE", help="write manifest JSON to FILE")
 
     p_rt = sub.add_parser("routing", help="measured-routing telemetry: assign|link|escape|check|report|propose (design v0.7)")
     rsub = p_rt.add_subparsers(dest="routing_command", metavar="<assign|link|escape|check|report|propose>", parser_class=_Parser)
@@ -208,7 +224,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def _fail(exc: patchid.PatchIdError, as_json: bool) -> int:
     if as_json:
-        print(json.dumps({"status": exc.status, "error": exc.message, "hint": exc.hint}, indent=2))
+        print(json.dumps({"status": exc.status, "error": exc.message, "hint": exc.hint}, indent=2, allow_nan=False))
     sys.stderr.write(f"vr: {exc.status}: {exc.message}\n")
     if exc.hint:
         sys.stderr.write(f"vr: hint: {exc.hint}\n")
@@ -388,7 +404,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         from verifyrig import hooks
 
         if args.command == "ci":
-            return hooks.ci(Path.cwd(), base=args.base)
+            return hooks.ci(Path.cwd(), base=args.base, kit_manifest_path=args.kit_manifest)
         if args.command == "hook":
             return hooks.run_hook(Path.cwd(), args.name, args.hook_args)
         if args.hooks_command == "status":
@@ -396,10 +412,22 @@ def main(argv: Optional[List[str]] = None) -> int:
         if args.hooks_command == "uninstall":
             return hooks.uninstall(Path.cwd(), args.pre_commit, args.pre_push)
         return hooks.install(Path.cwd(), args.pre_commit, args.pre_push, args.chain)
+    if args.command == "kit":
+        from verifyrig import kit_manifest
+
+        return kit_manifest.run(Path.cwd(), args)
     if args.command == "verdict":
         from verifyrig import verdict
 
         if args.verdict_command == "record":
+            if args.kit_upgrade:
+                if args.source is not None:
+                    _build_parser().error("--kit-upgrade and --from are mutually exclusive")
+                return verdict.record_kit_upgrade(Path.cwd(), staged=args.staged, base=args.base)
+            if args.source is None:
+                _build_parser().error("--from is required (or pass --kit-upgrade)")
+            if not (args.author_tool and args.author_model and args.author_tier):
+                _build_parser().error("--from requires --author-tool, --author-model and --author-tier")
             effort = args.verifier_effort.strip() if args.verifier_effort is not None else None
             if effort == "":
                 _build_parser().error("--verifier-effort must not be empty")
@@ -421,7 +449,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     if as_json:
-        print(json.dumps(binding.as_json(), indent=2))
+        print(json.dumps(binding.as_json(), indent=2, allow_nan=False))
     else:
         print(f"patch-id: {binding.patch_id}")
         print(f"scope: {binding.scope}")

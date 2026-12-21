@@ -128,7 +128,7 @@ class SyncModelsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp) / "repo"
             repo.mkdir()
-            install_into_repo(KIT_ROOT, repo, profile="antigravity", dry_run=False)
+            install_into_repo(KIT_ROOT, repo, profile="antigravity", with_sync=True, dry_run=False)
             self.assertTrue((repo / ".verifyrig" / "scripts" / "sync_models.py").is_file())
 
             draft_path = Path(tmp) / "draft.json"
@@ -355,6 +355,87 @@ class SyncModelsTests(unittest.TestCase):
         for bad_hint in (float("nan"), 123):
             with self.assertRaises(sync_models.SyncError):
                 sync_models.normalize_catalog_payload({"models": [{"id": "google/x", "harness_hint": bad_hint}]})
+
+    def test_r11_f5_f6_f8_f9_scheme_write_oserror_empty_init_and_existing_after(self) -> None:
+        # F5: file:// URL scheme must be rejected (SyncError / exit 3).
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            secret = root / "secret.json"
+            secret.write_text('{"data": []}', encoding="utf-8")
+            file_url = secret.as_uri()
+            with self.assertRaises(sync_models.SyncError):
+                sync_models._fetch_json(file_url)
+            self.assertEqual(
+                sync_models.main(["--mode", "report", "--source", "openrouter", "--models-url", file_url]),
+                3,
+            )
+
+            # F6: Unwritable/directory output targets must exit 3 (not uncaught OSError).
+            feed = root / "feed.json"
+            feed.write_text(json.dumps(OPENROUTER_FIXTURE), encoding="utf-8")
+            dir_target = root / "is_a_dir"
+            dir_target.mkdir()
+            self.assertEqual(
+                sync_models.main([
+                    "--mode", "kit-sync", "--source", "json", "--input", str(feed),
+                    "--snapshot", str(dir_target),
+                ]),
+                3,
+            )
+            self.assertEqual(
+                sync_models.main([
+                    "--mode", "kit-sync", "--source", "json", "--input", str(feed),
+                    "--snapshot", str(root / "ok_snap.json"),
+                    "--report-out", str(dir_target),
+                ]),
+                3,
+            )
+            self.assertEqual(
+                sync_models.main([
+                    "--mode", "kit-sync", "--source", "json", "--input", str(feed),
+                    "--snapshot", str(root / "ok_snap2.json"),
+                    "--github-output", str(dir_target),
+                ]),
+                3,
+            )
+
+            # F8: Empty catalog initialising a non-existent snapshot must report changed=true.
+            empty_feed = root / "empty.json"
+            empty_feed.write_text('{"models": []}', encoding="utf-8")
+            new_snap = root / "fresh_empty_snap.json"
+            gh_out = root / "gh_out.txt"
+            rc_init = sync_models.main([
+                "--mode", "kit-sync", "--source", "json", "--input", str(empty_feed),
+                "--snapshot", str(new_snap), "--github-output", str(gh_out),
+            ])
+            self.assertEqual(rc_init, 0)
+            self.assertTrue(new_snap.is_file())
+            self.assertIn("changed=true", gh_out.read_text(encoding="utf-8"))
+
+            # F9: --after on an existing model must validate nonexistent anchors and reposition when valid.
+            repo = root / "repo_f9"
+            repo.mkdir()
+            install_into_repo(KIT_ROOT, repo, profile="antigravity", dry_run=False)
+            with self.assertRaises(sync_models.SyncError):
+                sync_models.build_d16_model_draft(
+                    repo, model="gemini-4-neon", rank="high", efforts=["high"], after="nonexistent-model"
+                )
+            with self.assertRaises(sync_models.SyncError):
+                sync_models.build_d16_model_draft(
+                    repo, model="gemini-4-neon", rank="high", efforts=["high"], after="gemini-4-neon"
+                )
+            reordered = sync_models.build_d16_model_draft(
+                repo, model="gemini-4-neon", rank="high", efforts=["high"], after="gemini-4-hydrogen"
+            )
+            self.assertIn("gemini-4-hydrogen < gemini-4-neon", reordered["profile_snippet"])
+            self.assertEqual(
+                sync_models.main([
+                    "--mode", "d16-draft", "--repo", str(repo),
+                    "--model", "gemini-4-neon", "--rank", "high", "--efforts", "high",
+                    "--out-draft", str(dir_target),
+                ]),
+                3,
+            )
 
 
 if __name__ == "__main__":

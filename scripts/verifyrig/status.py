@@ -38,6 +38,7 @@ def _add_ladder(state: Dict[str, Any], root: Path, binding: patchid.Binding) -> 
                 verdict.current_branch(root),
                 base_ref=binding.base_ref,
                 base_sha=binding.base_sha,
+                scope=binding.scope,
             )
         )
     except Exception as exc:  # noqa: BLE001 - a reminder never crashes; the round is simply unknown
@@ -130,7 +131,7 @@ def run(
                  "round": None, "failed_rounds": None, "repeated_root_causes": [], "failed_verdicts": [],
                  "ladder": None, "problems": [f"{exc.__class__.__name__}: {exc}"], "next": []}
     if as_json:
-        print(json.dumps(state, indent=2, sort_keys=True))
+        print(json.dumps(state, indent=2, sort_keys=True, allow_nan=False))
         return 0
     print(short_line(state))
     if not short:

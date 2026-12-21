@@ -317,7 +317,7 @@ def strength_override_digest(repo: Profile) -> str:
             else None
         ),
     }
-    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False).encode("utf-8")
     return hashlib.sha256(raw).hexdigest()
 
 

@@ -822,8 +822,10 @@ class VerifyRigTests(unittest.TestCase):
             self.assertFalse((repo / ".verifyrig" / "quality_gate.py").exists())
             self.assertIn("services/eval/scripts/quality_gate.py", res["preserved"])
             self.assertTrue((repo / ".verifyrig" / "scripts" / "preflight.py").is_file())
-            self.assertTrue((repo / ".verifyrig" / "scripts" / "run_replay.py").is_file())
-            self.assertTrue((repo / ".verifyrig" / "scripts" / "replay_report.py").is_file())
+            self.assertTrue((repo / ".verifyrig" / "scripts" / "vr.py").is_file())
+            self.assertFalse((repo / ".verifyrig" / "scripts" / "run_replay.py").exists())
+            self.assertFalse((repo / ".verifyrig" / "scripts" / "replay_report.py").exists())
+            self.assertFalse((repo / ".verifyrig" / "scripts" / "sync_models.py").exists())
             leaked_pyc = list((repo / ".verifyrig").rglob("*.pyc")) + list((repo / ".verifyrig").rglob("__pycache__"))
             self.assertEqual(leaked_pyc, [])
 
@@ -1074,6 +1076,65 @@ class VerifyRigTests(unittest.TestCase):
             self.assertEqual(res_migrate["warnings"], [])
             res_after = install_into_repo(KIT_ROOT, repo, profile="antigravity", preserve_profile=True)
             self.assertEqual(res_after["warnings"], [])
+
+    def test_mutation_kill_python_hygiene_ast_checks(self) -> None:
+        from validate_kit import check_python_hygiene
+
+        self.assertEqual(check_python_hygiene(KIT_ROOT), [])
+        with tempfile.TemporaryDirectory() as tmp:
+            copy_root = Path(tmp) / "kit"
+            shutil.copytree(KIT_ROOT, copy_root, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+            (copy_root / "scripts" / "bad_net.py").write_text(
+                "import urllib.request\ndef fetch(u):\n    return urllib.request.urlopen(u)\n",
+                encoding="utf-8",
+            )
+            (copy_root / "scripts" / "verifyrig" / "bad_json.py").write_text(
+                "import json\ndef f(raw):\n    obj = json.loads(raw)\n    return json.dumps(obj)\n",
+                encoding="utf-8",
+            )
+            errs = check_python_hygiene(copy_root)
+            self.assertTrue(any("bad_net.py" in e and "urlopen" in e for e in errs), errs)
+            self.assertTrue(any("bad_json.py" in e and "parse_constant" in e for e in errs), errs)
+            self.assertTrue(any("bad_json.py" in e and "allow_nan=False" in e for e in errs), errs)
+
+    def test_installer_slims_optional_scripts_and_removes_stale_on_upgrade(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "slim_app"
+            repo.mkdir()
+            res_default = install_into_repo(KIT_ROOT, repo, profile="antigravity", dry_run=False)
+            self.assertEqual(res_default["removed"], [])
+            scripts_dir = repo / ".verifyrig" / "scripts"
+            self.assertTrue((scripts_dir / "vr.py").is_file())
+            self.assertTrue((scripts_dir / "preflight.py").is_file())
+            for opt in ("run_replay.py", "replay_report.py", "sync_models.py"):
+                self.assertFalse((scripts_dir / opt).exists(), f"{opt} should be opt-in")
+
+            # Opt-in install copies bench + sync scripts.
+            install_into_repo(KIT_ROOT, repo, profile="antigravity", with_bench=True, with_sync=True, dry_run=False)
+            for opt in ("run_replay.py", "replay_report.py", "sync_models.py"):
+                self.assertTrue((scripts_dir / opt).is_file(), f"{opt} should be installed when requested")
+
+            # Dry-run upgrade without opt-in flags plans removal without touching disk.
+            res_dry = install_into_repo(KIT_ROOT, repo, profile="antigravity", dry_run=True)
+            self.assertEqual(
+                sorted(res_dry["removed"]),
+                [
+                    ".verifyrig/scripts/replay_report.py",
+                    ".verifyrig/scripts/run_replay.py",
+                    ".verifyrig/scripts/sync_models.py",
+                ],
+            )
+            self.assertTrue((scripts_dir / "run_replay.py").is_file())
+
+            # Real upgrade without opt-in flags removes stale optional scripts cleanly.
+            res_clean = install_into_repo(KIT_ROOT, repo, profile="antigravity", dry_run=False)
+            self.assertEqual(sorted(res_clean["removed"]), sorted(res_dry["removed"]))
+            for opt in ("run_replay.py", "replay_report.py", "sync_models.py"):
+                self.assertFalse((scripts_dir / opt).exists())
+            self.assertTrue((scripts_dir / "vr.py").is_file())
+            self.assertTrue((scripts_dir / "preflight.py").is_file())
+            ok_vr, errs_vr = validate_kit(repo / ".verifyrig")
+            self.assertTrue(ok_vr, errs_vr)
 
 
 if __name__ == "__main__":

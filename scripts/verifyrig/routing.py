@@ -287,7 +287,7 @@ def _active_path(root: Path) -> Path:
 
 def read_active(root: Path) -> Dict[str, str]:
     try:
-        data = json.loads(_active_path(root).read_text(encoding="utf-8"))
+        data = json.loads(_active_path(root).read_text(encoding="utf-8"), parse_constant=decisions._reject_constant)
     except (OSError, ValueError):
         return {}
     return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
@@ -299,7 +299,7 @@ def set_active(root: Path, branch: Optional[str], change_id: str) -> None:
     path = _active_path(root)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(active, sort_keys=True) + "\n", encoding="utf-8")
+    tmp.write_text(json.dumps(active, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8")
     os.replace(str(tmp), str(path))
 
 
@@ -363,7 +363,7 @@ def cmd_assign(root: Path, cwd: Path, args: Any) -> int:
     set_active(root, verdict.current_branch(root), change_id)
     view = _assignment_view(existing)
     if args.json:
-        print(json.dumps(view, indent=2, sort_keys=True))
+        print(json.dumps(view, indent=2, sort_keys=True, allow_nan=False))
     else:
         print(f"change_id: {view['change_id']}")
         print(f"model: {view['model']}")
@@ -388,6 +388,8 @@ def storage_ignored(root: Path) -> bool:
 
 def record_round(root: Path, doc: Dict[str, Any], cost: Optional[Dict[str, Any]] = None) -> List[str]:
     """Append the ``round`` line for a verdict just written. Returns warnings; never raises, never changes the verdict."""
+    if (doc.get("verifier") or {}).get("attested_by") == "kit-manifest":
+        return []  # deterministic kit upgrades are excluded from model-routing telemetry (design v0.9)
     warnings: List[str] = []
     try:
         raw = verdict.verdict_path(root, doc["patch_id"]).read_bytes()
@@ -564,7 +566,7 @@ def _stored_verdict(root: Path, patch_id: str) -> Tuple[Optional[bytes], Optiona
     path = verdict.verdict_path(root, patch_id)
     try:
         raw = path.read_bytes()
-        doc = json.loads(raw.decode("utf-8-sig"))
+        doc = json.loads(raw.decode("utf-8-sig"), parse_constant=decisions._reject_constant)
     except (OSError, ValueError):
         return None, None
     return raw, doc if isinstance(doc, dict) else None

@@ -1639,6 +1639,56 @@ class BenchmarkPipelineDryRunTests(ArmsCase):
             finally:
                 os.chdir(orig_cwd)
 
+    def test_windows_batch_shim_static_quoted_json_and_drive_relative_path_r11(self) -> None:
+        task_path = self.root / "task_r11.md"
+        task_path.write_text("hello", encoding="utf-8")
+        trial_dir = self.tools / "trial_r11"
+        trial_dir.mkdir(exist_ok=True)
+        shim = trial_dir / "json_agent.cmd"
+        shim.write_text("@echo off\r\necho SHIM_OK %*\r\n", encoding="utf-8")
+
+        # F2: Static quoted JSON arg on a .cmd shim falls through cleanly when {prompt} is benign,
+        # while an unsafe {prompt} still raises ValueError.
+        cmd_tmpl = f'"{shim}" --settings "{{\\"permissions\\":{{\\"allow\\":[]}}}}" --prompt {{prompt}}'
+        with mock.patch.object(run_replay.os, "name", "nt"):
+            with mock.patch.object(run_replay, "_run_shell", return_value=(0, "SHIM_OK", "", False)) as m_shell:
+                rc, out, _err, _to = run_replay._run_agent_cmd(
+                    cmd_tmpl, "hello", task_path, trial_dir, {"COMSPEC": "C:\\Windows\\System32\\cmd.exe"}
+                )
+                self.assertEqual(rc, 0)
+                self.assertEqual(out, "SHIM_OK")
+                self.assertTrue(m_shell.called)
+            with self.assertRaises(ValueError):
+                run_replay._run_agent_cmd(
+                    cmd_tmpl, "hi & echo INJECTED", task_path, trial_dir, {"COMSPEC": "C:\\Windows\\System32\\cmd.exe"}
+                )
+
+        if os.name == "nt":
+            rc, out, err, timed_out = run_replay._run_agent_cmd(
+                cmd_tmpl, "hello", task_path, trial_dir, dict(os.environ)
+            )
+            self.assertEqual((rc, timed_out), (0, False), err)
+            self.assertIn("SHIM_OK", out)
+
+        # F4: Drive-relative PATH entries (C:relbin) must anchor to trial_cwd on same drive and skip cross-drive.
+        seen_calls: list[str] = []
+
+        def fake_which(cmd: str, path: str | None = None) -> str | None:
+            seen_calls.append(cmd)
+            if cmd == "C:\\fallback\\myagent":
+                return "C:\\fallback\\myagent.CMD"
+            return None
+
+        with mock.patch.object(run_replay.os, "name", "nt"):
+            with mock.patch.object(run_replay.os, "pathsep", ";"):
+                with mock.patch.object(run_replay.os.path, "abspath", side_effect=lambda p: p):
+                    with mock.patch.object(run_replay.shutil, "which", side_effect=fake_which):
+                        res = run_replay._which_without_parent_curdir(
+                            "myagent", "C:relbin;D:otherbin;C:\\fallback", "C:\\work\\trial"
+                        )
+        self.assertEqual(res, "C:\\fallback\\myagent.CMD")
+        self.assertEqual(seen_calls, ["C:\\work\\trial\\relbin\\myagent", "C:\\fallback\\myagent"])
+
 
 if __name__ == "__main__":
     unittest.main()

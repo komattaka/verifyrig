@@ -81,6 +81,10 @@ def is_same_branch_remote_base(
         return False
     ref = base_ref.strip()
     if ref.startswith("refs/remotes/"):
+        if repo_root is not None:
+            resolved = resolve_symbolic_ref(Path(repo_root), ref)
+            if resolved and resolved.startswith("refs/remotes/"):
+                ref = resolved
         rest = ref[len("refs/remotes/"):]
         return "/" in rest and rest.split("/", 1)[1] == branch
     if ref.startswith("refs/") or repo_root is None:
@@ -114,6 +118,19 @@ def any_remote_covers_base(repo_root: Path, branch: Optional[str], base_sha: Opt
     return False
 
 
+def is_superseded_by_base(repo_root: Path, prior_doc: Dict[str, Any], base_sha: str) -> bool:
+    """True when ``prior_doc`` belongs to an earlier pushed cycle already covered by ``base_sha``."""
+    from . import patchid
+
+    if prior_doc.get("scope") == "staged":
+        prior_base = (prior_doc.get("base") or {}).get("sha")
+        return bool(prior_base and prior_base != base_sha and patchid._is_ancestor(Path(repo_root), prior_base, base_sha))
+    prior_head = prior_doc.get("head")
+    if not prior_head:
+        return False
+    return patchid._is_ancestor(Path(repo_root), prior_head, base_sha)
+
+
 def history(
     repo_root: Path,
     branch: Optional[str],
@@ -121,14 +138,17 @@ def history(
     *,
     base_ref: Optional[str] = None,
     base_sha: Optional[str] = None,
+    scope: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """The schema-valid verdicts recorded for ``branch``, oldest first (empty without a branch).
 
-    When working directly on a trunk/same-named branch against its own remote tracking ref
-    (e.g. ``branch == 'main'`` and ``base_ref == 'origin/main'``), scope to ``base_sha`` so old
-    failed verdicts from previous push cycles before ``origin/main`` advanced do not accumulate forever.
-    Feature branches keep full branch history across rebases so R4 cannot be bypassed by rebasing.
+    On a trunk branch (``main`` / ``master`` / ``trunk`` / ``develop``) in range scope whose
+    ``base_sha`` is covered by a live remote-tracking ref ``refs/remotes/*/<branch>``, prior verdicts
+    whose commit is already an ancestor of ``base_sha`` belong to an earlier pushed cycle and are
+    excluded. Unpushed commits, staged scopes, and feature branches keep full history across rebases
+    so R4 cannot be bypassed without depending on mutable ref names.
     """
+    _ = base_ref  # kept for backwards-compatible callers; topology uses base_sha + live remotes only
     if not branch:
         return []
     vdir = Path(repo_root) / ".verifyrig" / "verdicts"
@@ -136,7 +156,12 @@ def history(
         return []
     from . import verdict  # late: verdict imports this module's siblings only at use time
 
-    scope_to_base = bool(base_sha) and is_same_branch_remote_base(branch, base_ref, repo_root=repo_root)
+    prune_pushed = (
+        bool(base_sha)
+        and scope != "staged"
+        and branch in _TRUNK_BRANCHES
+        and any_remote_covers_base(repo_root, branch, base_sha)
+    )
     schema = findings.load_schema(findings.VERDICT_SCHEMA_FILE)
     docs: List[Tuple[str, int, str, Dict[str, Any]]] = []
     for path in sorted(vdir.glob("*.json")):
@@ -147,7 +172,7 @@ def history(
             continue
         if doc.get("branch") != branch:
             continue
-        if scope_to_base and (doc.get("base") or {}).get("sha") != base_sha:
+        if prune_pushed and base_sha and is_superseded_by_base(repo_root, doc, base_sha):
             continue
         try:
             mtime = path.stat().st_mtime_ns  # created_at has one-second resolution; mtime orders ties
@@ -174,8 +199,9 @@ def failed_rounds_before(
     *,
     base_ref: Optional[str] = None,
     base_sha: Optional[str] = None,
+    scope: Optional[str] = None,
 ) -> int:
-    docs = history(repo_root, branch, exclude_patch, base_ref=base_ref, base_sha=base_sha)
+    docs = history(repo_root, branch, exclude_patch, base_ref=base_ref, base_sha=base_sha, scope=scope)
     return sum(1 for d in since_last_pass(docs) if d.get("verdict") == "FAIL")
 
 

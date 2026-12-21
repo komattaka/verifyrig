@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from . import KIT_VERSION, findings, jsonschema_lite, ladder, patchid, profiles
+from . import KIT_VERSION, findings, jsonschema_lite, kit_manifest, ladder, patchid, profiles
 
 EXIT_PASS = 0
 EXIT_FAIL = 1
@@ -38,7 +38,7 @@ LAYER1_SCHEMA_ID = "verifyrig/layer1@1"
 TIERS = ("light", "standard", "high")
 TIER_RANK = {t: i for i, t in enumerate(TIERS)}
 SEVERITY = {"PASS": 0, "INCONCLUSIVE": 1, "FAIL": 2}
-SUPPORTED_KIT = ((0, 8), (0, 5))  # major.minor values whose verdicts this core accepts
+SUPPORTED_KIT = ((0, 9), (0, 8), (0, 5))  # major.minor values whose verdicts this core accepts
 VERDICT_CONFIG_KEYS = ("enforce_at", "storage", "high_risk_paths", "small", "evidence_paths", "runner", "base")
 DEFAULT_SMALL = {"max_files": 1, "max_lines": 40}
 VERDICTS_DIR = Path(".verifyrig") / "verdicts"
@@ -88,7 +88,7 @@ def load_config(repo_root: Path) -> VerdictConfig:
         return cfg
     try:
         raw = path.read_bytes()
-        data = json.loads(raw.decode("utf-8-sig"))
+        data = json.loads(raw.decode("utf-8-sig"), parse_constant=findings._reject_constant)
     except (OSError, UnicodeDecodeError, ValueError) as exc:
         raise ConfigError(f"{patchid.GATES_RELPATH.as_posix()} is not valid JSON: {exc}") from exc
     cfg.gates_sha256 = hashlib.sha256(raw).hexdigest()
@@ -291,6 +291,7 @@ def earlier_authors(
     *,
     base_ref: Optional[str] = None,
     base_sha: Optional[str] = None,
+    scope: Optional[str] = None,
 ) -> Optional[List[Dict[str, Optional[str]]]]:
     """Model and effort of the author of each earlier failed round on this branch (since the last PASS).
 
@@ -308,7 +309,7 @@ def earlier_authors(
         return not_after is None or str(d.get("created_at")) <= not_after
 
     history = [
-        d for d in ladder.history(repo_root, branch, patch_id, base_ref=base_ref, base_sha=base_sha) if keep(d)
+        d for d in ladder.history(repo_root, branch, patch_id, base_ref=base_ref, base_sha=base_sha, scope=scope) if keep(d)
     ]
     rounds = [d for d in ladder.since_last_pass(history) if d.get("verdict") == "FAIL"]
     out: List[Dict[str, Optional[str]]] = []
@@ -352,7 +353,7 @@ class DiffStats:
         return {"files": self.files, "added": self.added, "deleted": self.deleted, "paths": list(self.paths)}
 
 
-def diff_stats(repo_root: Path, binding: patchid.Binding) -> DiffStats:
+def diff_stats(repo_root: Path, binding: patchid.Binding, exclude_paths: Sequence[str] = ()) -> DiffStats:
     """Files and line counts of the bound diff (same trees and exclusion as the patch-id)."""
     proc = _git(
         repo_root,
@@ -372,6 +373,7 @@ def diff_stats(repo_root: Path, binding: patchid.Binding) -> DiffStats:
     )
     if proc.returncode != 0:
         raise ConfigError("git diff --numstat failed: " + proc.stderr.decode("utf-8", "replace").strip())
+    skip = set(exclude_paths)
     added = deleted = 0
     paths: List[str] = []
     for record in proc.stdout.decode("utf-8", "surrogateescape").split("\0"):
@@ -381,11 +383,28 @@ def diff_stats(repo_root: Path, binding: patchid.Binding) -> DiffStats:
         if len(parts) != 3:
             raise ConfigError(f"unexpected numstat record {record!r}")
         a, d, path = parts
+        if path in skip:
+            continue
         added += int(a) if a.isdigit() else 0
         deleted += int(d) if d.isdigit() else 0
         paths.append(path)
     paths.sort()
     return DiffStats(len(paths), added, deleted, paths)
+
+
+def effective_review_paths(
+    repo_root: Path, binding: patchid.Binding, diff_paths: Sequence[str]
+) -> Tuple[List[str], List[str], Optional[str], List[str]]:
+    """Split ``diff_paths`` into ``(review_paths, exempt_paths, decision_id, problems)``.
+
+    Fail-closed: only verified upstream kit files covered by an active D16 decision are exempt.
+    """
+    exempt, dec_id, problems = kit_manifest.verified_upgrade_exempt_paths(
+        repo_root, diff_paths, head_tree=binding.head_tree
+    )
+    exempt_set = set(exempt)
+    review_paths = [p for p in diff_paths if p not in exempt_set]
+    return review_paths, exempt, dec_id, problems
 
 
 def blob_line_count(repo_root: Path, tree: str, path: str) -> Optional[int]:
@@ -564,7 +583,12 @@ def _layer1_consistent(layer1: Dict[str, Any]) -> bool:
 
 
 def compute(
-    doc: Dict[str, Any], gates_sha256: Optional[str], citer: Citer, strength: Sequence[str] = ()
+    doc: Dict[str, Any],
+    gates_sha256: Optional[str],
+    citer: Citer,
+    strength: Sequence[str] = (),
+    *,
+    kit_upgrade_problems: Sequence[str] = (),
 ) -> Outcome:
     """Evaluate the §3.1 gate table over a verdict document's inputs. Worst wins."""
     reasons: List[Tuple[str, str]] = []
@@ -580,9 +604,12 @@ def compute(
     verifier = doc.get("verifier") or {}
     author = doc.get("author") or {}
     diff_paths = list((doc.get("diff") or {}).get("paths", []))
+    exempt_set = set(doc.get("exempt_paths") or [])
+    review_paths = [p for p in diff_paths if p not in exempt_set]
+    is_kit_upgrade = verifier.get("attested_by") == "kit-manifest"
 
     out: List[Dict[str, Any]] = []
-    if valid:
+    if valid and not is_kit_upgrade:
         threat_bound = doc.get("threat_model_sha256") is not None
         for item in claimed_findings(doc.get("findings", [])):
             final, why = classify(item, citer, threat_bound)
@@ -617,83 +644,95 @@ def compute(
             )
         if not _layer1_consistent(layer1):
             add("INCONCLUSIVE", "Layer 1 result is inconsistent (passed does not match its checks)")
-    # Row: findings document missing, unparseable, or schema-invalid -> INCONCLUSIVE
-    if not valid:
-        errors = fdoc.get("errors") or ["findings document invalid"]
-        add("INCONCLUSIVE", "findings document missing, unparseable, or schema-invalid: " + "; ".join(errors[:3]))
+
+    if is_kit_upgrade:
+        if not exempt_set:
+            add("INCONCLUSIVE", "kit-manifest verdict requires verified exempt upstream .verifyrig/ paths")
+        if review_paths:
+            shown = ", ".join(review_paths[:5]) + (" ..." if len(review_paths) > 5 else "")
+            add("INCONCLUSIVE", f"kit-manifest verdict cannot cover non-exempt path(s): {shown}")
+        if not doc.get("kit_upgrade_decision"):
+            add("INCONCLUSIVE", "kit-manifest verdict requires an active D16 kit_upgrade_decision")
+        for problem in kit_upgrade_problems:
+            add("INCONCLUSIVE", problem)
     else:
-        # Row: findings.patch_id differs from the current patch-id -> INCONCLUSIVE
-        if doc.get("verifier_patch_id") != patch:
-            add(
-                "INCONCLUSIVE",
-                f"the verifier reviewed patch-id {doc.get('verifier_patch_id')}, not {patch}: re-run the review",
-            )
-        # Row: coverage incomplete -> INCONCLUSIVE
-        coverage = doc.get("coverage") or {}
-        reviewed = {findings.normalize_path(p) for p in coverage.get("paths_reviewed", [])}
-        missing = [p for p in diff_paths if p not in reviewed]
-        if missing:
-            shown = ", ".join(missing[:5]) + (" ..." if len(missing) > 5 else "")
-            add("INCONCLUSIVE", f"coverage.paths_reviewed misses diff path(s): {shown}")
-        checked = set(coverage.get("categories_checked", [])) & set(findings.CATEGORIES)
-        if len(checked) < len(findings.CATEGORIES):
-            absent = [c for c in findings.CATEGORIES if c not in checked]
-            add("INCONCLUSIVE", f"categories not checked: {', '.join(absent)}")
-        # Row: verifier tier below the required tier, or cross_family not met -> INCONCLUSIVE
-        vt, rt, at = verifier.get("tier"), doc.get("required_tier"), author.get("tier")
-        if TIER_RANK.get(vt, -1) < TIER_RANK.get(rt, len(TIERS)):
-            add("INCONCLUSIVE", f"verifier tier {vt} is below the required tier {rt}")
-        if doc.get("cross_family_required"):
-            runner_rec = doc.get("runner") if isinstance(doc.get("runner"), dict) else {}
-            if verifier.get("attested_by") == "vr" and not runner_rec.get("model_family"):
-                # D15: a launched verifier's family comes from the runner config, never its own claim
+        # Row: findings document missing, unparseable, or schema-invalid -> INCONCLUSIVE
+        if not valid:
+            errors = fdoc.get("errors") or ["findings document invalid"]
+            add("INCONCLUSIVE", "findings document missing, unparseable, or schema-invalid: " + "; ".join(errors[:3]))
+        else:
+            # Row: findings.patch_id differs from the current patch-id -> INCONCLUSIVE
+            if doc.get("verifier_patch_id") != patch:
                 add(
                     "INCONCLUSIVE",
-                    "cross_family required: the verifier family is not declared by the runner config "
-                    "(gates.json verdict.runner.model_family); the verifier's self-reported family is not trusted",
+                    f"the verifier reviewed patch-id {doc.get('verifier_patch_id')}, not {patch}: re-run the review",
                 )
-            else:
-                declared = runner_rec.get("model_family") if verifier.get("attested_by") == "vr" else None
-                vf = str(declared or verifier.get("model_family") or "").strip().lower()
-                af = str(author.get("model_family") or "").strip().lower()
-                if not vf or not af or vf == "unknown" or af == "unknown" or vf == af:
-                    add("INCONCLUSIVE", f"cross_family required: verifier family {vf or '?'} vs author family {af or '?'}")
-        for problem in strength:  # v0.7 §6: the actual model/effort, not only the labels
-            add("INCONCLUSIVE", problem)
-        if rt == "high":  # D5
-            if TIER_RANK.get(vt, -1) < TIER_RANK.get(at, len(TIERS)):
-                add("INCONCLUSIVE", f"required tier high: verifier tier {vt} is below the author tier {at}")
-            if verifier.get("attested_by") != "vr":
-                add("INCONCLUSIVE", "required tier high needs attested_by vr (D5): run `vr review --runner`")
-        # Row: any finding with final class INCONCLUSIVE -> INCONCLUSIVE
-        for f in out:
-            if f["final"] == "INCONCLUSIVE":
-                add("INCONCLUSIVE", f"finding {f['id']} INCONCLUSIVE: {f['downgrade_reason']}")
-    # Row: runner exit or status shows refusal, denial, or error -> INCONCLUSIVE
-    runner = doc.get("runner")
-    if isinstance(runner, dict) and runner.get("outcome") == "recovered":
-        # D9: the run finished with a result despite denied tool calls. The rows above
-        # already make an incomplete, invalid or unbound findings document INCONCLUSIVE.
-        warnings.append(
-            f"verifier runner recovered from {runner.get('denials', '?')} denied tool call(s);"
-            " some probes did not run (see .verifyrig/run/<patch-id>/runner.stdout)"
-        )
-    elif isinstance(runner, dict) and runner.get("outcome") != "ok":
-        add(
-            "INCONCLUSIVE",
-            f"verifier runner {runner.get('outcome')} (exit {runner.get('exit')}, status {runner.get('status')})",
-        )
-    if verifier.get("attested_by") == "vr" and not isinstance(runner, dict):
-        add("INCONCLUSIVE", "attested_by vr without a runner record")
-    elif verifier.get("attested_by") == "vr" and not runner.get("attestation_sha256"):
-        # D12: only `vr review --runner` writes the attestation record this digest binds
-        add("INCONCLUSIVE", "attested_by vr without a runner attestation digest (runner.attestation_sha256)")
+            # Row: coverage incomplete -> INCONCLUSIVE
+            coverage = doc.get("coverage") or {}
+            reviewed = {findings.normalize_path(p) for p in coverage.get("paths_reviewed", [])}
+            missing = [p for p in review_paths if p not in reviewed]
+            if missing:
+                shown = ", ".join(missing[:5]) + (" ..." if len(missing) > 5 else "")
+                add("INCONCLUSIVE", f"coverage.paths_reviewed misses diff path(s): {shown}")
+            checked = set(coverage.get("categories_checked", [])) & set(findings.CATEGORIES)
+            if len(checked) < len(findings.CATEGORIES):
+                absent = [c for c in findings.CATEGORIES if c not in checked]
+                add("INCONCLUSIVE", f"categories not checked: {', '.join(absent)}")
+            # Row: verifier tier below the required tier, or cross_family not met -> INCONCLUSIVE
+            vt, rt, at = verifier.get("tier"), doc.get("required_tier"), author.get("tier")
+            if TIER_RANK.get(vt, -1) < TIER_RANK.get(rt, len(TIERS)):
+                add("INCONCLUSIVE", f"verifier tier {vt} is below the required tier {rt}")
+            if doc.get("cross_family_required"):
+                runner_rec = doc.get("runner") if isinstance(doc.get("runner"), dict) else {}
+                if verifier.get("attested_by") == "vr" and not runner_rec.get("model_family"):
+                    # D15: a launched verifier's family comes from the runner config, never its own claim
+                    add(
+                        "INCONCLUSIVE",
+                        "cross_family required: the verifier family is not declared by the runner config "
+                        "(gates.json verdict.runner.model_family); the verifier's self-reported family is not trusted",
+                    )
+                else:
+                    declared = runner_rec.get("model_family") if verifier.get("attested_by") == "vr" else None
+                    vf = str(declared or verifier.get("model_family") or "").strip().lower()
+                    af = str(author.get("model_family") or "").strip().lower()
+                    if not vf or not af or vf == "unknown" or af == "unknown" or vf == af:
+                        add("INCONCLUSIVE", f"cross_family required: verifier family {vf or '?'} vs author family {af or '?'}")
+            for problem in strength:  # v0.7 §6: the actual model/effort, not only the labels
+                add("INCONCLUSIVE", problem)
+            if rt == "high":  # D5
+                if TIER_RANK.get(vt, -1) < TIER_RANK.get(at, len(TIERS)):
+                    add("INCONCLUSIVE", f"required tier high: verifier tier {vt} is below the author tier {at}")
+                if verifier.get("attested_by") != "vr":
+                    add("INCONCLUSIVE", "required tier high needs attested_by vr (D5): run `vr review --runner`")
+            # Row: any finding with final class INCONCLUSIVE -> INCONCLUSIVE
+            for f in out:
+                if f["final"] == "INCONCLUSIVE":
+                    add("INCONCLUSIVE", f"finding {f['id']} INCONCLUSIVE: {f['downgrade_reason']}")
+        # Row: runner exit or status shows refusal, denial, or error -> INCONCLUSIVE
+        runner = doc.get("runner")
+        if isinstance(runner, dict) and runner.get("outcome") == "recovered":
+            # D9: the run finished with a result despite denied tool calls. The rows above
+            # already make an incomplete, invalid or unbound findings document INCONCLUSIVE.
+            warnings.append(
+                f"verifier runner recovered from {runner.get('denials', '?')} denied tool call(s);"
+                " some probes did not run (see .verifyrig/run/<patch-id>/runner.stdout)"
+            )
+        elif isinstance(runner, dict) and runner.get("outcome") != "ok":
+            add(
+                "INCONCLUSIVE",
+                f"verifier runner {runner.get('outcome')} (exit {runner.get('exit')}, status {runner.get('status')})",
+            )
+        if verifier.get("attested_by") == "vr" and not isinstance(runner, dict):
+            add("INCONCLUSIVE", "attested_by vr without a runner record")
+        elif verifier.get("attested_by") == "vr" and not runner.get("attestation_sha256"):
+            # D12: only `vr review --runner` writes the attestation record this digest binds
+            add("INCONCLUSIVE", "attested_by vr without a runner attestation digest (runner.attestation_sha256)")
 
-    if verifier.get("attested_by") != "vr":
-        warnings.append("verifier attested_by self: not launched by `vr review --runner`; independence is self-declared")
-    plausible = [f["id"] for f in out if f["final"] == "PLAUSIBLE"]
-    if plausible:
-        warnings.append(f"non-blocking PLAUSIBLE finding(s): {', '.join(plausible)}")
+        if verifier.get("attested_by") != "vr":
+            warnings.append("verifier attested_by self: not launched by `vr review --runner`; independence is self-declared")
+        plausible = [f["id"] for f in out if f["final"] == "PLAUSIBLE"]
+        if plausible:
+            warnings.append(f"non-blocking PLAUSIBLE finding(s): {', '.join(plausible)}")
 
     verdict = "PASS"
     for severity, _ in reasons:
@@ -753,7 +792,7 @@ def _write_json(path: Path, data: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
     with open(str(tmp), "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
+        fh.write(json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False, allow_nan=False) + "\n")
     os.replace(str(tmp), str(path))
 
 
@@ -791,21 +830,18 @@ def build_document(
 ) -> Tuple[Dict[str, Any], Outcome]:
     """Assemble and compute a verdict document (shared by `vr verdict record` and S5's runner)."""
     stats = diff_stats(repo_root, binding)
-    tier, tier_reasons = required_tier(stats, cfg)
+    _review_paths, exempt_paths, upgrade_dec_id, _ = effective_review_paths(repo_root, binding, stats.paths)
+    eff_stats = diff_stats(repo_root, binding, exclude_paths=exempt_paths) if exempt_paths else stats
+    tier, tier_reasons = required_tier(eff_stats, cfg)
     data = fdoc.data or {}
     ver = data.get("verifier") or {}
     branch = current_branch(repo_root)
-    base_full_ref = ladder.resolve_symbolic_ref(repo_root, binding.base_ref)
-    base_obj: Dict[str, Any] = {"ref": binding.base_ref, "sha": binding.base_sha}
-    if base_full_ref is not None:
-        base_obj["full_ref"] = base_full_ref
-    scope_base_ref = base_full_ref or binding.base_ref
     doc: Dict[str, Any] = {
         "schema": SCHEMA_ID,
         "kit_version": KIT_VERSION,
         "patch_id": binding.patch_id,
         "scope": binding.scope,
-        "base": base_obj,
+        "base": {"ref": binding.base_ref, "sha": binding.base_sha},
         "head": binding.head,
         "head_tree": binding.head_tree,
         "branch": branch,
@@ -815,7 +851,7 @@ def build_document(
         "cross_family_required": cross_family_required(repo_root),
         "author": dict(author),
         "earlier_authors": earlier_authors(
-            repo_root, branch, binding.patch_id, base_ref=scope_base_ref, base_sha=binding.base_sha
+            repo_root, branch, binding.patch_id, base_sha=binding.base_sha, scope=binding.scope
         ),
         "verifier": {
             "tool": ver.get("tool"),
@@ -829,7 +865,7 @@ def build_document(
         },
         "runner": runner,
         "round": ladder.failed_rounds_before(
-            repo_root, branch, binding.patch_id, base_ref=scope_base_ref, base_sha=binding.base_sha
+            repo_root, branch, binding.patch_id, base_sha=binding.base_sha, scope=binding.scope
         ) + 1,
         "threat_model_sha256": read_threat_model_sha(repo_root, binding.patch_id),
         "layer1": read_layer1(repo_root, binding.patch_id, verdict_schema),
@@ -840,6 +876,9 @@ def build_document(
         "summary": data.get("summary") if fdoc.valid else None,
         "created_at": _now(),
     }
+    if exempt_paths:
+        doc["exempt_paths"] = list(exempt_paths)
+        doc["kit_upgrade_decision"] = upgrade_dec_id
     citer = Citations(repo_root, binding, stats.paths, cfg)
     outcome = compute(doc, cfg.gates_sha256, citer, strength_problems(repo_root, doc, launched))
     doc["findings"] = outcome.findings
@@ -901,6 +940,100 @@ def record(
     _print_outcome(f"patch-id {binding.patch_id}", outcome)
     print(f"  written: {out.relative_to(root).as_posix()}")
     record_telemetry(root, doc, cost)
+    return {"PASS": EXIT_PASS, "FAIL": EXIT_FAIL}.get(outcome.verdict, EXIT_INCONCLUSIVE)
+
+
+def record_kit_upgrade(
+    cwd: Path,
+    staged: bool = False,
+    base: Optional[str] = None,
+) -> int:
+    """`vr verdict record --kit-upgrade`: deterministic PASS for pure D16-approved upstream kit upgrades."""
+    try:
+        root = patchid.repo_toplevel(cwd)
+        binding, _ = patchid.compute(root, staged=staged, base=base)
+        cfg = load_config(root)
+        vschema = findings.load_schema(findings.VERDICT_SCHEMA_FILE)
+        stats = diff_stats(root, binding)
+        review_paths, exempt_paths, dec_id, kit_problems = effective_review_paths(root, binding, stats.paths)
+    except (patchid.PatchIdError, ConfigError, jsonschema_lite.SchemaError, kit_manifest.ManifestError) as exc:
+        return _config_exit(exc, "verdict record --kit-upgrade")
+
+    refusals: List[str] = list(kit_problems)
+    if not exempt_paths and not refusals:
+        refusals.append("no verified upstream .verifyrig/ kit files changed in this diff")
+    if review_paths:
+        shown = ", ".join(review_paths[:5]) + (" ..." if len(review_paths) > 5 else "")
+        refusals.append(
+            f"non-exempt path(s) changed ({shown}): `--kit-upgrade` applies only to pure verified kit upgrades; "
+            "run `vr review --runner` (or `vr review --prepare` + `vr verdict record`) for the remaining files"
+        )
+    if refusals:
+        print(f"verdict: INCONCLUSIVE (patch-id {binding.patch_id}, kit-upgrade refused)")
+        for r in refusals:
+            print(f"  - {r}")
+        return EXIT_INCONCLUSIVE
+
+    branch = current_branch(root)
+    doc: Dict[str, Any] = {
+        "schema": SCHEMA_ID,
+        "kit_version": KIT_VERSION,
+        "patch_id": binding.patch_id,
+        "scope": binding.scope,
+        "base": {"ref": binding.base_ref, "sha": binding.base_sha},
+        "head": binding.head,
+        "head_tree": binding.head_tree,
+        "branch": branch,
+        "diff": stats.as_json(),
+        "required_tier": "light",
+        "required_tier_reasons": [],
+        "cross_family_required": cross_family_required(root),
+        "author": {"tool": "kit-manifest", "model": "deterministic", "model_family": "deterministic", "tier": "light"},
+        "earlier_authors": earlier_authors(
+            root, branch, binding.patch_id, base_sha=binding.base_sha, scope=binding.scope
+        ),
+        "verifier": {
+            "tool": "kit-manifest",
+            "model": "deterministic",
+            "model_family": "deterministic",
+            "tier": "light",
+            "effort": None,
+            "context": "deterministic",
+            "isolation": "manifest",
+            "attested_by": "kit-manifest",
+        },
+        "runner": None,
+        "round": ladder.failed_rounds_before(
+            root, branch, binding.patch_id, base_sha=binding.base_sha, scope=binding.scope
+        ) + 1,
+        "threat_model_sha256": None,
+        "layer1": read_layer1(root, binding.patch_id, vschema),
+        "findings_document": {"valid": False, "errors": [], "sha256": None},
+        "verifier_patch_id": None,
+        "coverage": None,
+        "findings": [],
+        "summary": f"Verified upstream verifyrig upgrade ({len(exempt_paths)} file(s), D16 {dec_id}).",
+        "kit_upgrade_decision": dec_id,
+        "exempt_paths": list(exempt_paths),
+        "created_at": _now(),
+    }
+    citer = Citations(root, binding, stats.paths, cfg)
+    outcome = compute(doc, cfg.gates_sha256, citer, (), kit_upgrade_problems=kit_problems)
+    doc["findings"] = outcome.findings
+    doc["verdict"] = outcome.verdict
+    doc["verdict_reasons"] = outcome.reasons
+    doc["warnings"] = outcome.warnings
+    problems = jsonschema_lite.validate(doc, vschema)
+    if problems:
+        return _config_exit(
+            ConfigError("internal error: the computed kit-upgrade verdict is schema-invalid: " + "; ".join(problems[:3])),
+            "verdict record --kit-upgrade",
+        )
+    out = verdict_path(root, binding.patch_id)
+    _write_json(out, doc)
+    _print_outcome(f"patch-id {binding.patch_id}, attested_by kit-manifest", outcome)
+    print(f"  written: {out.relative_to(root).as_posix()}")
+    record_telemetry(root, doc, None)
     return {"PASS": EXIT_PASS, "FAIL": EXIT_FAIL}.get(outcome.verdict, EXIT_INCONCLUSIVE)
 
 
@@ -1023,7 +1156,7 @@ def attestation_launched(repo_root: Path, doc: Dict[str, Any], cfg: VerdictConfi
         raw = path.read_bytes()
         if hashlib.sha256(raw).hexdigest() != digest:
             return {}
-        rec = json.loads(raw.decode("utf-8-sig"))
+        rec = json.loads(raw.decode("utf-8-sig"), parse_constant=findings._reject_constant)
     except (OSError, ValueError):
         return {}
     if not isinstance(rec, dict):
@@ -1062,7 +1195,15 @@ def verify(repo_root: Path, binding: patchid.Binding) -> CheckResult:
     stats = diff_stats(repo_root, binding)
     if not jsonschema_lite.json_equal(doc["diff"], stats.as_json()):
         problems.append("stored diff summary does not match the current diff")
-    tier, tier_reasons = required_tier(stats, cfg)
+    _review_paths, exempt_paths, upgrade_dec_id, kit_problems = effective_review_paths(repo_root, binding, stats.paths)
+    stored_exempt = list(doc.get("exempt_paths") or [])
+    if sorted(stored_exempt) != sorted(exempt_paths):
+        problems.append("stored exempt_paths does not match the current verified kit manifest / D16 approval")
+    expected_dec = upgrade_dec_id if exempt_paths else None
+    if doc.get("kit_upgrade_decision") != expected_dec:
+        problems.append("stored kit_upgrade_decision does not match the active D16 approval")
+    eff_stats = diff_stats(repo_root, binding, exclude_paths=exempt_paths) if exempt_paths else stats
+    tier, tier_reasons = required_tier(eff_stats, cfg)
     if doc["required_tier"] != tier or doc["required_tier_reasons"] != tier_reasons:
         problems.append(f"stored required_tier {doc['required_tier']} does not match the recomputed {tier}")
     if doc["cross_family_required"] != cross_family_required(repo_root):
@@ -1124,80 +1265,33 @@ def verify(repo_root: Path, binding: patchid.Binding) -> CheckResult:
     citer = Citations(repo_root, binding, stats.paths, cfg)
     if "earlier_authors" in doc:  # recompute what was true at record time (R4 at high reads the stored list)
         base_info = doc.get("base") if isinstance(doc.get("base"), dict) else {}
-        stored_full = base_info.get("full_ref")
         ref_str = str(base_info.get("ref") or "").strip()
-        full_ref_ok = True
-        if "full_ref" in base_info and stored_full is not None:
-            if not isinstance(stored_full, str) or not stored_full.startswith("refs/"):
-                problems.append("stored base.full_ref is not a full git ref")
-                full_ref_ok = False
-            elif any(ch in ref_str for ch in "^~:") or bool(patchid._HEX_ID.match(ref_str)):
-                problems.append("stored base.full_ref is invalid for non-symbolic base.ref")
-                full_ref_ok = False
-            elif ref_str == "HEAD":
-                if not stored_full.startswith("refs/heads/"):
-                    problems.append("stored base.full_ref does not match HEAD")
-                    full_ref_ok = False
-            elif "@" in ref_str:
-                live_full = ladder.resolve_symbolic_ref(repo_root, ref_str)
-                if live_full is None or live_full != stored_full:
-                    problems.append("stored base.full_ref cannot be verified for symbolic expression base.ref")
-                    full_ref_ok = False
-            elif ref_str.startswith("refs/"):
-                if stored_full != ref_str:
-                    problems.append("stored base.full_ref does not match base.ref")
-                    full_ref_ok = False
-            else:
-                expected_fulls = (f"refs/heads/{ref_str}", f"refs/remotes/{ref_str}", f"refs/tags/{ref_str}")
-                if stored_full not in expected_fulls:
-                    problems.append("stored base.full_ref does not match base.ref")
-                    full_ref_ok = False
-                else:
-                    live_full = ladder.resolve_symbolic_ref(repo_root, ref_str)
-                    if live_full is not None and live_full != stored_full:
-                        problems.append("stored base.full_ref does not match the current base ref")
-                        full_ref_ok = False
+        if binding.scope == "staged" and ref_str != "HEAD":
+            problems.append("staged verdict must use base.ref 'HEAD'")
         if _version_at_least(str(doc.get("kit_version", "")), (0, 8, 2)):
-            if binding.scope == "staged" or doc.get("scope") == "staged":
-                if ref_str != "HEAD":
-                    problems.append("staged verdict must use base.ref 'HEAD'")
-                effective_scope_ref: Optional[str] = None
-                effective_base_sha: Optional[str] = None
-            else:
-                scope_base_ref = (stored_full if full_ref_ok and isinstance(stored_full, str) else None) or base_info.get("ref")
-                effective_scope_ref = scope_base_ref
-                effective_base_sha = binding.base_sha
-                if ladder.is_same_branch_remote_base(doc["branch"], scope_base_ref, repo_root=repo_root):
-                    if base_info.get("sha") != binding.base_sha:
-                        problems.append("stored base.sha does not match the current base commit")
-                        effective_scope_ref = None
-                    live_sha = patchid._rev(repo_root, f"{scope_base_ref}^{{commit}}") if scope_base_ref else None
-                    covered = (
-                        live_sha is not None
-                        and binding.base_sha is not None
-                        and patchid._is_ancestor(repo_root, binding.base_sha, live_sha)
-                    ) or (
-                        live_sha is None
-                        and ladder.any_remote_covers_base(repo_root, doc["branch"], binding.base_sha)
-                    )
-                    if not covered:
-                        problems.append("stored base ref does not cover the current base commit")
-                        effective_scope_ref = None
             fresh_rounds = earlier_authors(
                 repo_root,
                 doc["branch"],
                 patch,
                 doc["created_at"],
-                base_ref=effective_scope_ref,
-                base_sha=effective_base_sha,
+                base_sha=binding.base_sha,
+                scope=binding.scope,
             )
         else:
             fresh_rounds = earlier_authors(repo_root, doc["branch"], patch, doc["created_at"])
         if not jsonschema_lite.json_equal(fresh_rounds, doc["earlier_authors"]):
             problems.append("stored earlier_authors does not match the branch's earlier verdicts: the verdict is stale or was edited")
+    is_kit_upgrade = doc["verifier"]["attested_by"] == "kit-manifest"
+    upgrade_problems: List[str] = []
+    if is_kit_upgrade:
+        upgrade_problems = list(kit_manifest.verify_installed(repo_root, head_tree=binding.head_tree))
+        _live_dec, live_dec_err = kit_manifest.approved_upgrade_decision(repo_root)
+        if live_dec_err:
+            upgrade_problems.append(live_dec_err)
+        problems.extend(upgrade_problems)
     launched = attestation_launched(repo_root, doc, cfg) if doc["verifier"]["attested_by"] == "vr" else None
-    strength = strength_problems(repo_root, doc, launched)
-    outcome = compute(doc, cfg.gates_sha256, citer, strength)
+    strength = () if is_kit_upgrade else strength_problems(repo_root, doc, launched)
+    outcome = compute(doc, cfg.gates_sha256, citer, strength, kit_upgrade_problems=upgrade_problems)
     recomputed_findings = [(f["id"], f["final"], f["downgrade_reason"]) for f in outcome.findings]
     stored_findings = [(f["id"], f["final"], f["downgrade_reason"]) for f in doc["findings"]]
     if (

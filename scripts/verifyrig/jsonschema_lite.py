@@ -82,9 +82,13 @@ def unsupported_keywords(schema: Any, where: str = "#") -> List[str]:
     return errors
 
 
+def _reject_constant(token: str) -> None:
+    raise ValueError(f"non-standard JSON constant {token!r}")
+
+
 def load_schema(path: Path) -> Dict[str, Any]:
     try:
-        schema = json.loads(Path(path).read_text(encoding="utf-8"))
+        schema = json.loads(Path(path).read_text(encoding="utf-8"), parse_constant=_reject_constant)
     except (OSError, UnicodeDecodeError, ValueError) as exc:
         raise SchemaError(f"cannot read schema {path}: {exc}") from exc
     problems = unsupported_keywords(schema)

@@ -54,6 +54,10 @@ def _strip_comment(text: str, lineno: int) -> str:
     return text.rstrip()
 
 
+def _reject_constant(token: str) -> None:
+    raise ValueError(f"non-standard JSON constant {token!r}")
+
+
 def _scalar(token: str, lineno: int) -> Any:
     token = token.strip()
     if not token:
@@ -62,7 +66,7 @@ def _scalar(token: str, lineno: int) -> Any:
         if len(token) < 2 or token[-1] != '"':
             raise MiniYamlError("unterminated or trailing text after a double-quoted string", lineno)
         try:
-            value = json.loads(token)
+            value = json.loads(token, parse_constant=_reject_constant)
         except ValueError as exc:
             raise MiniYamlError(f"unsupported escape in a double-quoted string ({exc})", lineno) from exc
         if not isinstance(value, str):

@@ -830,13 +830,13 @@ class PrepareAndInstallTests(RepoCase):
         pass_doc = json.loads(
             (self.repo / ".verifyrig" / "verdicts" / f"{clean_pid}.json").read_text(encoding="utf-8")
         )
-        self.assertEqual(pass_doc["base"]["full_ref"], "refs/remotes/origin/main")
+        self.assertNotIn("full_ref", pass_doc["base"])
         b_renamed = patchid.compute(self.repo, base=sha_main)[0]
         res_renamed = verdict.verify(self.repo, b_renamed)
         self.assertTrue(res_renamed.ok, res_renamed.problems)
         self.assertEqual(res_renamed.problems, [])
 
-        # 8. PASS verdict on trunk against deleted local slash branch (release/main) stays valid via base.full_ref.
+        # 8. PASS verdict on trunk against deleted local slash branch (release/main) stays valid via topology.
         self.git("checkout", "-q", "-b", "release/main", "upstream/main")
         rel_sha = self.git("rev-parse", "release/main")
         self.git("checkout", "-q", "main")
@@ -867,7 +867,7 @@ class PrepareAndInstallTests(RepoCase):
         rel_doc = json.loads(
             (self.repo / ".verifyrig" / "verdicts" / f"{rel_pass_pid}.json").read_text(encoding="utf-8")
         )
-        self.assertEqual(rel_doc["base"]["full_ref"], "refs/heads/release/main")
+        self.assertNotIn("full_ref", rel_doc["base"])
         self.assertTrue(len(rel_doc["earlier_authors"]) >= 1)
         self.git("branch", "-D", "release/main")
         self.assertFalse(ladder.is_same_branch_remote_base("main", "release/main", repo_root=self.repo))
@@ -897,7 +897,7 @@ class PrepareAndInstallTests(RepoCase):
         )
         self.assertEqual(r1.returncode, 1, self.out_text(r1))
 
-        # F1: Forge base.full_ref on non-symbolic rev syntax (HEAD~1) and spoof base.ref as origin/main.
+        # F1: Injecting unknown base.full_ref or spoofing base.ref as origin/main on HEAD~1 must fail closed.
         self.write("src/rate.py", b"def rate(x):\n    return round(x, 2)\n")
         self.commit("commit 2 ahead of origin/main")
         h1_binding = patchid.compute(self.repo, base="HEAD~1")[0]
@@ -920,18 +920,17 @@ class PrepareAndInstallTests(RepoCase):
         h1_path.write_text(json.dumps(h1_tampered, indent=2), encoding="utf-8")
         res_h1 = verdict.verify(self.repo, h1_binding)
         self.assertFalse(res_h1.ok)
-        self.assertIn("non-symbolic base.ref", " ".join(res_h1.problems))
+        self.assertIn("full_ref", " ".join(res_h1.problems))
 
         h1_spoofed = json.loads(json.dumps(h1_orig))
         h1_spoofed["base"]["ref"] = "origin/main"
-        h1_spoofed["base"]["full_ref"] = "refs/remotes/origin/main"
         h1_spoofed["earlier_authors"] = []
         h1_spoofed["verdict"] = "PASS"
         h1_spoofed["verdict_reasons"] = []
         h1_path.write_text(json.dumps(h1_spoofed, indent=2), encoding="utf-8")
         res_spoof = verdict.verify(self.repo, h1_binding)
         self.assertFalse(res_spoof.ok)
-        self.assertIn("does not cover the current base commit", " ".join(res_spoof.problems))
+        self.assertIn("earlier_authors", " ".join(res_spoof.problems))
         h1_path.unlink()  # remove tampered F1 verdict so subsequent F2/staged checks see clean Round 1 FAIL history
 
         # F2: Tamper base.sha to zeros to drop prior FAIL in same push cycle against origin/main.
@@ -953,26 +952,19 @@ class PrepareAndInstallTests(RepoCase):
         om_path.write_text(json.dumps(om_doc, indent=2), encoding="utf-8")
         res_om = verdict.verify(self.repo, om_binding)
         self.assertFalse(res_om.ok)
-        self.assertIn("stored base.sha does not match the current base commit", res_om.problems)
         self.assertIn("earlier_authors", " ".join(res_om.problems))
         om_path.unlink()
 
-        # F1 (re-audit): Forged nonexistent remote ref (refs/remotes/ghost/main) must fail closed even with live_sha=None.
-        for with_full in (False, True):
-            ghost_doc = json.loads(json.dumps(h1_orig))
-            ghost_doc["base"]["ref"] = "refs/remotes/ghost/main"
-            if with_full:
-                ghost_doc["base"]["full_ref"] = "refs/remotes/ghost/main"
-            else:
-                ghost_doc["base"].pop("full_ref", None)
-            ghost_doc["earlier_authors"] = []
-            ghost_doc["verdict"] = "PASS"
-            ghost_doc["verdict_reasons"] = []
-            h1_path.write_text(json.dumps(ghost_doc, indent=2), encoding="utf-8")
-            res_ghost = verdict.verify(self.repo, h1_binding)
-            self.assertFalse(res_ghost.ok, f"with_full={with_full}")
-            self.assertIn("does not cover the current base commit", " ".join(res_ghost.problems))
-            self.assertIn("earlier_authors", " ".join(res_ghost.problems))
+        # F1 (re-audit): Forged nonexistent remote ref (refs/remotes/ghost/main) must fail closed.
+        ghost_doc = json.loads(json.dumps(h1_orig))
+        ghost_doc["base"]["ref"] = "refs/remotes/ghost/main"
+        ghost_doc["earlier_authors"] = []
+        ghost_doc["verdict"] = "PASS"
+        ghost_doc["verdict_reasons"] = []
+        h1_path.write_text(json.dumps(ghost_doc, indent=2), encoding="utf-8")
+        res_ghost = verdict.verify(self.repo, h1_binding)
+        self.assertFalse(res_ghost.ok)
+        self.assertIn("earlier_authors", " ".join(res_ghost.problems))
         h1_path.unlink()
 
         # F2 (re-audit): Staged verdict must reject remote base scoping and require base.ref == 'HEAD'.
@@ -989,7 +981,6 @@ class PrepareAndInstallTests(RepoCase):
         st_doc = json.loads(st_path.read_text(encoding="utf-8"))
         self.assertTrue(len(st_doc["earlier_authors"]) >= 1)
         st_doc["base"]["ref"] = "origin/main"
-        st_doc["base"]["full_ref"] = "refs/remotes/origin/main"
         st_doc["earlier_authors"] = []
         st_doc["verdict"] = "PASS"
         st_doc["verdict_reasons"] = []
@@ -998,6 +989,93 @@ class PrepareAndInstallTests(RepoCase):
         self.assertFalse(res_st.ok)
         self.assertIn("staged verdict must use base.ref 'HEAD'", " ".join(res_st.problems))
         self.assertIn("earlier_authors", " ".join(res_st.problems))
+
+    def test_valid_git_ref_spellings_and_unpushed_trunk_fail_retention_r11(self) -> None:
+        from verifyrig import ladder
+
+        remote = self.root / "origin_r11.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True, capture_output=True)
+        self.git("checkout", "-q", "main")
+        self.write(".verifyrig/.gitignore", b"run/\nverdicts/\ntelemetry/\n")
+        self.commit("ignore local verifyrig state")
+        self.git("remote", "add", "origin", str(remote))
+        self.git("push", "-q", "-u", "origin", "main")
+        self.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+        self.git("tag", "v1")
+        c0_sha = self.git("rev-parse", "origin/main")
+
+        # F7: Both short and full remote HEAD symref resolve consistently.
+        self.assertTrue(ladder.is_same_branch_remote_base("main", "origin/HEAD", repo_root=self.repo))
+        self.assertTrue(ladder.is_same_branch_remote_base("main", "refs/remotes/origin/HEAD", repo_root=self.repo))
+
+        # F1: All 6 valid git ref spellings record and verify cleanly without false rejection.
+        self.write("src/r11.py", b"def r11():\n    return 1\n")
+        self.commit("r11 c1")
+        for ref in ("origin/HEAD", "refs/remotes/origin/HEAD", "remotes/origin/main", "origin", "tags/v1"):
+            b = patchid.compute(self.repo, base=ref)[0]
+            self.gate("--base", ref)
+            rec = self.record(self.findings_file([], paths=["src/r11.py"], patch=b.patch_id), "--base", ref)
+            self.assertEqual(rec.returncode, 0, f"ref={ref}: {self.out_text(rec)}")
+            res = verdict.verify(self.repo, b)
+            self.assertTrue(res.ok, f"ref={ref}: {res.problems}")
+            self.assertEqual(res.problems, [])
+            (self.repo / ".verifyrig" / "verdicts" / f"{b.patch_id}.json").unlink()
+
+        self.git("checkout", "-q", "-b", "feat/heads-ref")
+        self.write("src/r11_feat.py", b"def feat():\n    return 1\n")
+        self.commit("feat on main")
+        b_heads = patchid.compute(self.repo, base="heads/main")[0]
+        self.gate("--base", "heads/main")
+        rec_heads = self.record(self.findings_file([], paths=["src/r11_feat.py"], patch=b_heads.patch_id), "--base", "heads/main")
+        self.assertEqual(rec_heads.returncode, 0, self.out_text(rec_heads))
+        res_heads = verdict.verify(self.repo, b_heads)
+        self.assertTrue(res_heads.ok, res_heads.problems)
+        self.git("checkout", "-q", "main")
+        self.git("branch", "-D", "feat/heads-ref")
+
+        # F3: Unpushed C0 -> C1 -> C2 on main must retain FAIL rounds recorded at C1 (both range and --staged).
+        self.git("push", "-q", "origin", "main")
+        c0_b = self.git("rev-parse", "origin/main")
+        self.write("src/f3.py", b"def f3():\n    return 1\n")
+        self.commit("f3 c1")
+        # Record a --staged FAIL on top of C1 (prior base == C1, unpushed descendant of C0).
+        self.write("src/f3.py", b"def f3():\n    return 2\n")
+        self.git("add", "src/f3.py")
+        b_st = patchid.compute(self.repo, staged=True)[0]
+        self.gate("--staged")
+        fail_st = self.record(
+            self.findings_file([_finding(status="CONFIRMED", path="src/f3.py", line=2)], paths=["src/f3.py"], patch=b_st.patch_id),
+            "--staged",
+        )
+        self.assertEqual(fail_st.returncode, 1, self.out_text(fail_st))
+        self.commit("f3 c2")
+        b_c2 = patchid.compute(self.repo, base="origin/main")[0]
+        self.assertEqual(b_c2.base_sha, c0_b)
+        ea_unpushed = verdict.earlier_authors(
+            self.repo, "main", b_c2.patch_id, base_ref="origin/main", base_sha=c0_b, scope="range"
+        )
+        self.assertEqual(len(ea_unpushed), 1, "staged FAIL on unpushed C1 must be retained when verifying C0..C2")
+        self.assertEqual(
+            ladder.failed_rounds_before(self.repo, "main", b_c2.patch_id, base_ref="origin/main", base_sha=c0_b, scope="range"),
+            1,
+        )
+
+        # Once C2 is pushed to origin/main, C1 is now strictly behind origin/main -> fresh C3 starts at 0 failed rounds.
+        self.git("push", "-q", "origin", "main")
+        c2_sha = self.git("rev-parse", "origin/main")
+        self.write("src/f3.py", b"def f3():\n    return 3\n")
+        self.commit("f3 c3")
+        b_c3 = patchid.compute(self.repo, base="origin/main")[0]
+        self.assertEqual(b_c3.base_sha, c2_sha)
+        self.assertEqual(
+            verdict.earlier_authors(self.repo, "main", b_c3.patch_id, base_ref="origin/main", base_sha=c2_sha, scope="range"),
+            [],
+        )
+        self.assertEqual(
+            ladder.failed_rounds_before(self.repo, "main", b_c3.patch_id, base_ref="origin/main", base_sha=c2_sha, scope="range"),
+            0,
+        )
+        self.assertNotEqual(c0_sha, c2_sha)
 
 
 if __name__ == "__main__":

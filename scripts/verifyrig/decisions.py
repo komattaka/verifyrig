@@ -89,7 +89,7 @@ class Store:
 
 def canonical(obj: Any) -> str:
     """The one serialisation a stored line must equal (sorted keys, no spaces, ASCII)."""
-    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
 
 
 def compute_id(record: Dict[str, Any]) -> str:
@@ -598,7 +598,7 @@ def _cmd_add(root: Path, cwd: Path, args: Any) -> int:
 def _cmd_list(store: Store, args: Any, now: datetime) -> int:
     state = statuses(store.records, now)
     if args.json:
-        print(json.dumps([dict(r, status=state[r["id"]]) for r in store.records], indent=2, sort_keys=True))
+        print(json.dumps([dict(r, status=state[r["id"]]) for r in store.records], indent=2, sort_keys=True, allow_nan=False))
         return EXIT_PASS
     if not store.records:
         print("(no decisions)")
@@ -623,7 +623,7 @@ def _cmd_show(store: Store, args: Any, now: datetime) -> int:
     rec = _find(store, args.id)
     state = statuses(store.records, now)[rec["id"]]
     if args.json:
-        print(json.dumps(dict(rec, status=state), indent=2, sort_keys=True))
+        print(json.dumps(dict(rec, status=state), indent=2, sort_keys=True, allow_nan=False))
         return EXIT_PASS
     print(f"id: {rec['id']}")
     print(f"status: {state}")
@@ -661,7 +661,7 @@ def run(cwd: Path, args: Any) -> int:
             return EXIT_PASS
         if args.decision_command == "active":
             if args.json:
-                print(json.dumps(active_json(store.records, now), indent=2, sort_keys=True))
+                print(json.dumps(active_json(store.records, now), indent=2, sort_keys=True, allow_nan=False))
             else:
                 sys.stdout.write(render_active(store.records, now))
             return EXIT_PASS

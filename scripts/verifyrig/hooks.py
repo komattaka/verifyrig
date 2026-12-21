@@ -726,13 +726,33 @@ def _ci_verdict_check(root: Path, base: Optional[str]) -> int:
     return EXIT_INCONCLUSIVE
 
 
-def ci(cwd: Path, base: Optional[str] = None) -> int:
-    """`vr ci --base REF`: full gate, plus the committed-verdict check; 0 only if both pass."""
+def ci(cwd: Path, base: Optional[str] = None, kit_manifest_path: Optional[str] = None) -> int:
+    """`vr ci --base REF [--kit-manifest FILE]`: full gate, optional kit manifest check, plus committed verdict check."""
     try:
         root = patchid.repo_toplevel(cwd)
         cfg = verdict.load_config(root)
     except (patchid.PatchIdError, verdict.ConfigError) as exc:
         return _config_exit("ci", exc)
+    km_rc: Optional[int] = None
+    if kit_manifest_path is not None:
+        from . import kit_manifest
+
+        mpath = Path(kit_manifest_path)
+        if not mpath.is_absolute():
+            mpath = Path(cwd) / mpath
+        try:
+            m_problems = kit_manifest.verify_installed(root, manifest_path=mpath)
+        except kit_manifest.ManifestError as exc:
+            _config_exit("ci", exc)
+            return EXIT_CONFIG
+        if m_problems:
+            print(f"kit manifest: INCONCLUSIVE ({len(m_problems)} problem(s) against {mpath}):")
+            for p in m_problems:
+                print(f"  - {p}")
+            km_rc = EXIT_INCONCLUSIVE
+        else:
+            print(f"kit manifest: PASS (verified against {mpath})")
+            km_rc = EXIT_PASS
     v_rc: Optional[int] = None
     if cfg.storage == "committed":
         # Checked before the gate re-runs, so it judges the committed evidence as committed.
@@ -743,6 +763,8 @@ def ci(cwd: Path, base: Optional[str] = None) -> int:
             v_rc = EXIT_INCONCLUSIVE
     g_rc = gates.run_gate(root, "full", base=base)
     rc = g_rc if v_rc is None else worse(g_rc, v_rc)
+    if km_rc is not None:
+        rc = worse(rc, km_rc)
     gate_word = {EXIT_PASS: "PASS", EXIT_FAIL: "FAIL", EXIT_INCONCLUSIVE: "INCONCLUSIVE"}.get(g_rc, "config error")
     if v_rc is None:
         print(

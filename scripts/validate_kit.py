@@ -21,6 +21,7 @@ Verifies:
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import py_compile
 import re
@@ -32,6 +33,9 @@ REQUIRED_ROLES = ("reasoning", "execution", "researcher", "verifier")
 REQUIRED_PRINCIPLES = ("escalation-ladder", "native-orchestrator-first", "independent-verifier")
 REQUIRED_TEMPLATES = ("brief.md", "verifier-brief.md")
 REQUIRED_SKILLS = ("promote-feedback",)
+OPTIONAL_INSTALL_SCRIPTS = frozenset(
+    ("scripts/run_replay.py", "scripts/replay_report.py", "scripts/sync_models.py")
+)
 BLANKET_DELEGATION = re.compile(
     r"\b(?:always|must|should|never)\s+(?:delegate|spawn|fan[- ]?out)\b|\bdelegate\s+(?:all|every|everything)\b"
     r"|\bspawn\s+(?:a\s+|an\s+)?(?:sub-?)?agents?\s+for\s+(?:every|each|all)\b",
@@ -97,6 +101,7 @@ def check_orphan_skills(kit_root: Path) -> list[str]:
 
 def check_script_references(kit_root: Path) -> list[str]:
     errors: list[str] = []
+    is_installed_dir = not (kit_root / "templates" / "install_into_repo.py").is_file()
     for folder in ("skills", "playbooks"):
         base = kit_root / folder
         if not base.is_dir():
@@ -112,6 +117,8 @@ def check_script_references(kit_root: Path) -> list[str]:
                     continue
                 seen.add(rel_path)
                 if not (kit_root / rel_path).is_file():
+                    if is_installed_dir and rel_path in OPTIONAL_INSTALL_SCRIPTS:
+                        continue
                     errors.append(
                         f"Missing referenced script in {md_file.relative_to(kit_root)}: '{rel_path}' does not exist"
                     )
@@ -447,6 +454,155 @@ def check_adapters(kit_root: Path) -> list[str]:
     return errors
 
 
+def _func_checks_http_schemes(func_node: ast.AST) -> bool:
+    """True when the enclosing function references both 'http' and 'https' string constants."""
+    seen: set[str] = set()
+    for node in ast.walk(func_node):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            val = node.value.lower()
+            if val in ("http", "https"):
+                seen.add(val)
+    return seen == {"http", "https"}
+
+
+def check_python_hygiene(kit_root: Path) -> list[str]:
+    """Static AST hygiene scan over scripts/:
+    1. Any ``urlopen(...)`` in ``scripts/`` must sit in a function validating ``http``/``https`` schemes.
+    2. In ``scripts/verifyrig/*.py``, ``scripts/vr.py`` and ``scripts/sync_models.py``, every
+       ``json.loads(...)`` must pass ``parse_constant=`` and every ``json.dumps(...)`` must pass
+       ``allow_nan=False`` (unless explicitly exempted with a line comment).
+    """
+    errors: list[str] = []
+    scripts_dir = kit_root / "scripts"
+    if not scripts_dir.is_dir():
+        return errors
+    for py_path in sorted(scripts_dir.rglob("*.py")):
+        rel = py_path.relative_to(kit_root).as_posix()
+        try:
+            source = py_path.read_text(encoding="utf-8")
+            tree = ast.parse(source, filename=rel)
+        except (OSError, SyntaxError, UnicodeDecodeError):
+            continue  # check_python_compile already reports syntax / read failures
+        lines = source.splitlines()
+        strict_json = (
+            rel.startswith("scripts/verifyrig/")
+            or rel in ("scripts/vr.py", "scripts/sync_models.py")
+        )
+
+        # Map each node to its nearest enclosing function (if any) for urlopen scheme validation.
+        enclosing: dict[int, ast.AST | None] = {}
+
+        def _walk(node: ast.AST, func: ast.AST | None) -> None:
+            enclosing[id(node)] = func
+            next_func = node if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) else func
+            for child in ast.iter_child_nodes(node):
+                _walk(child, next_func)
+
+        _walk(tree, None)
+
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            lineno = getattr(node, "lineno", 0)
+            line_text = lines[lineno - 1] if 1 <= lineno <= len(lines) else ""
+            func = node.func
+            is_urlopen = (
+                (isinstance(func, ast.Attribute) and func.attr == "urlopen")
+                or (isinstance(func, ast.Name) and func.id == "urlopen")
+            )
+            if is_urlopen and "verifyrig: allow-urlopen" not in line_text:
+                enc = enclosing.get(id(node))
+                if enc is None or not _func_checks_http_schemes(enc):
+                    errors.append(
+                        f"{rel}:{lineno}: urlopen() must live in a function validating http/https URL schemes"
+                    )
+            if not strict_json:
+                continue
+            if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and func.value.id == "json":
+                if func.attr == "loads" and "verifyrig: allow-json-constants" not in line_text:
+                    if not any(kw.arg == "parse_constant" for kw in node.keywords):
+                        errors.append(
+                            f"{rel}:{lineno}: json.loads() must pass parse_constant= to reject NaN/Infinity"
+                        )
+                elif func.attr == "dumps" and "verifyrig: allow-nan" not in line_text:
+                    allow_nan_false = any(
+                        kw.arg == "allow_nan"
+                        and isinstance(kw.value, ast.Constant)
+                        and kw.value.value is False
+                        for kw in node.keywords
+                    )
+                    if not allow_nan_false:
+                        errors.append(
+                            f"{rel}:{lineno}: json.dumps() must pass allow_nan=False for RFC 8259 compliance"
+                        )
+    return errors
+
+
+def _read_manifest_constants(manifest_path: Path) -> dict[str, object]:
+    tree = ast.parse(manifest_path.read_text(encoding="utf-8"), filename=str(manifest_path))
+    wanted = {"CORE_FILES", "KIT_FILES_SHA256", "CORE_TREE_SHA256", "KIT_TREE_SHA256"}
+    out: dict[str, object] = {}
+    for node in tree.body:
+        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id in wanted and node.value is not None:
+            out[node.target.id] = ast.literal_eval(node.value)
+        elif isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name) and node.targets[0].id in wanted:
+            out[node.targets[0].id] = ast.literal_eval(node.value)
+    return out
+
+
+def check_kit_manifest(kit_root: Path) -> list[str]:
+    """Verify ``scripts/verifyrig/kit_manifest.py`` matches all managed files (design v0.9)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from verifyrig import kit_manifest
+
+    manifest_file = kit_root / "scripts" / "verifyrig" / "kit_manifest.py"
+    if not manifest_file.is_file():
+        return ["scripts/verifyrig/kit_manifest.py is missing"]
+    try:
+        recorded = _read_manifest_constants(manifest_file)
+    except (OSError, SyntaxError, ValueError, UnicodeDecodeError) as exc:
+        return [f"scripts/verifyrig/kit_manifest.py is unreadable: {exc}"]
+
+    rec_files = recorded.get("KIT_FILES_SHA256")
+    rec_core = recorded.get("CORE_FILES")
+    rec_core_sha = recorded.get("CORE_TREE_SHA256")
+    rec_kit_sha = recorded.get("KIT_TREE_SHA256")
+    if not isinstance(rec_files, dict) or not isinstance(rec_core, tuple):
+        return ["scripts/verifyrig/kit_manifest.py is missing CORE_FILES or KIT_FILES_SHA256"]
+
+    is_source_kit = (kit_root / "templates" / "install_into_repo.py").is_file()
+    computed = kit_manifest.compute_kit_manifest(kit_root)
+    errors: list[str] = []
+    if is_source_kit:
+        if rec_core != computed["core_files"]:
+            errors.append("kit_manifest.py CORE_FILES differs from kit tree; run `python scripts/validate_kit.py --update-manifest`")
+        if rec_files != computed["files"]:
+            changed = sorted(
+                k for k in set(rec_files) | set(computed["files"]) if rec_files.get(k) != computed["files"].get(k)
+            )
+            shown = ", ".join(changed[:5]) + (" ..." if len(changed) > 5 else "")
+            errors.append(
+                f"kit_manifest.py KIT_FILES_SHA256 differs from kit tree ({shown}); "
+                "run `python scripts/validate_kit.py --update-manifest`"
+            )
+        if rec_core_sha != computed["core_tree_sha256"] or rec_kit_sha != computed["kit_tree_sha256"]:
+            errors.append(
+                "kit_manifest.py tree digests differ from kit tree; run `python scripts/validate_kit.py --update-manifest`"
+            )
+        return errors
+
+    # Installed `.verifyrig/` copy: every core file must exist and every installed managed file must match.
+    for rel in rec_core:
+        if rel not in computed["files"]:
+            errors.append(f"installed kit missing core file: {rel}")
+    for rel, actual in sorted(computed["files"].items()):
+        if rel not in rec_files:
+            errors.append(f"installed kit has unexpected managed file: {rel}")
+        elif rec_files[rel] != actual:
+            errors.append(f"installed kit hash mismatch: {rel}")
+    return errors
+
+
 def validate_kit(kit_root: Path) -> tuple[bool, list[str]]:
     errors: list[str] = []
     errors.extend(check_router_budget(kit_root))
@@ -459,8 +615,10 @@ def validate_kit(kit_root: Path) -> tuple[bool, list[str]]:
     errors.extend(check_no_hardcoded_models(kit_root))
     errors.extend(check_frontmatter_schemas(kit_root))
     errors.extend(check_python_compile(kit_root))
+    errors.extend(check_python_hygiene(kit_root))
     errors.extend(check_schemas(kit_root))
     errors.extend(check_adapters(kit_root))
+    errors.extend(check_kit_manifest(kit_root))
     return len(errors) == 0, errors
 
 
@@ -472,9 +630,21 @@ def main(argv: list[str] | None = None) -> int:
         default=Path(__file__).resolve().parent.parent,
         help="Path to verifyrig root directory",
     )
+    parser.add_argument(
+        "--update-manifest",
+        action="store_true",
+        help="Regenerate scripts/verifyrig/kit_manifest.py before running validation",
+    )
     args = parser.parse_args(argv)
 
     root = args.kit_root.resolve()
+    if args.update_manifest:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from verifyrig import kit_manifest
+
+        changed = kit_manifest.update_manifest_file(root)
+        status = "updated" if changed else "already up to date"
+        print(f"[manifest] scripts/verifyrig/kit_manifest.py {status}")
     ok, errors = validate_kit(root)
     if ok:
         print(f"[PASS] verifyrig integrity verified cleanly at {root}")

@@ -790,14 +790,26 @@ def _which_without_parent_curdir(prog: str, path_val: str | None, cwd: Path) -> 
     if not effective_path:
         return None
     cwd_str = os.path.abspath(os.fspath(cwd))
+    cwd_drive = ntpath.splitdrive(cwd_str)[0]
     for raw_entry in effective_path.split(os.pathsep):
         entry = raw_entry.strip().strip('"')
         if not entry:
             continue
+        drive, tail = ntpath.splitdrive(entry)
         if entry in (".", os.curdir):
             candidate_path = ntpath.join(cwd_str, prog) if os.name == "nt" else f"{cwd_str.rstrip('/')}/{prog}"
-        elif ntpath.isabs(entry) or ntpath.splitdrive(entry)[0]:
-            candidate_path = ntpath.join(entry, prog)
+        elif ntpath.isabs(entry):
+            if drive:
+                candidate_path = ntpath.join(entry, prog)
+            elif cwd_drive:
+                candidate_path = ntpath.join(cwd_drive + entry, prog)
+            else:
+                candidate_path = ntpath.join(entry, prog)
+        elif drive:
+            if cwd_drive and drive.upper() == cwd_drive.upper():
+                candidate_path = ntpath.join(cwd_str, tail, prog) if tail else ntpath.join(cwd_str, prog)
+            else:
+                continue  # never inherit another drive's parent current directory
         elif entry.startswith("/"):
             candidate_path = f"{entry.rstrip('/')}/{prog}"
         else:
@@ -832,8 +844,15 @@ def _run_agent_cmd(
             if "/" in prog or "\\" in prog:
                 cand = Path(prog)
                 is_abs = cand.is_absolute() or ntpath.isabs(prog)
-                if not is_abs and not ntpath.splitdrive(prog)[0]:
-                    cand = cwd.resolve() / cand
+                prog_drive, prog_tail = ntpath.splitdrive(prog)
+                if not is_abs:
+                    if not prog_drive:
+                        cand = cwd.resolve() / cand
+                    else:
+                        cwd_resolved = cwd.resolve()
+                        cwd_drive = ntpath.splitdrive(os.fspath(cwd_resolved))[0]
+                        if cwd_drive and prog_drive.upper() == cwd_drive.upper():
+                            cand = cwd_resolved / prog_tail
                 if cand.is_file() and ntpath.splitext(str(cand))[1].lower() in _WIN_DIRECT_EXEC_EXTS:
                     exe = str(cand)
                 else:
@@ -866,20 +885,25 @@ def _run_agent_cmd(
                             "unsafe Windows cmd.exe metacharacter in substituted argument for .cmd/.bat shim; "
                             "use stdin or an executable (.exe) instead"
                         )
-                    cmdline = " ".join(_quote_shell_arg(tok) for tok in (exe, *cmd_expanded[1:]))
-                    comspec = _env_get_ci(env, "COMSPEC") or os.environ.get("COMSPEC") or "cmd.exe"
-                    comspec_q = _quote_shell_arg(comspec)
-                    try:
-                        return _run_exec(
-                            f'{comspec_q} /d /s /c "{cmdline}"',
-                            cwd,
-                            env,
-                            shell=False,
-                            input_text=task_text,
-                            timeout=timeout,
-                        )
-                    except OSError as exc:
-                        raise ValueError(f"failed to execute {exe!r}: {exc}") from exc
+                    if any(_WIN_CMD_UNSAFE_RE.search(tok) for tok in (exe, *cmd_expanded[1:])):
+                        # Static arguments (e.g. quoted JSON --settings) already carry shell quoting;
+                        # substituted values above are safe, so delegate to _render_agent_cmd + _run_shell.
+                        pass
+                    else:
+                        cmdline = " ".join(_quote_shell_arg(tok) for tok in (exe, *cmd_expanded[1:]))
+                        comspec = _env_get_ci(env, "COMSPEC") or os.environ.get("COMSPEC") or "cmd.exe"
+                        comspec_q = _quote_shell_arg(comspec)
+                        try:
+                            return _run_exec(
+                                f'{comspec_q} /d /s /c "{cmdline}"',
+                                cwd,
+                                env,
+                                shell=False,
+                                input_text=task_text,
+                                timeout=timeout,
+                            )
+                        except OSError as exc:
+                            raise ValueError(f"failed to execute {exe!r}: {exc}") from exc
                 else:
                     try:
                         return _run_exec(
