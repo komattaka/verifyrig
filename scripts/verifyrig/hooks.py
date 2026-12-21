@@ -758,10 +758,10 @@ def ci(cwd: Path, base: Optional[str] = None, kit_manifest_path: Optional[str] =
             print(f"kit manifest: INCONCLUSIVE ({len(m_problems)} problem(s) against {mpath}):")
             for p in m_problems:
                 print(f"  - {p}")
-            km_rc = EXIT_INCONCLUSIVE
-        else:
-            print(f"kit manifest: PASS (verified against {mpath})")
-            km_rc = EXIT_PASS
+            print("vr ci: aborted -- kit manifest verification failed")
+            return EXIT_INCONCLUSIVE
+        print(f"kit manifest: PASS (verified against {mpath})")
+        km_rc = EXIT_PASS
     v_rc: Optional[int] = None
     if cfg.storage == "committed":
         # Checked before the gate re-runs, so it judges the committed evidence as committed.

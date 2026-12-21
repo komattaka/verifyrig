@@ -393,7 +393,7 @@ class KitManifestTests(unittest.TestCase):
         self.git("rm", "--cached", "-q", ".verifyrig/scripts/argparse.pyc")
         fake_pyc.unlink()
 
-        # F2: Backdoor .py or orphan .pyc inside __pycache__/ must fail; legitimate source-matched .pyc passes disk check only.
+        # F2 / R5-F1: Backdoor .py, orphan .pyc, and even source-matched .pyc / __pycache__ on disk MUST fail closed.
         pycache = self.repo / ".verifyrig" / "scripts" / "verifyrig" / "__pycache__"
         pycache.mkdir(parents=True, exist_ok=True)
         legit_pyc = pycache / "verdict.cpython-314.pyc"
@@ -402,7 +402,9 @@ class KitManifestTests(unittest.TestCase):
             cfile=str(legit_pyc),
             doraise=True,
         )
-        self.assertEqual(kit_manifest.verify_installed(self.repo), [])
+        probs_disk_pyc = kit_manifest.verify_installed(self.repo)
+        self.assertTrue(probs_disk_pyc, "disk __pycache__/.pyc must be rejected fail-closed")
+        self.assertTrue(any("__pycache__" in p for p in probs_disk_pyc), probs_disk_pyc)
         # Committing even a legit .pyc into git head_tree MUST fail closed.
         self.git("add", "-f", ".verifyrig/scripts/verifyrig/__pycache__/verdict.cpython-314.pyc")
         tree_with_pyc = self.git("write-tree")
@@ -416,6 +418,8 @@ class KitManifestTests(unittest.TestCase):
             probs = kit_manifest.verify_installed(self.repo)
             self.assertTrue(any(bad_name in p for p in probs), f"expected {bad_name} rejected: {probs}")
             bad_file.unlink()
+        pycache.rmdir()
+        self.assertEqual(kit_manifest.verify_installed(self.repo), [])
 
         # F6: Gitlink (mode 160000 commit) inside managed tree must fail closed.
         head_sha = self.git("rev-parse", "HEAD")
@@ -748,37 +752,141 @@ class KitManifestTests(unittest.TestCase):
         orphan_pyc.unlink()
         scripts_pycache.rmdir()
 
-        # PEP 552 checks against installed verdict.py.
-        v_src = self.repo / ".verifyrig" / "scripts" / "verifyrig" / "verdict.py"
-        v_pycache = v_src.parent / "__pycache__"
-        v_pycache.mkdir(parents=True, exist_ok=True)
-        v_pyc = v_pycache / f"verdict.{tag}.pyc"
+        # R5-F1: Untracked trojan gates.<tag>.pyc (bitfield=0 timestamp-matched, bitfield=3 grafted hash,
+        # and 16 zero bytes + trailing garbage) must ALL be rejected and abort repo-local vr ci --kit-manifest.
+        g_src = self.repo / ".verifyrig" / "scripts" / "verifyrig" / "gates.py"
+        g_pycache = g_src.parent / "__pycache__"
+        g_pycache.mkdir(parents=True, exist_ok=True)
+        g_pyc = g_pycache / f"gates.{tag}.pyc"
+        g_stat = g_src.stat()
+        g_hash = importlib.util.source_hash(g_src.read_bytes())
 
-        # (a) Untracked UNCHECKED_HASH .pyc -> rejected.
+        # (a) TIMESTAMP (bitfield=0) trojan with mtime/size matching gates.py.
         py_compile.compile(
-            str(v_src),
-            cfile=str(v_pyc),
+            str(trojan_src),
+            cfile=str(g_pyc),
             doraise=True,
-            invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH,
+            invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP,
         )
-        self.assertTrue(kit_manifest.verify_installed(self.repo))
+        raw_ts = bytearray(g_pyc.read_bytes())
+        raw_ts[8:12] = int(g_stat.st_mtime).to_bytes(4, "little", signed=False)
+        raw_ts[12:16] = (g_stat.st_size & 0xFFFFFFFF).to_bytes(4, "little", signed=False)
+        g_pyc.write_bytes(bytes(raw_ts))
 
-        # (b) Valid CHECKED_HASH .pyc matching verdict.py bytes -> accepted on disk.
+        # (b) CHECKED_HASH (bitfield=3) trojan with grafted source_hash(gates.py).
         py_compile.compile(
-            str(v_src),
-            cfile=str(v_pyc),
+            str(trojan_src),
+            cfile=str(g_pyc),
             doraise=True,
             invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH,
         )
+        raw_ch = bytearray(g_pyc.read_bytes())
+        raw_ch[8:16] = g_hash
+        ch_bytes = bytes(raw_ch)
+
+        variants = (
+            ("timestamp-bitfield-0", bytes(raw_ts)),
+            ("checked-hash-grafted-bitfield-3", ch_bytes),
+            ("zero-header-garbage", b"\x00" * 16 + b"garbage"),
+        )
+        for label, blob in variants:
+            g_pyc.write_bytes(blob)
+            self.assertTrue(kit_manifest.verify_installed(self.repo), f"{label} must fail verify_installed")
+            kv_bad = self.vr("kit", "verify")
+            self.assertEqual(kv_bad.returncode, 2, f"{label}: {self.out_text(kv_bad)}")
+            ci_bad = self.vr("ci", "--base", base_sha, "--kit-manifest", str(ext_manifest))
+            self.assertEqual(ci_bad.returncode, 2, f"{label}: {self.out_text(ci_bad)}")
+            self.assertIn("kit manifest: INCONCLUSIVE", self.out_text(ci_bad), label)
+            self.assertIn("aborted", self.out_text(ci_bad), label)
+
+        g_pyc.unlink()
+        g_pycache.rmdir()
         self.assertEqual(kit_manifest.verify_installed(self.repo), [])
 
-        # (c) Tampered CHECKED_HASH digest -> rejected.
-        raw_pyc = bytearray(v_pyc.read_bytes())
-        expected_hash = importlib.util.source_hash(v_src.read_bytes())
-        self.assertEqual(bytes(raw_pyc[8:16]), expected_hash)
-        raw_pyc[8] ^= 0xFF
-        v_pyc.write_bytes(bytes(raw_pyc))
-        self.assertTrue(kit_manifest.verify_installed(self.repo))
+        # Without PYTHONDONTWRITEBYTECODE, kit CLI entrypoints must NOT create __pycache__ inside .verifyrig/.
+        env_no_guard = {k: v for k, v in self.env.items() if k != "PYTHONDONTWRITEBYTECODE"}
+        vr_py = self.repo / ".verifyrig" / "scripts" / "vr.py"
+        kv_clean = subprocess.run(
+            [sys.executable, str(vr_py), "kit", "verify"],
+            cwd=self.repo,
+            env=env_no_guard,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(kv_clean.returncode, 0, self.out_text(kv_clean))
+        self.assertEqual(list((self.repo / ".verifyrig").rglob("__pycache__")), [])
+        gate_clean = subprocess.run(
+            [sys.executable, str(vr_py), "gate", "--full", "--base", base_sha],
+            cwd=self.repo,
+            env=env_no_guard,
+            capture_output=True,
+            check=False,
+        )
+        # Failing gate exits 1 (not 0), and still creates zero __pycache__ directories.
+        self.assertEqual(gate_clean.returncode, 1, self.out_text(gate_clean))
+        self.assertEqual(list((self.repo / ".verifyrig").rglob("__pycache__")), [])
+
+    def test_slim_upgrade_purges_stale_pycache_and_multi_d16_preserves_verdict_r5_f2_f3(self) -> None:
+        # R5-F2: Simulate v0.8.4 install with optional scripts and stale __pycache__ bytecode caches.
+        install_into_repo(KIT_ROOT, self.repo, profile="antigravity", with_sync=True, with_bench=True, dry_run=False)
+        self.seed_gates()
+        self.write(".verifyrig/AGENTS.md", b"# Old AGENTS\n")
+        tag = sys.implementation.cache_tag
+        opt_pycache = self.repo / ".verifyrig" / "scripts" / "__pycache__"
+        opt_pycache.mkdir(parents=True, exist_ok=True)
+        (opt_pycache / f"sync_models.{tag}.pyc").write_bytes(b"stale-opt-pyc")
+        pkg_pycache = self.repo / ".verifyrig" / "scripts" / "verifyrig" / "__pycache__"
+        pkg_pycache.mkdir(parents=True, exist_ok=True)
+        (pkg_pycache / f"gates.{tag}.pyc").write_bytes(b"stale-pkg-pyc")
+        loose_pyo = self.repo / ".verifyrig" / "scripts" / "stray.pyo"
+        loose_pyo.write_bytes(b"stale-pyo")
+
+        # Slim upgrade must purge optional scripts, __pycache__ dirs, and stray .pyo files.
+        plan = install_into_repo(KIT_ROOT, self.repo, profile="antigravity", preserve_profile=True, dry_run=False)
+        self.assertFalse((self.repo / ".verifyrig" / "scripts" / "sync_models.py").exists())
+        self.assertFalse(opt_pycache.exists())
+        self.assertFalse(pkg_pycache.exists())
+        self.assertFalse(loose_pyo.exists())
+        self.assertTrue(any("__pycache__" in p for p in plan["removed"]), plan["removed"])
+
+        # Immediately verify cleanly without PYTHONDONTWRITEBYTECODE.
+        env_no_guard = {k: v for k, v in self.env.items() if k != "PYTHONDONTWRITEBYTECODE"}
+        vr_py = self.repo / ".verifyrig" / "scripts" / "vr.py"
+        kv_after = subprocess.run(
+            [sys.executable, str(vr_py), "kit", "verify"],
+            cwd=self.repo,
+            env=env_no_guard,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(kv_after.returncode, 0, self.out_text(kv_after))
+        self.assertEqual(list((self.repo / ".verifyrig").rglob("__pycache__")), [])
+
+        # R5-F3: Multiple active D16 decisions for the same kit_tree_sha256 must keep dec1 verdicts PASS.
+        self.git("reset", "--hard")
+        self.git("clean", "-fd")
+        install_into_repo(KIT_ROOT, self.repo, profile="antigravity", dry_run=False)
+        self.seed_gates()
+        self.write(".verifyrig/AGENTS.md", b"# Old AGENTS\n")
+        dec1 = self.add_d16(f"First approval kit_tree_sha256:{kit_manifest.KIT_TREE_SHA256}")
+        base_sha = self.commit("base with dec1")
+
+        install_into_repo(KIT_ROOT, self.repo, profile="antigravity", preserve_profile=True, dry_run=False)
+        self.commit("pure upgrade under dec1")
+        self.assertEqual(self.vr("gate", "--full", "--base", base_sha).returncode, 0)
+        rec = self.vr("verdict", "record", "--kit-upgrade", "--base", base_sha)
+        self.assertEqual(rec.returncode, 0, self.out_text(rec))
+        self.assertEqual(self.vr("verdict", "check", "--base", base_sha).returncode, 0)
+
+        # Append a second active D16 decision for the same kit_tree_sha256 without superseding dec1.
+        self.add_d16(f"Second approval kit_tree_sha256:{kit_manifest.KIT_TREE_SHA256}")
+        chk_multi = self.vr("verdict", "check", "--base", base_sha)
+        self.assertEqual(chk_multi.returncode, 0, self.out_text(chk_multi))
+
+        # Supersede dec1 while dec2 stays active -> stored verdict bound to dec1 must fail closed!
+        self.add_d16("Revoke dec1 only", supersedes=[dec1["id"]])
+        chk_revoked = self.vr("verdict", "check", "--base", base_sha)
+        self.assertEqual(chk_revoked.returncode, 2, self.out_text(chk_revoked))
 
 
 if __name__ == "__main__":

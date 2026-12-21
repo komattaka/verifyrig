@@ -18,6 +18,8 @@ import sys
 from pathlib import Path
 from typing import List, Mapping, Optional, Sequence
 
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from verifyrig import patchid  # noqa: E402
@@ -323,6 +325,7 @@ def _maybe_reexec_python312() -> Optional[int]:
         return None
     child_env = dict(os.environ)
     child_env["_VERIFYRIG_REEXEC"] = "1"
+    child_env["PYTHONDONTWRITEBYTECODE"] = "1"
     argv = [cand, str(Path(__file__).resolve()), *sys.argv[1:]]
     if os.name == "nt":
         return subprocess.call(argv, env=child_env)

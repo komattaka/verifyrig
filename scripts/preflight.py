@@ -15,6 +15,8 @@ import json
 import os
 import re
 import sys
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
 import time
 from pathlib import Path
 from typing import Any

@@ -1203,9 +1203,14 @@ def verify(repo_root: Path, binding: patchid.Binding) -> CheckResult:
     stored_exempt = list(doc.get("exempt_paths") or [])
     if sorted(stored_exempt) != sorted(exempt_paths):
         problems.append("stored exempt_paths does not match the current verified kit manifest / D16 approval")
-    expected_dec = upgrade_dec_id if exempt_paths else None
-    if doc.get("kit_upgrade_decision") != expected_dec:
-        problems.append("stored kit_upgrade_decision does not match the active D16 approval")
+    stored_dec = doc.get("kit_upgrade_decision")
+    if not exempt_paths:
+        if stored_dec is not None:
+            problems.append("stored kit_upgrade_decision does not match the active D16 approval")
+    else:
+        active_decs, _ = kit_manifest.approved_upgrade_decisions(repo_root, head_tree=binding.head_tree)
+        if not isinstance(stored_dec, str) or stored_dec not in active_decs:
+            problems.append("stored kit_upgrade_decision does not match an active D16 approval")
     eff_stats = diff_stats(repo_root, binding, exclude_paths=exempt_paths) if exempt_paths else stats
     tier, tier_reasons = required_tier(eff_stats, cfg)
     if doc["required_tier"] != tier or doc["required_tier_reasons"] != tier_reasons:

@@ -31,6 +31,8 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from verifyrig import KIT_VERSION, decisions, profiles  # noqa: E402

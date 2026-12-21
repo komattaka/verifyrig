@@ -45,6 +45,8 @@ import shutil
 import signal
 import subprocess
 import sys
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
 import tempfile
 import time
 from pathlib import Path

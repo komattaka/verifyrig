@@ -16,6 +16,8 @@ import argparse
 import json
 import random
 import sys
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
 from pathlib import Path
 from typing import Any, Callable
 

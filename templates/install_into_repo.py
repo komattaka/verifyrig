@@ -293,6 +293,32 @@ def install_into_repo(
             if item.suffix == ".py" or item.name == "kit_manifest.json":
                 record_copy(item, vr_dir / "scripts" / CORE_PACKAGE / item.relative_to(core_src))
 
+    # Purge stale bytecode caches so upgrades (including slim installs) pass strict kit verification.
+    purge_dirs: list[Path] = []
+    purge_files: list[Path] = []
+    for subdir in (*MANAGED_DIRS, "scripts"):
+        base = vr_dir / subdir
+        if base.is_symlink() or not base.is_dir():
+            continue
+        for item in sorted(base.rglob("*")):
+            if any(p.name.lower() == "__pycache__" for p in item.parents if p != base and base in p.parents):
+                continue
+            if item.name.lower() == "__pycache__" and (item.is_dir() or item.is_symlink()):
+                purge_dirs.append(item)
+            elif (item.is_file() or item.is_symlink()) and item.suffix.lower() in SKIP_COPY_SUFFIXES:
+                purge_files.append(item)
+    for stale_dir in sorted(purge_dirs, key=lambda p: len(p.parts), reverse=True):
+        plan["removed"].append(stale_dir.relative_to(target_repo).as_posix())
+        if not dry_run:
+            if stale_dir.is_symlink():
+                stale_dir.unlink()
+            else:
+                shutil.rmtree(stale_dir)
+    for stale_file in purge_files:
+        plan["removed"].append(stale_file.relative_to(target_repo).as_posix())
+        if not dry_run:
+            stale_file.unlink()
+
     # Verdicts and run outputs are local and git-ignored by default (D1).
     gitignore = vr_dir / ".gitignore"
     plan["copied"].append(gitignore.relative_to(target_repo).as_posix())

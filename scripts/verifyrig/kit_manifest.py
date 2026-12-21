@@ -14,7 +14,7 @@ separate from executable logic (``scripts/verifyrig/kit_manifest.py``):
 
 Per-file exemption for downstream upgrades is strictly fail-closed:
 - Activates ONLY when ``verify_installed`` passes on the exact bound ``head_tree`` (zero skipped
-  files, no symlinks, no gitlinks, no sourceless ``.pyc``) AND an active D16 decision in
+  files, no symlinks, no gitlinks, no ``.pyc``/``.pyo``/``__pycache__``) AND an active D16 decision in
   ``.verifyrig/decisions.jsonl`` covers ``.verifyrig/scripts/verifyrig/kit_manifest.json`` and
   binds ``kit_tree_sha256:<digest>``.
 - NEVER exempts project-owned configuration (``profile.yaml``, ``gates.json``, ``decisions.jsonl``,
@@ -24,7 +24,6 @@ Per-file exemption for downstream upgrades is strictly fail-closed:
 from __future__ import annotations
 
 import hashlib
-import importlib.util
 import json
 import os
 import re
@@ -58,7 +57,6 @@ _MANIFEST_KEYS = frozenset(
     {"schema", "kit_version", "core_files", "optional_files", "files", "core_tree_sha256", "kit_tree_sha256"}
 )
 _HEX64 = re.compile(r"^[0-9a-f]{64}\Z")
-_PYCACHE_BYTECODE = re.compile(r"^([A-Za-z0-9_.-]+)\.(?:cpython|pypy)[A-Za-z0-9_.-]*\.pyc\Z")
 
 EXIT_OK = 0
 EXIT_FAIL = 1
@@ -357,44 +355,6 @@ CORE_TREE_SHA256: str = str(_PACKAGED["core_tree_sha256"]) if _PACKAGED else ""
 KIT_TREE_SHA256: str = str(_PACKAGED["kit_tree_sha256"]) if _PACKAGED else ""
 
 
-def _is_valid_disk_pycache_file(vr_dir: Path, rel: str, expected_files: Mapping[str, str]) -> bool:
-    """Allow ONLY valid PEP 552 bytecode inside ``__pycache__/`` matching an installed ``.py`` source.
-
-    Rejects sourceless bytecode (including optional scripts not present on disk) and PEP 552
-    ``UNCHECKED_HASH`` bytecode (bitfield 1); ``CHECKED_HASH`` (bitfield 3) must match the on-disk
-    source digest.
-    """
-    parts = rel.split("/")
-    if len(parts) < 2 or parts[-2] != "__pycache__" or parts.count("__pycache__") != 1:
-        return False
-    m = _PYCACHE_BYTECODE.match(parts[-1])
-    if not m:
-        return False
-    stem = m.group(1)
-    source_rel = "/".join([*parts[:-2], f"{stem}.py"])
-    if source_rel not in expected_files:
-        return False
-    src_path = vr_dir / source_rel
-    pyc_path = vr_dir / rel
-    if src_path.is_symlink() or not src_path.is_file():
-        return False
-    if pyc_path.is_symlink() or not pyc_path.is_file():
-        return False
-    try:
-        with open(str(pyc_path), "rb") as fh:
-            hdr = fh.read(16)
-        if len(hdr) < 16:
-            return False
-        bitfield = int.from_bytes(hdr[4:8], "little")
-        if bitfield == 0:
-            return True
-        if bitfield == 3:
-            return hdr[8:16] == importlib.util.source_hash(src_path.read_bytes())
-        return False
-    except OSError:
-        return False
-
-
 def _check_git_managed_entry(
     source: str, mode: str, obj_type: Optional[str], full_rel: str, problems: List[str]
 ) -> None:
@@ -649,11 +609,6 @@ def verify_installed(
         parts = rel.split("/")
         for i in range(1, len(parts)):
             allowed_dirs.add("/".join(parts[:i]))
-        if rel in expected_files and rel.endswith(".py"):
-            src_path = vr_dir / rel
-            if not src_path.is_symlink() and src_path.is_file():
-                parent = "/".join(parts[:-1])
-                allowed_dirs.add(f"{parent}/__pycache__" if parent else "__pycache__")
 
     seen_on_disk: set[str] = set()
     for top in ("AGENTS.md", "index.md"):
@@ -674,14 +629,17 @@ def verify_installed(
                 continue
             if item.is_dir():
                 rel = item.relative_to(vr_dir).as_posix()
-                if rel not in allowed_dirs:
+                if item.name.lower() == "__pycache__":
+                    problems.append(
+                        f"bytecode cache directory forbidden in managed kit tree: .verifyrig/{rel} "
+                        "(remove __pycache__ or re-run install_into_repo.py)"
+                    )
+                elif rel not in allowed_dirs:
                     problems.append(f"unexpected directory in managed kit tree: .verifyrig/{rel}")
                 continue
             if item.is_file():
                 rel = item.relative_to(vr_dir).as_posix()
                 if item.name == ".DS_Store":
-                    continue
-                if _is_valid_disk_pycache_file(vr_dir, rel, expected_files):
                     continue
                 seen_on_disk.add(rel)
 
@@ -722,6 +680,42 @@ def _active_manifest_digests(repo_root: Path, *, head_tree: Optional[str] = None
     return _load_installed_disk_manifest(root / ".verifyrig")
 
 
+def approved_upgrade_decisions(
+    repo_root: Path,
+    now: Optional[datetime] = None,
+    *,
+    expected_kit_tree_sha256: Optional[str] = None,
+    head_tree: Optional[str] = None,
+) -> Tuple[List[str], Optional[str]]:
+    """Return all active D16 decision IDs (newest first) approving ``kit_tree_sha256``."""
+    kit_sha = expected_kit_tree_sha256
+    if not kit_sha:
+        doc, probs = _active_manifest_digests(repo_root, head_tree=head_tree)
+        if probs or doc is None:
+            return [], probs[0] if probs else "kit manifest digest is missing"
+        kit_sha = str(doc["kit_tree_sha256"])
+    try:
+        store = decisions.load_store(Path(repo_root))
+    except (decisions.StoreError, decisions.DecisionError) as exc:
+        return [], f"cannot verify D16 upgrade decision ({exc})"
+    at = now or decisions.utc_now()
+    token = f"kit_tree_sha256:{kit_sha}"
+    target_path = f".verifyrig/{DATA_RELPATH}"
+    matched: List[str] = []
+    for rec in reversed(decisions.active_records(store.records, at)):
+        if not decisions.scope_matches(rec, target_path):
+            continue
+        stmt = str(rec.get("statement") or "").lower()
+        if token in stmt:
+            matched.append(str(rec["id"]))
+    if matched:
+        return matched, None
+    return (
+        [],
+        f"no active D16 decision covering {target_path} binds {token}",
+    )
+
+
 def approved_upgrade_decision(
     repo_root: Path,
     now: Optional[datetime] = None,
@@ -729,30 +723,14 @@ def approved_upgrade_decision(
     expected_kit_tree_sha256: Optional[str] = None,
     head_tree: Optional[str] = None,
 ) -> Tuple[Optional[str], Optional[str]]:
-    """Find an active D16 decision approving ``kit_tree_sha256`` of the installed/bound manifest."""
-    kit_sha = expected_kit_tree_sha256
-    if not kit_sha:
-        doc, probs = _active_manifest_digests(repo_root, head_tree=head_tree)
-        if probs or doc is None:
-            return None, probs[0] if probs else "kit manifest digest is missing"
-        kit_sha = str(doc["kit_tree_sha256"])
-    try:
-        store = decisions.load_store(Path(repo_root))
-    except (decisions.StoreError, decisions.DecisionError) as exc:
-        return None, f"cannot verify D16 upgrade decision ({exc})"
-    at = now or decisions.utc_now()
-    token = f"kit_tree_sha256:{kit_sha}"
-    target_path = f".verifyrig/{DATA_RELPATH}"
-    for rec in reversed(decisions.active_records(store.records, at)):
-        if not decisions.scope_matches(rec, target_path):
-            continue
-        stmt = str(rec.get("statement") or "").lower()
-        if token in stmt:
-            return str(rec["id"]), None
-    return (
-        None,
-        f"no active D16 decision covering {target_path} binds {token}",
+    """Find the newest active D16 decision approving ``kit_tree_sha256`` of the installed/bound manifest."""
+    ids, err = approved_upgrade_decisions(
+        repo_root,
+        now=now,
+        expected_kit_tree_sha256=expected_kit_tree_sha256,
+        head_tree=head_tree,
     )
+    return (ids[0], None) if ids else (None, err)
 
 
 def verified_upgrade_exempt_paths(
