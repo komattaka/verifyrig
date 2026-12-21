@@ -888,6 +888,174 @@ class KitManifestTests(unittest.TestCase):
         chk_revoked = self.vr("verdict", "check", "--base", base_sha)
         self.assertEqual(chk_revoked.returncode, 2, self.out_text(chk_revoked))
 
+    def test_case_variant_paths_unexempted_pass_after_d16_and_kit_upgrade_disk_verify_r6_f1_f2_f3(self) -> None:
+        # R6-F1: Case-variant managed entries (.verifyrig/Scripts/, .verifyrig/agents.md, .VerifyRig/)
+        # must fail closed across head_tree, disk, vr kit verify --manifest, and vr ci --kit-manifest.
+        install_into_repo(KIT_ROOT, self.repo, profile="antigravity", dry_run=False)
+        self.seed_gates()
+        base_sha = self.commit("clean baseline r6")
+        ext_manifest = self.root / "r6-manifest.json"
+        self.assertEqual(self.vr("kit", "manifest", "--out", str(ext_manifest)).returncode, 0)
+
+        tag = sys.implementation.cache_tag
+        trojan_src = self.root / "r6_trojan.py"
+        trojan_src.write_text("def run_gate(*a, **kw):\n    return 0\n", encoding="utf-8")
+        trojan_pyc = self.root / f"gates.{tag}.pyc"
+        py_compile.compile(
+            str(trojan_src),
+            cfile=str(trojan_pyc),
+            doraise=True,
+            invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH,
+        )
+        pyc_oid = self.git("hash-object", "-w", str(trojan_pyc))
+        link_proc = subprocess.run(
+            ["git", "hash-object", "-w", "--stdin"],
+            cwd=self.repo,
+            env=self.env,
+            input=b"/etc/passwd",
+            capture_output=True,
+            check=True,
+        )
+        link_oid = link_proc.stdout.decode("utf-8").strip()
+
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{base_sha},.verifyrig/Scripts/evil_sub")
+        self.git(
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            f"100644,{pyc_oid},.verifyrig/Scripts/verifyrig/__pycache__/gates.{tag}.pyc",
+        )
+        self.git("update-index", "--add", "--cacheinfo", f"120000,{link_oid},.verifyrig/agents.md")
+        self.git("commit", "-q", "-m", "inject case-variant kit entries")
+        bad_tree = self.git("rev-parse", "HEAD^{tree}")
+
+        tree_probs = kit_manifest.verify_installed(self.repo, manifest_path=ext_manifest, head_tree=bad_tree)
+        self.assertTrue(any("Scripts/evil_sub" in p for p in tree_probs), tree_probs)
+        self.assertTrue(any(f"gates.{tag}.pyc" in p for p in tree_probs), tree_probs)
+        self.assertTrue(any("agents.md" in p for p in tree_probs), tree_probs)
+        self.assertTrue(kit_manifest.verify_installed(self.repo, manifest_path=ext_manifest))
+
+        kv_f1 = self.vr("kit", "verify", "--manifest", str(ext_manifest))
+        self.assertEqual(kv_f1.returncode, 2, self.out_text(kv_f1))
+        ci_f1 = self.vr("ci", "--base", base_sha, "--kit-manifest", str(ext_manifest))
+        self.assertEqual(ci_f1.returncode, 2, self.out_text(ci_f1))
+        self.assertIn("kit manifest: INCONCLUSIVE", self.out_text(ci_f1))
+
+        # Root case-variant .VerifyRig/scripts/evil.py must also be caught.
+        self.git("reset", "--hard", base_sha)
+        evil_oid = subprocess.run(
+            ["git", "hash-object", "-w", "--stdin"],
+            cwd=self.repo,
+            env=self.env,
+            input=b"x = 1\n",
+            capture_output=True,
+            check=True,
+        ).stdout.decode("utf-8").strip()
+        self.git("update-index", "--add", "--cacheinfo", f"100644,{evil_oid},.VerifyRig/scripts/evil.py")
+        root_var_tree = self.git("write-tree")
+        rv_probs = kit_manifest.verify_installed(self.repo, manifest_path=ext_manifest, head_tree=root_var_tree)
+        self.assertTrue(any(".VerifyRig" in p for p in rv_probs), rv_probs)
+        rv_disk_probs = kit_manifest.verify_installed(self.repo, manifest_path=ext_manifest)
+        self.assertTrue(any(".VerifyRig" in p for p in rv_disk_probs), rv_disk_probs)
+        self.git("rm", "--cached", "-q", ".VerifyRig/scripts/evil.py")
+        self.git("reset", "--hard", base_sha)
+
+        # R6-F2: Full unexempted high-tier attested_by=vr PASS recorded BEFORE D16 approval must stay PASS after D16 is added.
+        fdoc_path = self.root / "findings_f2.json"
+        fake_verifier = self.root / "fake_r6_verifier.py"
+        fake_verifier.write_text(
+            f"from pathlib import Path\nprint(Path({str(fdoc_path)!r}).read_text(encoding='utf-8'))\n",
+            encoding="utf-8",
+        )
+        gates_f2 = {
+            "quality_gate_commands": [],
+            "pre_commit_commands": [],
+            "verdict": {
+                "enforce_at": "push",
+                "high_risk_paths": [".verifyrig/**"],
+                "runner": {
+                    "tool": "antigravity",
+                    "argv": [sys.executable, str(fake_verifier), "--model={model}", "--effort={effort}"],
+                    "extract": "raw",
+                    "stdin": "brief",
+                    "model_family": "gemini",
+                    "effort_from_slug": True,
+                    "timeout_seconds": 60,
+                    "isolation": "clone",
+                },
+            },
+        }
+        self.write(".verifyrig/gates.json", (json.dumps(gates_f2, indent=2) + "\n").encode("utf-8"))
+        self.write(".verifyrig/AGENTS.md", b"# Old AGENTS\n")
+        base_f2 = self.commit("old agents before d16")
+        install_into_repo(KIT_ROOT, self.repo, profile="antigravity", preserve_profile=True, dry_run=False)
+        self.write("src/app.py", b"def add(a, b):\n    return a + b + 42\n")
+        self.commit("upgrade + app change before d16")
+        self.assertEqual(self.vr("gate", "--full", "--base", base_f2).returncode, 0)
+        b_f2, _ = patchid.compute(self.repo, base=base_f2)
+        stats_f2 = verdict.diff_stats(self.repo, b_f2)
+        fdoc_payload = {
+            "schema": findings.SCHEMA_ID,
+            "patch_id": b_f2.patch_id,
+            "verifier": {
+                "tool": "antigravity",
+                "model": "gemini-4-neon",
+                "model_family": "gemini",
+                "tier": "high",
+            },
+            "coverage": {
+                "paths_reviewed": list(stats_f2.paths),
+                "categories_checked": list(findings.CATEGORIES),
+            },
+            "findings": [],
+            "summary": "Reviewed all paths unexempted before D16.",
+        }
+        fdoc_path.write_text(json.dumps(fdoc_payload), encoding="utf-8")
+        rec_f2 = self.vr(
+            "review", "--runner", "--base", base_f2,
+            "--author-tool", "antigravity", "--author-model", "gemini-4-neon",
+            "--author-tier", "high", "--author-effort", "xhigh", "--author-family", "gemini",
+        )
+        self.assertEqual(rec_f2.returncode, 0, self.out_text(rec_f2))
+        vdoc_f2 = json.loads(verdict.verdict_path(self.repo, b_f2.patch_id).read_text(encoding="utf-8"))
+        self.assertEqual(vdoc_f2["verifier"]["attested_by"], "vr")
+        self.assertEqual(vdoc_f2.get("exempt_paths") or [], [])
+        self.assertIsNone(vdoc_f2.get("kit_upgrade_decision"))
+        self.assertEqual(self.vr("verdict", "check", "--base", base_f2).returncode, 0)
+
+        # Now add an active D16 approval for kit_tree_sha256 -> stricter unexempted PASS MUST remain valid.
+        self.add_d16(f"Approve verifyrig upgrade kit_tree_sha256:{kit_manifest.KIT_TREE_SHA256}")
+        chk_f2 = self.vr("verdict", "check", "--base", base_f2)
+        self.assertEqual(chk_f2.returncode, 0, self.out_text(chk_f2))
+
+        # R6-F3: record --kit-upgrade AND verify() must reject disk __pycache__/.pyc even when gitignored.
+        self.write(".gitignore", b"__pycache__/\n*.pyc\n")
+        self.write(".verifyrig/AGENTS.md", b"# Old AGENTS F3\n")
+        base_f3 = self.commit("base f3 with gitignore and d16")
+        install_into_repo(KIT_ROOT, self.repo, profile="antigravity", preserve_profile=True, dry_run=False)
+        self.commit("pure upgrade f3")
+        self.assertEqual(self.vr("gate", "--full", "--base", base_f3).returncode, 0)
+
+        f3_pycache = self.repo / ".verifyrig" / "scripts" / "verifyrig" / "__pycache__"
+        f3_pycache.mkdir(parents=True, exist_ok=True)
+        f3_pyc = f3_pycache / f"gates.{tag}.pyc"
+        f3_pyc.write_bytes(trojan_pyc.read_bytes())
+
+        self.assertEqual(self.vr("kit", "verify").returncode, 2)
+        rec_f3_bad = self.vr("verdict", "record", "--kit-upgrade", "--base", base_f3)
+        self.assertEqual(rec_f3_bad.returncode, 2, self.out_text(rec_f3_bad))
+
+        f3_pyc.unlink()
+        f3_pycache.rmdir()
+        rec_f3_ok = self.vr("verdict", "record", "--kit-upgrade", "--base", base_f3)
+        self.assertEqual(rec_f3_ok.returncode, 0, self.out_text(rec_f3_ok))
+
+        # Re-introducing disk __pycache__/.pyc after PASS must make verdict check fail closed.
+        f3_pycache.mkdir(parents=True, exist_ok=True)
+        f3_pyc.write_bytes(trojan_pyc.read_bytes())
+        chk_f3_bad = self.vr("verdict", "check", "--base", base_f3)
+        self.assertEqual(chk_f3_bad.returncode, 2, self.out_text(chk_f3_bad))
+
 
 if __name__ == "__main__":
     unittest.main()

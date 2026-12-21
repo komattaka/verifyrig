@@ -960,10 +960,11 @@ def record_kit_upgrade(
         vschema = findings.load_schema(findings.VERDICT_SCHEMA_FILE)
         stats = diff_stats(root, binding)
         review_paths, exempt_paths, dec_id, kit_problems = effective_review_paths(root, binding, stats.paths)
+        disk_problems = kit_manifest.verify_installed(root)
     except (patchid.PatchIdError, ConfigError, jsonschema_lite.SchemaError, kit_manifest.ManifestError) as exc:
         return _config_exit(exc, "verdict record --kit-upgrade")
 
-    refusals: List[str] = list(kit_problems)
+    refusals: List[str] = list(dict.fromkeys(list(kit_problems) + list(disk_problems)))
     if not exempt_paths and not refusals:
         refusals.append("no verified upstream .verifyrig/ kit files changed in this diff")
     if review_paths:
@@ -1199,19 +1200,21 @@ def verify(repo_root: Path, binding: patchid.Binding) -> CheckResult:
     stats = diff_stats(repo_root, binding)
     if not jsonschema_lite.json_equal(doc["diff"], stats.as_json()):
         problems.append("stored diff summary does not match the current diff")
-    _review_paths, exempt_paths, upgrade_dec_id, kit_problems = effective_review_paths(repo_root, binding, stats.paths)
+    _review_paths, exempt_paths, _upgrade_dec_id, _kit_problems = effective_review_paths(repo_root, binding, stats.paths)
     stored_exempt = list(doc.get("exempt_paths") or [])
-    if sorted(stored_exempt) != sorted(exempt_paths):
-        problems.append("stored exempt_paths does not match the current verified kit manifest / D16 approval")
     stored_dec = doc.get("kit_upgrade_decision")
-    if not exempt_paths:
+    if not stored_exempt:
         if stored_dec is not None:
-            problems.append("stored kit_upgrade_decision does not match the active D16 approval")
+            problems.append("stored kit_upgrade_decision is set but verdict has no exempt_paths")
+        eff_exempt: List[str] = []
     else:
+        if len(stored_exempt) != len(set(stored_exempt)) or sorted(stored_exempt) != sorted(exempt_paths):
+            problems.append("stored exempt_paths does not match the current verified kit manifest / D16 approval")
         active_decs, _ = kit_manifest.approved_upgrade_decisions(repo_root, head_tree=binding.head_tree)
         if not isinstance(stored_dec, str) or stored_dec not in active_decs:
             problems.append("stored kit_upgrade_decision does not match an active D16 approval")
-    eff_stats = diff_stats(repo_root, binding, exclude_paths=exempt_paths) if exempt_paths else stats
+        eff_exempt = stored_exempt
+    eff_stats = diff_stats(repo_root, binding, exclude_paths=eff_exempt) if eff_exempt else stats
     tier, tier_reasons = required_tier(eff_stats, cfg)
     if doc["required_tier"] != tier or doc["required_tier_reasons"] != tier_reasons:
         problems.append(f"stored required_tier {doc['required_tier']} does not match the recomputed {tier}")
@@ -1314,9 +1317,13 @@ def verify(repo_root: Path, binding: patchid.Binding) -> CheckResult:
     upgrade_problems: List[str] = []
     if is_kit_upgrade:
         upgrade_problems = list(kit_manifest.verify_installed(repo_root, head_tree=binding.head_tree))
+        live_head = _git(repo_root, "rev-parse", "--verify", "--quiet", "HEAD").stdout.decode("utf-8", "replace").strip()
+        if binding.scope == "staged" or (binding.head and live_head and binding.head == live_head):
+            upgrade_problems.extend(kit_manifest.verify_installed(repo_root))
         _live_dec, live_dec_err = kit_manifest.approved_upgrade_decision(repo_root, head_tree=binding.head_tree)
         if live_dec_err:
             upgrade_problems.append(live_dec_err)
+        upgrade_problems = list(dict.fromkeys(upgrade_problems))
         problems.extend(upgrade_problems)
     launched = attestation_launched(repo_root, doc, cfg) if doc["verifier"]["attested_by"] == "vr" else None
     strength = () if is_kit_upgrade else strength_problems(repo_root, doc, launched)
