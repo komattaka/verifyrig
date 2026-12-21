@@ -1669,6 +1669,18 @@ class BenchmarkPipelineDryRunTests(ArmsCase):
             )
             self.assertEqual((rc, timed_out), (0, False), err)
             self.assertIn("SHIM_OK", out)
+            # R2-F4: Relative forward-slash .cmd shim and coexisting node_modules/.bin shim with static quoted JSON.
+            bin_dir = trial_dir / "node_modules" / ".bin"
+            bin_dir.mkdir(parents=True, exist_ok=True)
+            (bin_dir / "mycli").write_text("#!/bin/sh\necho posix\n", encoding="utf-8")
+            (bin_dir / "mycli.cmd").write_text("@echo off\r\necho MYCLI_OK %*\r\n", encoding="utf-8")
+            for rel_prog, expected in (("./json_agent.cmd", "SHIM_OK"), ("node_modules/.bin/mycli", "MYCLI_OK")):
+                rel_tmpl = f'{rel_prog} --settings "{{\\"permissions\\":{{\\"allow\\":[]}}}}" --prompt {{prompt}}'
+                rc_rel, out_rel, err_rel, to_rel = run_replay._run_agent_cmd(
+                    rel_tmpl, "hello", task_path, trial_dir, dict(os.environ)
+                )
+                self.assertEqual((rc_rel, to_rel), (0, False), f"prog={rel_prog!r} err={err_rel!r}")
+                self.assertIn(expected, out_rel)
 
         # F4: Drive-relative PATH entries (C:relbin) must anchor to trial_cwd on same drive and skip cross-drive.
         seen_calls: list[str] = []

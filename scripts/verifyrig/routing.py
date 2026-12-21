@@ -661,7 +661,12 @@ def cmd_check(root: Path) -> int:
         if path.name.endswith(".runner.json"):
             continue
         _, doc = verdict._read_json(path)
-        if isinstance(doc, dict) and str(doc.get("created_at", "")) >= since and doc.get("patch_id") not in latest:
+        if (
+            isinstance(doc, dict)
+            and (doc.get("verifier") or {}).get("attested_by") != "kit-manifest"
+            and str(doc.get("created_at", "")) >= since
+            and doc.get("patch_id") not in latest
+        ):
             problems.append(
                 f"verdict {str(doc.get('patch_id'))[:12]} was recorded without a telemetry round line "
                 "(a telemetry write failed or was skipped)"

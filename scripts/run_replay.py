@@ -824,6 +824,23 @@ def _which_without_parent_curdir(prog: str, path_val: str | None, cwd: Path) -> 
     return None
 
 
+def _replace_first_token_windows(cmd: str, replacement: str) -> str:
+    """Replace only the leading command token of a Windows shell command line, preserving remaining quoting."""
+    i = 0
+    n = len(cmd)
+    while i < n and cmd[i].isspace():
+        i += 1
+    in_quotes = False
+    while i < n:
+        ch = cmd[i]
+        if ch == '"':
+            in_quotes = not in_quotes
+        elif ch.isspace() and not in_quotes:
+            break
+        i += 1
+    return replacement + cmd[i:]
+
+
 def _run_agent_cmd(
     agent_cmd: str,
     task_text: str,
@@ -892,8 +909,12 @@ def _run_agent_cmd(
                         )
                     if any(_WIN_CMD_UNSAFE_RE.search(tok) for tok in (exe, *cmd_expanded[1:])):
                         # Static arguments (e.g. quoted JSON --settings) already carry shell quoting;
-                        # substituted values above are safe, so delegate to _render_agent_cmd + _run_shell.
-                        pass
+                        # substituted values above are safe, so delegate to _render_agent_cmd + _run_shell
+                        # while keeping the resolved Windows backslash executable path.
+                        exe_win = exe.replace("/", "\\")
+                        rebased_cmd = _replace_first_token_windows(agent_cmd, _quote_shell_arg(exe_win))
+                        rendered_cmd = _render_agent_cmd(rebased_cmd, task_text, task_path)
+                        return _run_shell(rendered_cmd, cwd, env, input_text=task_text, timeout=timeout)
                     else:
                         cmdline = " ".join(_quote_shell_arg(tok) for tok in (exe, *cmd_expanded[1:]))
                         comspec = _env_get_ci(env, "COMSPEC") or os.environ.get("COMSPEC") or "cmd.exe"

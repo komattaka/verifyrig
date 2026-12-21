@@ -448,6 +448,70 @@ class KitManifestTests(unittest.TestCase):
         chk = self.vr("verdict", "check", "--base", base_sha)
         self.assertEqual(chk.returncode, 0, self.out_text(chk))
 
+    def test_kit_upgrade_fail_does_not_brick_r4_and_routing_check_accepts_kit_manifest_r2_f1_f2(self) -> None:
+        from verifyrig import routing
+
+        install_into_repo(KIT_ROOT, self.repo, profile="antigravity", dry_run=False)
+        # Failing Layer 1 gate command.
+        self.write(
+            ".verifyrig/gates.json",
+            (
+                json.dumps(
+                    {
+                        "quality_gate_commands": [
+                            {"command": [sys.executable, "-c", "import sys; sys.exit(1)"], "kind": "quality_gate"}
+                        ],
+                        "pre_commit_commands": [],
+                        "verdict": {"enforce_at": "push", "high_risk_paths": [".verifyrig/**"]},
+                    },
+                    indent=2,
+                )
+                + "\n"
+            ).encode("utf-8"),
+        )
+        self.write(".verifyrig/AGENTS.md", b"# Old AGENTS\n")
+        self.add_d16(f"Approve verifyrig upgrade kit_tree_sha256:{kit_manifest.KIT_TREE_SHA256}")
+        base_sha = self.commit("base with failing gate")
+
+        # Seed routing.jsonl store so routing check actively audits verdicts recorded afterward.
+        brief_path = self.root / "brief.md"
+        brief_path.write_text("# Brief\nTask class: docs\nScope: `README.md`\n", encoding="utf-8")
+        self.assertEqual(self.vr("routing", "assign", "--brief", str(brief_path), "--role", "execution", "--base", base_sha).returncode, 0)
+
+        install_into_repo(KIT_ROOT, self.repo, profile="antigravity", preserve_profile=True, dry_run=False)
+        self.commit("pure upgrade with failing gate")
+        self.assertEqual(self.vr("gate", "--full", "--base", base_sha).returncode, 1)
+        rec_fail = self.vr("verdict", "record", "--kit-upgrade", "--base", base_sha)
+        self.assertEqual(rec_fail.returncode, 1, self.out_text(rec_fail))
+
+        # R2-F1: Failed kit-manifest verdict must NOT enter earlier_authors and brick subsequent high-tier R4!
+        ea = verdict.earlier_authors(self.repo, "main", "0" * 40, base_sha=base_sha, scope="range")
+        self.assertEqual(ea, [])
+
+        # R2-F2: vr routing check must NOT flag attested_by=='kit-manifest' verdicts as missing telemetry!
+        rchk = self.vr("routing", "check")
+        self.assertEqual(rchk.returncode, 0, self.out_text(rchk))
+        self.assertEqual(routing.load_store(self.repo).records[-1]["kind"], "assign")
+
+    def test_manifest_rejects_non_managed_and_unnormalized_paths_r2_f3(self) -> None:
+        install_into_repo(KIT_ROOT, self.repo, profile="antigravity", dry_run=False)
+        base_doc = kit_manifest.compute_kit_manifest(KIT_ROOT)
+        for bad_path in ("custom.py", "profile.yaml", "../outside.py", "./scripts/vr.py", "scripts//vr.py", "scripts/foo.pyc"):
+            mutated = json.loads(json.dumps(base_doc))
+            mutated["files"][bad_path] = "0" * 64
+            mutated["core_files"] = sorted(set(mutated["core_files"]) | {bad_path})
+            c_sha, k_sha = kit_manifest.compute_tree_digests(
+                kit_version=mutated["kit_version"],
+                core_files=mutated["core_files"],
+                optional_files=mutated["optional_files"],
+                files=mutated["files"],
+            )
+            mutated["core_tree_sha256"] = c_sha
+            mutated["kit_tree_sha256"] = k_sha
+            raw = kit_manifest.canonical_manifest_text(mutated).encode("utf-8")
+            with self.assertRaises(kit_manifest.ManifestError, msg=f"bad_path={bad_path!r} must fail closed"):
+                kit_manifest.parse_and_validate_manifest_bytes(raw, "mutated", require_canonical=True)
+
 
 if __name__ == "__main__":
     unittest.main()

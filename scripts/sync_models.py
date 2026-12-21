@@ -138,7 +138,10 @@ def _write_text(path: Path, text: str, label: str, *, mode: str = "w") -> None:
 
 
 def _fetch_json(url: str, timeout: int = 30) -> Any:
-    parsed = urllib.parse.urlparse(url)
+    try:
+        parsed = urllib.parse.urlparse(url)
+    except ValueError as exc:
+        raise SyncError(f"unsupported URL {url!r}: {exc}") from exc
     if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
         raise SyncError(f"unsupported URL {url!r}: only http and https URLs are allowed")
     try:

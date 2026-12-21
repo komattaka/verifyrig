@@ -369,6 +369,13 @@ class SyncModelsTests(unittest.TestCase):
                 sync_models.main(["--mode", "report", "--source", "openrouter", "--models-url", file_url]),
                 3,
             )
+            # R2-F5: Malformed IPv6 URL must raise SyncError / exit 3 (not uncaught ValueError).
+            with self.assertRaises(sync_models.SyncError):
+                sync_models._fetch_json("http://[invalid")
+            self.assertEqual(
+                sync_models.main(["--mode", "report", "--source", "openrouter", "--models-url", "http://[invalid"]),
+                3,
+            )
 
             # F6: Unwritable/directory output targets must exit 3 (not uncaught OSError).
             feed = root / "feed.json"

@@ -244,6 +244,30 @@ def update_manifest_file(kit_root: Path) -> bool:
     return True
 
 
+def _is_managed_tree_rel(rel: str) -> bool:
+    """True for files under managed subdirs or ``scripts/`` (excluding project-owned root files)."""
+    if rel in ("AGENTS.md", "index.md"):
+        return True
+    top = rel.split("/", 1)[0]
+    return top in MANAGED_SUBDIRS or top == "scripts"
+
+
+def _is_valid_manifest_relpath(rel: str) -> bool:
+    """True only for normalized, relative POSIX managed paths (no traversal, no pyc/pycache, never project config)."""
+    if not isinstance(rel, str) or not rel or "\\" in rel or "\0" in rel:
+        return False
+    if rel.startswith("/") or rel.endswith("/") or "//" in rel:
+        return False
+    parts = rel.split("/")
+    if any(p in ("", ".", "..", "__pycache__") for p in parts):
+        return False
+    if parts[-1] == ".DS_Store" or parts[-1].lower().endswith((".pyc", ".pyo")):
+        return False
+    if rel == DATA_RELPATH or f".verifyrig/{rel}" in NEVER_EXEMPT_PATHS:
+        return False
+    return _is_managed_tree_rel(rel)
+
+
 def parse_and_validate_manifest_bytes(raw: bytes, label: str, *, require_canonical: bool = True) -> Dict[str, Any]:
     """Strictly parse and cryptographically self-verify a ``kit_manifest.json`` payload."""
     try:
@@ -276,18 +300,26 @@ def parse_and_validate_manifest_bytes(raw: bytes, label: str, *, require_canonic
         raise ManifestError(f"manifest {label}: 'optional_files' must be a list of non-empty strings")
     if opt_files != sorted(set(opt_files)):
         raise ManifestError(f"manifest {label}: 'optional_files' must be sorted and unique")
+    for rel in core_files:
+        if not _is_valid_manifest_relpath(rel):
+            raise ManifestError(f"manifest {label}: invalid core_files path {rel!r}")
+    for rel in opt_files:
+        if not _is_valid_manifest_relpath(rel):
+            raise ManifestError(f"manifest {label}: invalid optional_files path {rel!r}")
     clean_files: Dict[str, str] = {}
     for k, v in files.items():
-        if not isinstance(k, str) or not k or not isinstance(v, str) or not _HEX64.match(v):
+        if not isinstance(k, str) or not _is_valid_manifest_relpath(k) or not isinstance(v, str) or not _HEX64.match(v):
             raise ManifestError(f"manifest {label}: invalid file entry {k!r}")
-        if k == DATA_RELPATH:
-            raise ManifestError(f"manifest {label}: {DATA_RELPATH} cannot hash itself")
         clean_files[k] = v
     if SELF_RELPATH not in core_files or SELF_RELPATH not in clean_files:
         raise ManifestError(f"manifest {label}: {SELF_RELPATH} must be present in core_files and files")
     for rel in core_files:
         if rel not in clean_files:
             raise ManifestError(f"manifest {label}: core file {rel!r} missing from 'files'")
+    if set(clean_files) != (set(core_files) | set(opt_files)):
+        extra = sorted(set(clean_files) - (set(core_files) | set(opt_files)))
+        missing = sorted((set(core_files) | set(opt_files)) - set(clean_files))
+        raise ManifestError(f"manifest {label}: files must match core_files|optional_files (extra={extra}, missing={missing})")
     exp_core_sha, exp_kit_sha = compute_tree_digests(
         kit_version=kit_ver,
         core_files=core_files,
@@ -318,14 +350,6 @@ CORE_FILES: Tuple[str, ...] = tuple(_PACKAGED["core_files"]) if _PACKAGED else (
 KIT_FILES_SHA256: Dict[str, str] = dict(_PACKAGED["files"]) if _PACKAGED else {}
 CORE_TREE_SHA256: str = str(_PACKAGED["core_tree_sha256"]) if _PACKAGED else ""
 KIT_TREE_SHA256: str = str(_PACKAGED["kit_tree_sha256"]) if _PACKAGED else ""
-
-
-def _is_managed_tree_rel(rel: str) -> bool:
-    """True for files under managed subdirs or ``scripts/`` (excluding project-owned root files)."""
-    if rel in ("AGENTS.md", "index.md"):
-        return True
-    top = rel.split("/", 1)[0]
-    return top in MANAGED_SUBDIRS or top == "scripts"
 
 
 def _is_valid_disk_pycache_file(rel: str, expected_files: Mapping[str, str]) -> bool:
@@ -631,7 +655,9 @@ def verified_upgrade_exempt_paths(
     )
     if dec_id is None:
         return [], None, [dec_err or "no active D16 kit upgrade decision"]
-    managed = {f".verifyrig/{rel}" for rel in manifest_doc["files"]} | {f".verifyrig/{DATA_RELPATH}"}
+    managed = {
+        f".verifyrig/{rel}" for rel in manifest_doc["files"] if _is_valid_manifest_relpath(rel)
+    } | {f".verifyrig/{DATA_RELPATH}"}
     managed -= NEVER_EXEMPT_PATHS
     exempt = [p for p in diff_paths if p in managed]
     return exempt, dec_id, []

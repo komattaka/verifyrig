@@ -311,7 +311,11 @@ def earlier_authors(
     history = [
         d for d in ladder.history(repo_root, branch, patch_id, base_ref=base_ref, base_sha=base_sha, scope=scope) if keep(d)
     ]
-    rounds = [d for d in ladder.since_last_pass(history) if d.get("verdict") == "FAIL"]
+    rounds = [
+        d
+        for d in ladder.since_last_pass(history)
+        if d.get("verdict") == "FAIL" and (d.get("verifier") or {}).get("attested_by") != "kit-manifest"
+    ]
     out: List[Dict[str, Optional[str]]] = []
     for d in rounds:
         a = d.get("author") or {}
