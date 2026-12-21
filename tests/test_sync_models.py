@@ -452,6 +452,68 @@ class SyncModelsTests(unittest.TestCase):
                 3,
             )
 
+    def test_fetch_json_blocks_non_http_redirects_and_allows_http_redirect_r4_f3(self) -> None:
+        import http.server
+        import threading
+
+        class RedirectHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802
+                if self.path == "/redirect-ftp":
+                    self.send_response(302)
+                    self.send_header("Location", "ftp://127.0.0.1:1/secret.json")
+                    self.end_headers()
+                elif self.path == "/redirect-file":
+                    self.send_response(302)
+                    self.send_header("Location", "file:///etc/passwd")
+                    self.end_headers()
+                elif self.path == "/redirect-ok":
+                    self.send_response(302)
+                    self.send_header("Location", "/ok")
+                    self.end_headers()
+                elif self.path == "/ok":
+                    body = b'{"data": []}'
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+            def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+                return
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), RedirectHandler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            for bad_path, expected_substr in (
+                ("/redirect-ftp", "only http and https"),
+                ("/redirect-file", "is not allowed"),
+            ):
+                bad_url = f"http://127.0.0.1:{port}{bad_path}"
+                with self.assertRaises(sync_models.SyncError) as ctx:
+                    sync_models._fetch_json(bad_url)
+                msg = str(ctx.exception)
+                self.assertTrue(
+                    expected_substr in msg or "only http and https" in msg,
+                    msg,
+                )
+                self.assertNotIn("ftp error", msg.lower())
+                self.assertEqual(
+                    sync_models.main(["--mode", "report", "--source", "openrouter", "--models-url", bad_url]),
+                    3,
+                )
+
+            ok_url = f"http://127.0.0.1:{port}/redirect-ok"
+            self.assertEqual(sync_models._fetch_json(ok_url), {"data": []})
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+
 
 if __name__ == "__main__":
     unittest.main()

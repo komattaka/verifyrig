@@ -741,8 +741,16 @@ def ci(cwd: Path, base: Optional[str] = None, kit_manifest_path: Optional[str] =
         mpath = Path(kit_manifest_path)
         if not mpath.is_absolute():
             mpath = Path(cwd) / mpath
+        rc_ht, out_ht, _ = _git(root, "rev-parse", "--verify", "--quiet", "HEAD^{tree}")
+        head_tree = out_ht.strip() if rc_ht == 0 and out_ht.strip() else None
         try:
-            m_problems = kit_manifest.verify_installed(root, manifest_path=mpath)
+            if head_tree is None:
+                kit_manifest.verify_installed(root, manifest_path=mpath)
+                m_problems = ["cannot resolve HEAD^{tree} to verify committed kit tree"]
+            else:
+                tree_problems = kit_manifest.verify_installed(root, manifest_path=mpath, head_tree=head_tree)
+                disk_problems = kit_manifest.verify_installed(root, manifest_path=mpath)
+                m_problems = list(dict.fromkeys(tree_problems + disk_problems))
         except kit_manifest.ManifestError as exc:
             _config_exit("ci", exc)
             return EXIT_CONFIG

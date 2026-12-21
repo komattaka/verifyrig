@@ -80,20 +80,18 @@ def is_same_branch_remote_base(
     if not branch or not base_ref or branch not in _TRUNK_BRANCHES:
         return False
     ref = base_ref.strip()
-    if ref.startswith("refs/remotes/"):
-        if repo_root is not None:
-            resolved = resolve_symbolic_ref(Path(repo_root), ref)
-            if resolved and resolved.startswith("refs/remotes/"):
-                ref = resolved
-        rest = ref[len("refs/remotes/"):]
-        return "/" in rest and rest.split("/", 1)[1] == branch
-    if ref.startswith("refs/") or repo_root is None:
+    if repo_root is None:
+        if not ref.startswith("refs/remotes/"):
+            return False
+        remote_name, sep, remote_branch = ref[len("refs/remotes/"):].partition("/")
+        return bool(sep and remote_name and remote_branch == branch)
+    if ref.startswith("refs/") and not ref.startswith("refs/remotes/"):
         return False
     full = resolve_symbolic_ref(Path(repo_root), ref)
     if not full or not full.startswith("refs/remotes/"):
         return False
-    rest = full[len("refs/remotes/"):]
-    return "/" in rest and rest.split("/", 1)[1] == branch
+    remote_name, sep, remote_branch = full[len("refs/remotes/"):].partition("/")
+    return bool(sep and remote_name and remote_branch == branch)
 
 
 def any_remote_covers_base(repo_root: Path, branch: Optional[str], base_sha: Optional[str]) -> bool:
@@ -102,18 +100,21 @@ def any_remote_covers_base(repo_root: Path, branch: Optional[str], base_sha: Opt
         return False
     from . import patchid, verdict
 
-    proc = verdict._git(Path(repo_root), "for-each-ref", "--format=%(refname) %(objectname)", "refs/remotes")
+    proc = verdict._git(Path(repo_root), "for-each-ref", "--format=%(refname) %(objectname) %(symref)", "refs/remotes")
     if proc.returncode != 0:
         return False
     for line in proc.stdout.decode("utf-8", "replace").splitlines():
-        parts = line.split(" ", 1)
-        if len(parts) != 2:
+        parts = line.split(" ", 2)
+        if len(parts) < 2:
             continue
         refname, sha = parts[0].strip(), parts[1].strip()
+        symref = parts[2].strip() if len(parts) >= 3 else ""
+        if symref and not symref.startswith("refs/remotes/"):
+            continue
         if not refname.startswith("refs/remotes/"):
             continue
-        rest = refname[len("refs/remotes/"):]
-        if "/" in rest and rest.split("/", 1)[1] == branch and patchid._is_ancestor(Path(repo_root), base_sha, sha):
+        remote_name, sep, remote_branch = refname[len("refs/remotes/"):].partition("/")
+        if sep and remote_name and remote_branch == branch and patchid._is_ancestor(Path(repo_root), base_sha, sha):
             return True
     return False
 

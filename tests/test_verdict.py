@@ -1172,6 +1172,27 @@ class PrepareAndInstallTests(RepoCase):
         self.assertTrue(res_after.ok, res_after.problems)
         self.assertEqual(res_after.problems, [])
 
+    def test_ladder_remote_base_rejects_nonexistent_and_local_symref_r4_f4(self) -> None:
+        from verifyrig import ladder
+
+        self.git("checkout", "-q", "main")
+        main_sha = self.git("rev-parse", "HEAD")
+
+        # Nonexistent refs/remotes/* must fail closed when repo_root is provided.
+        self.assertFalse(ladder.is_same_branch_remote_base("main", "refs/remotes/ghost/main", repo_root=self.repo))
+        self.assertFalse(ladder.is_same_branch_remote_base("main", "ghost/main", repo_root=self.repo))
+
+        # Local-branch-targeting symref under refs/remotes/ must be rejected by both helpers.
+        self.git("branch", "feat", main_sha)
+        self.git("symbolic-ref", "refs/remotes/origin/main", "refs/heads/feat")
+        self.assertFalse(ladder.is_same_branch_remote_base("main", "refs/remotes/origin/main", repo_root=self.repo))
+        self.assertFalse(ladder.is_same_branch_remote_base("main", "origin/main", repo_root=self.repo))
+        self.assertFalse(ladder.any_remote_covers_base(self.repo, "main", main_sha))
+
+        # repo_root=None retains pure syntax check while rejecting empty remote names.
+        self.assertTrue(ladder.is_same_branch_remote_base("main", "refs/remotes/origin/main", repo_root=None))
+        self.assertFalse(ladder.is_same_branch_remote_base("main", "refs/remotes//main", repo_root=None))
+
 
 if __name__ == "__main__":
     unittest.main()

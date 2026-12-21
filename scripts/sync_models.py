@@ -138,6 +138,41 @@ def _write_text(path: Path, text: str, label: str, *, mode: str = "w") -> None:
         raise SyncError(f"cannot write {label} {path}: {exc}") from exc
 
 
+class _HttpOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Allow HTTP redirects only to http/https targets with a non-empty netloc."""
+
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> Any:
+        try:
+            parsed = urllib.parse.urlparse(newurl)
+        except ValueError as exc:
+            raise urllib.error.URLError(f"unsupported redirect URL {newurl!r}: {exc}") from exc
+        if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+            raise urllib.error.URLError(f"unsupported redirect URL {newurl!r}: only http and https URLs are allowed")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _build_http_opener() -> urllib.request.OpenerDirector:
+    """Build an opener without FTP/file/data handlers so redirects cannot leave http/https."""
+    opener = urllib.request.OpenerDirector()
+    handlers: List[Any] = [
+        urllib.request.ProxyHandler(),
+        urllib.request.UnknownHandler(),
+        urllib.request.HTTPHandler(),
+    ]
+    if hasattr(urllib.request, "HTTPSHandler"):
+        handlers.append(urllib.request.HTTPSHandler())
+    handlers.extend(
+        [
+            urllib.request.HTTPDefaultErrorHandler(),
+            _HttpOnlyRedirectHandler(),
+            urllib.request.HTTPErrorProcessor(),
+        ]
+    )
+    for handler in handlers:
+        opener.add_handler(handler)
+    return opener
+
+
 def _fetch_json(url: str, timeout: int = 30) -> Any:
     try:
         parsed = urllib.parse.urlparse(url)
@@ -153,7 +188,7 @@ def _fetch_json(url: str, timeout: int = 30) -> Any:
                 "User-Agent": f"verifyrig-sync-models/{KIT_VERSION}",
             },
         )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _build_http_opener().open(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8", "replace")
     except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError, ValueError) as exc:
         raise SyncError(f"failed to fetch {url}: {exc}") from exc

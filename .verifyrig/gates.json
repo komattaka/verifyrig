@@ -15,12 +15,9 @@
         "python",
         "-m",
         "unittest",
-        "tests.test_integrity",
-        "tests.test_sync_models",
-        "tests.test_routing_propose",
-        "tests.test_agy_transport",
-        "tests.test_validate_kit",
-        "tests.test_kit_manifest"
+        "discover",
+        "-s",
+        "tests"
       ]
     }
   ],

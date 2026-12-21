@@ -24,7 +24,9 @@ Per-file exemption for downstream upgrades is strictly fail-closed:
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
+import os
 import re
 import sys
 from datetime import datetime
@@ -262,7 +264,7 @@ def _is_valid_manifest_relpath(rel: str) -> bool:
     if rel.startswith("/") or rel.endswith("/") or "//" in rel:
         return False
     parts = rel.split("/")
-    if any(p in ("", ".", "..", "__pycache__") for p in parts):
+    if any(p in ("", ".", "..") or p.lower() == "__pycache__" for p in parts):
         return False
     if parts[-1] == ".DS_Store" or parts[-1].lower().endswith((".pyc", ".pyo")):
         return False
@@ -355,8 +357,13 @@ CORE_TREE_SHA256: str = str(_PACKAGED["core_tree_sha256"]) if _PACKAGED else ""
 KIT_TREE_SHA256: str = str(_PACKAGED["kit_tree_sha256"]) if _PACKAGED else ""
 
 
-def _is_valid_disk_pycache_file(rel: str, expected_files: Mapping[str, str]) -> bool:
-    """Allow ONLY standard Python bytecode inside ``__pycache__/`` matching an expected ``.py`` source."""
+def _is_valid_disk_pycache_file(vr_dir: Path, rel: str, expected_files: Mapping[str, str]) -> bool:
+    """Allow ONLY valid PEP 552 bytecode inside ``__pycache__/`` matching an installed ``.py`` source.
+
+    Rejects sourceless bytecode (including optional scripts not present on disk) and PEP 552
+    ``UNCHECKED_HASH`` bytecode (bitfield 1); ``CHECKED_HASH`` (bitfield 3) must match the on-disk
+    source digest.
+    """
     parts = rel.split("/")
     if len(parts) < 2 or parts[-2] != "__pycache__" or parts.count("__pycache__") != 1:
         return False
@@ -365,7 +372,100 @@ def _is_valid_disk_pycache_file(rel: str, expected_files: Mapping[str, str]) -> 
         return False
     stem = m.group(1)
     source_rel = "/".join([*parts[:-2], f"{stem}.py"])
-    return source_rel in expected_files
+    if source_rel not in expected_files:
+        return False
+    src_path = vr_dir / source_rel
+    pyc_path = vr_dir / rel
+    if src_path.is_symlink() or not src_path.is_file():
+        return False
+    if pyc_path.is_symlink() or not pyc_path.is_file():
+        return False
+    try:
+        with open(str(pyc_path), "rb") as fh:
+            hdr = fh.read(16)
+        if len(hdr) < 16:
+            return False
+        bitfield = int.from_bytes(hdr[4:8], "little")
+        if bitfield == 0:
+            return True
+        if bitfield == 3:
+            return hdr[8:16] == importlib.util.source_hash(src_path.read_bytes())
+        return False
+    except OSError:
+        return False
+
+
+def _check_git_managed_entry(
+    source: str, mode: str, obj_type: Optional[str], full_rel: str, problems: List[str]
+) -> None:
+    if full_rel == ".verifyrig":
+        if mode == "160000":
+            problems.append(f"gitlink (160000) forbidden in managed kit tree ({source}): {full_rel}")
+        elif mode == "120000":
+            problems.append(f"symlink (120000) forbidden in managed kit tree ({source}): {full_rel}")
+        elif obj_type is not None and obj_type != "tree":
+            problems.append(f"non-tree entry ({mode} {obj_type}) forbidden in managed kit tree ({source}): {full_rel}")
+        return
+    if not full_rel.startswith(".verifyrig/"):
+        return
+    rel = full_rel[len(".verifyrig/") :]
+    if not _is_managed_tree_rel(rel):
+        return
+    if mode == "160000":
+        problems.append(f"gitlink (160000) forbidden in managed kit tree ({source}): {full_rel}")
+    elif mode == "120000":
+        problems.append(f"symlink (120000) forbidden in managed kit tree ({source}): {full_rel}")
+    elif obj_type is not None and obj_type != "blob":
+        problems.append(f"non-blob entry ({mode} {obj_type}) forbidden in managed kit tree ({source}): {full_rel}")
+    elif any(p.lower() == "__pycache__" for p in rel.split("/")) or rel.lower().endswith((".pyc", ".pyo")):
+        problems.append(f"tracked bytecode file forbidden in managed kit tree ({source}): {full_rel}")
+
+
+def _git_forbidden_managed_entries(repo_root: Path) -> List[str]:
+    """Reject gitlinks, symlinks, and tracked bytecode in git index or ``HEAD^{tree}`` under ``.verifyrig/``."""
+    env = patchid._real_env()
+    top_proc = patchid._run(["git", "rev-parse", "--show-toplevel"], repo_root, env)
+    if top_proc.returncode != 0:
+        return []
+    top_str = top_proc.stdout.decode("utf-8", "replace").strip()
+    if not top_str:
+        return []
+    if os.path.normcase(str(Path(top_str).resolve())) != os.path.normcase(str(repo_root)):
+        return []
+
+    problems: List[str] = []
+    idx_proc = patchid._run(["git", "ls-files", "-s", "-z", "--", ".verifyrig"], repo_root, env)
+    if idx_proc.returncode != 0:
+        problems.append("cannot inspect .verifyrig/ in git index")
+    else:
+        for rec in idx_proc.stdout.split(b"\0"):
+            if not rec:
+                continue
+            meta, _, raw_path = rec.partition(b"\t")
+            if not raw_path:
+                continue
+            parts = meta.decode("ascii", "replace").split()
+            if len(parts) < 3:
+                continue
+            _check_git_managed_entry("index", parts[0], None, raw_path.decode("utf-8", "replace"), problems)
+
+    head_proc = patchid._run(["git", "rev-parse", "--verify", "--quiet", "HEAD^{tree}"], repo_root, env)
+    if head_proc.returncode == 0 and head_proc.stdout.strip():
+        tree_proc = patchid._run(["git", "ls-tree", "-r", "-z", "HEAD^{tree}", "--", ".verifyrig"], repo_root, env)
+        if tree_proc.returncode != 0:
+            problems.append("cannot inspect .verifyrig/ in HEAD^{tree}")
+        else:
+            for rec in tree_proc.stdout.split(b"\0"):
+                if not rec:
+                    continue
+                meta, _, raw_path = rec.partition(b"\t")
+                if not raw_path:
+                    continue
+                parts = meta.decode("ascii", "replace").split()
+                if len(parts) < 3:
+                    continue
+                _check_git_managed_entry("HEAD", parts[0], parts[1], raw_path.decode("utf-8", "replace"), problems)
+    return problems
 
 
 def _load_tree_manifest(
@@ -416,6 +516,7 @@ def _verify_against_tree(
     if proc.returncode != 0:
         return [f"cannot inspect .verifyrig/ in tree {head_tree[:12]}"]
     entries: Dict[str, Tuple[str, str, str]] = {}  # rel_under_vr -> (mode, obj_type, oid)
+    problems: List[str] = []
     for rec in proc.stdout.split(b"\0"):
         if not rec:
             continue
@@ -427,12 +528,15 @@ def _verify_against_tree(
             continue
         mode, obj_type, oid = parts[0], parts[1], parts[2]
         full_rel = raw_path.decode("utf-8", "replace")
+        if full_rel == ".verifyrig":
+            if mode in ("120000", "160000") or obj_type != "tree":
+                problems.append(f"non-tree entry ({mode} {obj_type}) forbidden for .verifyrig in bound tree")
+            continue
         if not full_rel.startswith(".verifyrig/"):
             continue
         rel = full_rel[len(".verifyrig/") :]
         entries[rel] = (mode, obj_type, oid)
 
-    problems: List[str] = []
     for rel in (*core_files, DATA_RELPATH):
         if rel not in entries:
             problems.append(f"missing core kit file in bound tree: .verifyrig/{rel}")
@@ -540,6 +644,17 @@ def verify_installed(
         elif not dst.is_file():
             problems.append(f"missing core kit file: .verifyrig/{rel}")
 
+    allowed_dirs: set[str] = set()
+    for rel in allowed_set:
+        parts = rel.split("/")
+        for i in range(1, len(parts)):
+            allowed_dirs.add("/".join(parts[:i]))
+        if rel in expected_files and rel.endswith(".py"):
+            src_path = vr_dir / rel
+            if not src_path.is_symlink() and src_path.is_file():
+                parent = "/".join(parts[:-1])
+                allowed_dirs.add(f"{parent}/__pycache__" if parent else "__pycache__")
+
     seen_on_disk: set[str] = set()
     for top in ("AGENTS.md", "index.md"):
         p = vr_dir / top
@@ -557,11 +672,16 @@ def verify_installed(
                 rel = item.relative_to(vr_dir).as_posix()
                 problems.append(f"symlink forbidden in managed kit tree: .verifyrig/{rel}")
                 continue
+            if item.is_dir():
+                rel = item.relative_to(vr_dir).as_posix()
+                if rel not in allowed_dirs:
+                    problems.append(f"unexpected directory in managed kit tree: .verifyrig/{rel}")
+                continue
             if item.is_file():
                 rel = item.relative_to(vr_dir).as_posix()
                 if item.name == ".DS_Store":
                     continue
-                if _is_valid_disk_pycache_file(rel, expected_files):
+                if _is_valid_disk_pycache_file(vr_dir, rel, expected_files):
                     continue
                 seen_on_disk.add(rel)
 
@@ -591,7 +711,8 @@ def verify_installed(
                 problems.append(
                     f"hash mismatch for .verifyrig/{rel} (expected {expected_files[rel][:12]}, got {actual[:12]})"
                 )
-    return problems
+    problems.extend(_git_forbidden_managed_entries(root))
+    return list(dict.fromkeys(problems))
 
 
 def _active_manifest_digests(repo_root: Path, *, head_tree: Optional[str] = None) -> Tuple[Optional[Dict[str, Any]], List[str]]:

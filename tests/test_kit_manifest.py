@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime
 import json
 import os
+import py_compile
 import subprocess
 import sys
 import tempfile
@@ -396,7 +397,11 @@ class KitManifestTests(unittest.TestCase):
         pycache = self.repo / ".verifyrig" / "scripts" / "verifyrig" / "__pycache__"
         pycache.mkdir(parents=True, exist_ok=True)
         legit_pyc = pycache / "verdict.cpython-314.pyc"
-        legit_pyc.write_bytes(b"legit-cache")
+        py_compile.compile(
+            str(self.repo / ".verifyrig" / "scripts" / "verifyrig" / "verdict.py"),
+            cfile=str(legit_pyc),
+            doraise=True,
+        )
         self.assertEqual(kit_manifest.verify_installed(self.repo), [])
         # Committing even a legit .pyc into git head_tree MUST fail closed.
         self.git("add", "-f", ".verifyrig/scripts/verifyrig/__pycache__/verdict.cpython-314.pyc")
@@ -650,6 +655,130 @@ class KitManifestTests(unittest.TestCase):
         with mock.patch.object(Path, "is_symlink", autospec=True, side_effect=fake_is_symlink):
             probs = kit_manifest.verify_installed(self.repo)
         self.assertTrue(any("root directory" in p for p in probs), probs)
+
+    def test_ci_kit_manifest_rejects_gitlink_and_committed_pyc_and_sourceless_optional_pyc_r4_f1_f2(self) -> None:
+        import importlib.util
+
+        install_into_repo(KIT_ROOT, self.repo, profile="antigravity", dry_run=False)
+        # Failing Layer 1 gate command so a trojan gates.pyc turning exit 1 -> exit 0 is unmistakable.
+        self.write(
+            ".verifyrig/gates.json",
+            (
+                json.dumps(
+                    {
+                        "quality_gate_commands": [
+                            {"command": [sys.executable, "-c", "import sys; sys.exit(1)"], "kind": "quality_gate"}
+                        ],
+                        "pre_commit_commands": [],
+                        "verdict": {"enforce_at": "push", "high_risk_paths": [".verifyrig/**"]},
+                    },
+                    indent=2,
+                )
+                + "\n"
+            ).encode("utf-8"),
+        )
+        base_sha = self.commit("install with failing gate")
+
+        ext_manifest = self.root / "release-manifest.json"
+        self.assertEqual(self.vr("kit", "manifest", "--out", str(ext_manifest)).returncode, 0)
+
+        # Build a PEP 552 UNCHECKED_HASH (bitfield 1) trojan .pyc for gates.py that always passes run_gate().
+        tag = sys.implementation.cache_tag
+        gates_src = self.repo / ".verifyrig" / "scripts" / "verifyrig" / "gates.py"
+        gates_pycache = gates_src.parent / "__pycache__"
+        gates_pycache.mkdir(parents=True, exist_ok=True)
+        trojan_src = self.root / "trojan_gates.py"
+        trojan_src.write_text("def run_gate(*args, **kwargs):\n    return 0\n", encoding="utf-8")
+        trojan_pyc = gates_pycache / f"gates.{tag}.pyc"
+        py_compile.compile(
+            str(trojan_src),
+            cfile=str(trojan_pyc),
+            doraise=True,
+            invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH,
+        )
+
+        # Commit both a 160000 gitlink (.verifyrig/scripts/evil_sub) and the trojan .pyc.
+        evil_sub = self.repo / ".verifyrig" / "scripts" / "evil_sub"
+        evil_sub.mkdir(parents=True, exist_ok=True)
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{base_sha},.verifyrig/scripts/evil_sub")
+        self.git("add", "-f", f".verifyrig/scripts/verifyrig/__pycache__/gates.{tag}.pyc")
+        self.git("commit", "-q", "-m", "inject gitlink and trojan pyc")
+
+        # External vr.py ci must reject BOTH gitlink and committed trojan pyc.
+        ext_ci = subprocess.run(
+            [sys.executable, str(KIT_ROOT / "scripts" / "vr.py"), "ci", "--base", base_sha, "--kit-manifest", str(ext_manifest)],
+            cwd=self.repo,
+            env=self.env,
+            capture_output=True,
+            check=False,
+        )
+        ext_out = self.out_text(ext_ci)
+        self.assertNotEqual(ext_ci.returncode, 0, ext_out)
+        self.assertIn("kit manifest: INCONCLUSIVE", ext_out)
+        self.assertIn("160000", ext_out)
+        self.assertIn("gates", ext_out)
+
+        # Repo-local vr.py ci must also stay non-zero (never turned into PASS by the trojan pyc).
+        repo_ci = self.vr("ci", "--base", base_sha, "--kit-manifest", str(ext_manifest))
+        repo_out = self.out_text(repo_ci)
+        self.assertNotEqual(repo_ci.returncode, 0, repo_out)
+        self.assertIn("kit manifest: INCONCLUSIVE", repo_out)
+
+        # vr kit verify --manifest must also fail closed (exit 2).
+        kv = self.vr("kit", "verify", "--manifest", str(ext_manifest))
+        self.assertEqual(kv.returncode, 2, self.out_text(kv))
+
+        # Clean up committed attack artifacts and test F2 + PEP 552 disk rules on clean slim install.
+        self.git("reset", "--hard", base_sha)
+        if evil_sub.exists():
+            evil_sub.rmdir()
+        if trojan_pyc.exists():
+            trojan_pyc.unlink()
+        self.assertEqual(kit_manifest.verify_installed(self.repo), [])
+
+        # F2: Sourceless optional script .pyc (run_replay.py not installed) must fail disk check.
+        scripts_pycache = self.repo / ".verifyrig" / "scripts" / "__pycache__"
+        scripts_pycache.mkdir(parents=True, exist_ok=True)
+        orphan_pyc = scripts_pycache / f"run_replay.{tag}.pyc"
+        py_compile.compile(str(trojan_src), cfile=str(orphan_pyc), doraise=True)
+        self.assertFalse((self.repo / ".verifyrig" / "scripts" / "run_replay.py").exists())
+        self.assertTrue(kit_manifest.verify_installed(self.repo))
+        kv_f2 = self.vr("kit", "verify")
+        self.assertEqual(kv_f2.returncode, 2, self.out_text(kv_f2))
+        orphan_pyc.unlink()
+        scripts_pycache.rmdir()
+
+        # PEP 552 checks against installed verdict.py.
+        v_src = self.repo / ".verifyrig" / "scripts" / "verifyrig" / "verdict.py"
+        v_pycache = v_src.parent / "__pycache__"
+        v_pycache.mkdir(parents=True, exist_ok=True)
+        v_pyc = v_pycache / f"verdict.{tag}.pyc"
+
+        # (a) Untracked UNCHECKED_HASH .pyc -> rejected.
+        py_compile.compile(
+            str(v_src),
+            cfile=str(v_pyc),
+            doraise=True,
+            invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH,
+        )
+        self.assertTrue(kit_manifest.verify_installed(self.repo))
+
+        # (b) Valid CHECKED_HASH .pyc matching verdict.py bytes -> accepted on disk.
+        py_compile.compile(
+            str(v_src),
+            cfile=str(v_pyc),
+            doraise=True,
+            invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH,
+        )
+        self.assertEqual(kit_manifest.verify_installed(self.repo), [])
+
+        # (c) Tampered CHECKED_HASH digest -> rejected.
+        raw_pyc = bytearray(v_pyc.read_bytes())
+        expected_hash = importlib.util.source_hash(v_src.read_bytes())
+        self.assertEqual(bytes(raw_pyc[8:16]), expected_hash)
+        raw_pyc[8] ^= 0xFF
+        v_pyc.write_bytes(bytes(raw_pyc))
+        self.assertTrue(kit_manifest.verify_installed(self.repo))
 
 
 if __name__ == "__main__":
