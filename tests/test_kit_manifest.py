@@ -505,7 +505,17 @@ class KitManifestTests(unittest.TestCase):
     def test_manifest_rejects_non_managed_and_unnormalized_paths_r2_f3(self) -> None:
         install_into_repo(KIT_ROOT, self.repo, profile="antigravity", dry_run=False)
         base_doc = kit_manifest.compute_kit_manifest(KIT_ROOT)
-        for bad_path in ("custom.py", "profile.yaml", "../outside.py", "./scripts/vr.py", "scripts//vr.py", "scripts/foo.pyc"):
+        for bad_path in (
+            "custom.py",
+            "profile.yaml",
+            "../outside.py",
+            "./scripts/vr.py",
+            "scripts//vr.py",
+            "scripts/foo.pyc",
+            "profiles",
+            "scripts",
+            "scripts/verifyrig",
+        ):
             mutated = json.loads(json.dumps(base_doc))
             mutated["files"][bad_path] = "0" * 64
             mutated["core_files"] = sorted(set(mutated["core_files"]) | {bad_path})
@@ -840,13 +850,25 @@ class KitManifestTests(unittest.TestCase):
         (pkg_pycache / f"gates.{tag}.pyc").write_bytes(b"stale-pkg-pyc")
         loose_pyo = self.repo / ".verifyrig" / "scripts" / "stray.pyo"
         loose_pyo.write_bytes(b"stale-pyo")
+        # R7-F1: Root .verifyrig/__pycache__ and root .verifyrig/stray.pyc must also be rejected and purged on reinstall.
+        root_pycache = self.repo / ".verifyrig" / "__pycache__"
+        root_pycache.mkdir(parents=True, exist_ok=True)
+        (root_pycache / f"quality_gate.{tag}.pyc").write_bytes(b"root-stale-pyc")
+        root_pyc = self.repo / ".verifyrig" / "stray.pyc"
+        root_pyc.write_bytes(b"root-stray-pyc")
+        pre_probs = kit_manifest.verify_installed(self.repo)
+        self.assertTrue(any(".verifyrig/__pycache__" in p for p in pre_probs), pre_probs)
+        self.assertTrue(any(".verifyrig/stray.pyc" in p for p in pre_probs), pre_probs)
 
-        # Slim upgrade must purge optional scripts, __pycache__ dirs, and stray .pyo files.
+        # Slim upgrade must purge optional scripts, root & nested __pycache__ dirs, and stray .pyc/.pyo files.
         plan = install_into_repo(KIT_ROOT, self.repo, profile="antigravity", preserve_profile=True, dry_run=False)
         self.assertFalse((self.repo / ".verifyrig" / "scripts" / "sync_models.py").exists())
         self.assertFalse(opt_pycache.exists())
         self.assertFalse(pkg_pycache.exists())
         self.assertFalse(loose_pyo.exists())
+        self.assertFalse(root_pycache.exists())
+        self.assertFalse(root_pyc.exists())
+        self.assertEqual(kit_manifest.verify_installed(self.repo), [])
         self.assertTrue(any("__pycache__" in p for p in plan["removed"]), plan["removed"])
 
         # Immediately verify cleanly without PYTHONDONTWRITEBYTECODE.

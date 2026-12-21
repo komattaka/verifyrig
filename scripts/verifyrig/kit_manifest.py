@@ -280,7 +280,9 @@ def _is_valid_manifest_relpath(rel: str) -> bool:
         return False
     if rel == DATA_RELPATH or f".verifyrig/{rel}" in NEVER_EXEMPT_PATHS:
         return False
-    return _is_canonical_managed_tree_rel(rel)
+    if rel in _MANAGED_TOP_FILES:
+        return True
+    return "/" in rel and parts[0] in _MANAGED_TOP_DIRS
 
 
 def parse_and_validate_manifest_bytes(raw: bytes, label: str, *, require_canonical: bool = True) -> Dict[str, Any]:
@@ -328,6 +330,14 @@ def parse_and_validate_manifest_bytes(raw: bytes, label: str, *, require_canonic
         clean_files[k] = v
     if len({k.lower() for k in clean_files}) != len(clean_files):
         raise ManifestError(f"manifest {label}: case-colliding file entries are forbidden")
+    parent_dirs_lower: set[str] = set()
+    for path_key in (*clean_files, DATA_RELPATH):
+        p_parts = path_key.split("/")
+        for i in range(1, len(p_parts)):
+            parent_dirs_lower.add("/".join(p_parts[:i]).lower())
+    for k in clean_files:
+        if k.lower() in parent_dirs_lower:
+            raise ManifestError(f"manifest {label}: file entry {k!r} collides with a directory prefix")
     if SELF_RELPATH not in core_files or SELF_RELPATH not in clean_files:
         raise ManifestError(f"manifest {label}: {SELF_RELPATH} must be present in core_files and files")
     for rel in core_files:

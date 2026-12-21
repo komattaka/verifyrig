@@ -293,9 +293,18 @@ def install_into_repo(
             if item.suffix == ".py" or item.name == "kit_manifest.json":
                 record_copy(item, vr_dir / "scripts" / CORE_PACKAGE / item.relative_to(core_src))
 
-    # Purge stale bytecode caches so upgrades (including slim installs) pass strict kit verification.
+    # Purge stale bytecode caches (root and managed subdirs) so upgrades pass strict kit verification.
     purge_dirs: list[Path] = []
     purge_files: list[Path] = []
+    if vr_dir.is_dir() and not vr_dir.is_symlink():
+        for child in sorted(vr_dir.iterdir()):
+            if child.name.lower() == "__pycache__":
+                if child.is_dir() and not child.is_symlink():
+                    purge_dirs.append(child)
+                else:
+                    purge_files.append(child)
+            elif (child.is_file() or child.is_symlink()) and child.suffix.lower() in SKIP_COPY_SUFFIXES:
+                purge_files.append(child)
     for subdir in (*MANAGED_DIRS, "scripts"):
         base = vr_dir / subdir
         if base.is_symlink() or not base.is_dir():
@@ -303,8 +312,11 @@ def install_into_repo(
         for item in sorted(base.rglob("*")):
             if any(p.name.lower() == "__pycache__" for p in item.parents if p != base and base in p.parents):
                 continue
-            if item.name.lower() == "__pycache__" and (item.is_dir() or item.is_symlink()):
-                purge_dirs.append(item)
+            if item.name.lower() == "__pycache__":
+                if item.is_dir() and not item.is_symlink():
+                    purge_dirs.append(item)
+                else:
+                    purge_files.append(item)
             elif (item.is_file() or item.is_symlink()) and item.suffix.lower() in SKIP_COPY_SUFFIXES:
                 purge_files.append(item)
     for stale_dir in sorted(purge_dirs, key=lambda p: len(p.parts), reverse=True):

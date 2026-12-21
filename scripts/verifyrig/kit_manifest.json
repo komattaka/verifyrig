@@ -91,7 +91,7 @@
     "templates/quality_gate.template.py",
     "templates/verifier-brief.md"
   ],
-  "core_tree_sha256": "7050468567fe1a0c744d83d5095c1949fc2fa410a8405fb88ecdb238fdf50545",
+  "core_tree_sha256": "686f16af9c40193038b91cad218d28c9c24531b3a3bda028abb969c97cd60e20",
   "files": {
     "AGENTS.md": "7e95cb3d44d66ae023fa46f3759b4135ff7fc544466bdb2a66f209c18d3c5e60",
     "adapters/README.md": "b15e1ce0e25d141129e8da48c35deafcfeb5a3d9bd576e5c37c1a7e545fb0394",
@@ -153,7 +153,7 @@
     "scripts/verifyrig/gates.py": "cedfeeb73a4544187a8c7a676f886ae00bc94707311c23dcb5a8b3cc0794f0d5",
     "scripts/verifyrig/hooks.py": "3c64e0566b569e3722fe51d7bc7fe3c574b1b1fe2fe2c2b29fb46b2ee4bfca77",
     "scripts/verifyrig/jsonschema_lite.py": "3d164ede1c56a30b1726717cb43b4a5c4d1aab8b70804141562b4060291a9638",
-    "scripts/verifyrig/kit_manifest.py": "b988ef11568eb4248a75774835e374b1664c9bcf541ea26cadf86250e284e292",
+    "scripts/verifyrig/kit_manifest.py": "0b04e2f33a20693541b2cc748daaa6776878b593058b3f772307a7785408583c",
     "scripts/verifyrig/ladder.py": "2ebe0e30b29b145d5e290c9df06cdefd8ef9d12f0415b9a827dd18fd4a06492e",
     "scripts/verifyrig/miniyaml.py": "ca0f84db23d6db4cbf927080697665ec6f4952d653e4ccd5eb4d96e33512e6f7",
     "scripts/verifyrig/patchid.py": "a9ddc3700f8242a86cf51aa3af2c744c695326d49b589ab140a141226216a886",
@@ -187,7 +187,7 @@
     "templates/quality_gate.template.py": "406e3433355790a6233b2f6664c58a7f3f0f67f4cf11df49da9fb1e676549aef",
     "templates/verifier-brief.md": "5982856d5a941495b45b1fa4bf9c3f42d0667a9eda97e83c086ac467b7556cc8"
   },
-  "kit_tree_sha256": "3c42f96037550f980e3f8d43e9144ce565e72dece0ce70d1d3f44e92324e731a",
+  "kit_tree_sha256": "486caffa3665348463608f677f29223e0193da0b6ab8e81b627669f91c1a80d5",
   "kit_version": "0.9.0",
   "optional_files": [
     "scripts/replay_report.py",
