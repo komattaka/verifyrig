@@ -1077,6 +1077,57 @@ class PrepareAndInstallTests(RepoCase):
         )
         self.assertNotEqual(c0_sha, c2_sha)
 
+    def test_trunk_amended_fail_cleared_by_pushed_pass_f3(self) -> None:
+        from verifyrig import ladder
+
+        remote = self.root / "origin_f3_amend.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True, capture_output=True)
+        self.git("checkout", "-q", "main")
+        self.write(".verifyrig/.gitignore", b"run/\nverdicts/\ntelemetry/\n")
+        self.commit("ignore local verifyrig state")
+        self.git("remote", "add", "origin", str(remote))
+        self.git("push", "-q", "-u", "origin", "main")
+
+        # Repeat 3 cycles of: commit bad -> FAIL -> amend good -> PASS -> push -> new commit.
+        # Pruning pushed PASS must NEVER resurrect amended FAILs or lock main into STOP.
+        for cycle in range(1, 4):
+            self.write("src/amend.py", f"def v():\n    return -{cycle}\n".encode("utf-8"))
+            self.commit(f"cycle {cycle} bad")
+            b_bad = patchid.compute(self.repo, base="origin/main")[0]
+            self.gate("--base", "origin/main")
+            r_fail = self.record(
+                self.findings_file([_finding(status="CONFIRMED", path="src/amend.py", line=2)], paths=["src/amend.py"], patch=b_bad.patch_id),
+                "--base",
+                "origin/main",
+            )
+            self.assertEqual(r_fail.returncode, 1, self.out_text(r_fail))
+
+            self.write("src/amend.py", f"def v():\n    return {cycle}\n".encode("utf-8"))
+            self.git("add", "src/amend.py")
+            self.git("commit", "-q", "--amend", "-m", f"cycle {cycle} good")
+            b_good = patchid.compute(self.repo, base="origin/main")[0]
+            self.gate("--base", "origin/main")
+            r_pass = self.record(
+                self.findings_file([], paths=["src/amend.py"], patch=b_good.patch_id),
+                "--base",
+                "origin/main",
+            )
+            self.assertEqual(r_pass.returncode, 0, self.out_text(r_pass))
+            self.git("push", "-q", "origin", "main")
+
+        # Brand-new commit on top of the pushed amended-and-passed cycles must start clean at round 1.
+        self.write("src/amend.py", b"def v():\n    return 99\n")
+        self.commit("fresh commit after 3 amended cycles")
+        b_next = patchid.compute(self.repo, base="origin/main")[0]
+        self.assertEqual(
+            ladder.failed_rounds_before(self.repo, "main", b_next.patch_id, base_ref="origin/main", base_sha=b_next.base_sha, scope="range"),
+            0,
+        )
+        self.assertEqual(
+            verdict.earlier_authors(self.repo, "main", b_next.patch_id, base_ref="origin/main", base_sha=b_next.base_sha, scope="range"),
+            [],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

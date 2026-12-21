@@ -127,8 +127,11 @@ def check_script_references(kit_root: Path) -> list[str]:
 
 def check_markdown_links(kit_root: Path) -> list[str]:
     errors: list[str] = []
+    is_installed_dir = not (kit_root / "templates" / "install_into_repo.py").is_file()
     for md_file in sorted(kit_root.rglob("*.md")):
         rel_parts = md_file.relative_to(kit_root).parts
+        if is_installed_dir and rel_parts and rel_parts[0] in ("run", "verdicts", "telemetry"):
+            continue
         if ".verifyrig" in rel_parts:
             idx = rel_parts.index(".verifyrig")
             if idx + 1 < len(rel_parts) and rel_parts[idx + 1] in ("run", "verdicts", "telemetry"):
@@ -543,61 +546,52 @@ def check_python_hygiene(kit_root: Path) -> list[str]:
     return errors
 
 
-def _read_manifest_constants(manifest_path: Path) -> dict[str, object]:
-    tree = ast.parse(manifest_path.read_text(encoding="utf-8"), filename=str(manifest_path))
-    wanted = {"CORE_FILES", "KIT_FILES_SHA256", "CORE_TREE_SHA256", "KIT_TREE_SHA256"}
-    out: dict[str, object] = {}
-    for node in tree.body:
-        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id in wanted and node.value is not None:
-            out[node.target.id] = ast.literal_eval(node.value)
-        elif isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name) and node.targets[0].id in wanted:
-            out[node.targets[0].id] = ast.literal_eval(node.value)
-    return out
-
-
 def check_kit_manifest(kit_root: Path) -> list[str]:
-    """Verify ``scripts/verifyrig/kit_manifest.py`` matches all managed files (design v0.9)."""
+    """Verify ``scripts/verifyrig/kit_manifest.json`` matches all managed files (design v0.9)."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from verifyrig import kit_manifest
 
-    manifest_file = kit_root / "scripts" / "verifyrig" / "kit_manifest.py"
+    manifest_file = kit_root / "scripts" / "verifyrig" / "kit_manifest.json"
     if not manifest_file.is_file():
-        return ["scripts/verifyrig/kit_manifest.py is missing"]
+        return ["scripts/verifyrig/kit_manifest.json is missing; run `python scripts/validate_kit.py --update-manifest`"]
     try:
-        recorded = _read_manifest_constants(manifest_file)
-    except (OSError, SyntaxError, ValueError, UnicodeDecodeError) as exc:
-        return [f"scripts/verifyrig/kit_manifest.py is unreadable: {exc}"]
-
-    rec_files = recorded.get("KIT_FILES_SHA256")
-    rec_core = recorded.get("CORE_FILES")
-    rec_core_sha = recorded.get("CORE_TREE_SHA256")
-    rec_kit_sha = recorded.get("KIT_TREE_SHA256")
-    if not isinstance(rec_files, dict) or not isinstance(rec_core, tuple):
-        return ["scripts/verifyrig/kit_manifest.py is missing CORE_FILES or KIT_FILES_SHA256"]
+        recorded = kit_manifest.parse_and_validate_manifest_bytes(
+            manifest_file.read_bytes(), str(manifest_file), require_canonical=True
+        )
+    except (OSError, kit_manifest.ManifestError) as exc:
+        return [f"scripts/verifyrig/kit_manifest.json is invalid: {exc}"]
 
     is_source_kit = (kit_root / "templates" / "install_into_repo.py").is_file()
     computed = kit_manifest.compute_kit_manifest(kit_root)
     errors: list[str] = []
     if is_source_kit:
-        if rec_core != computed["core_files"]:
-            errors.append("kit_manifest.py CORE_FILES differs from kit tree; run `python scripts/validate_kit.py --update-manifest`")
-        if rec_files != computed["files"]:
+        if recorded["core_files"] != computed["core_files"]:
+            errors.append(
+                "kit_manifest.json core_files differs from kit tree; run `python scripts/validate_kit.py --update-manifest`"
+            )
+        if recorded["files"] != computed["files"]:
             changed = sorted(
-                k for k in set(rec_files) | set(computed["files"]) if rec_files.get(k) != computed["files"].get(k)
+                k
+                for k in set(recorded["files"]) | set(computed["files"])
+                if recorded["files"].get(k) != computed["files"].get(k)
             )
             shown = ", ".join(changed[:5]) + (" ..." if len(changed) > 5 else "")
             errors.append(
-                f"kit_manifest.py KIT_FILES_SHA256 differs from kit tree ({shown}); "
+                f"kit_manifest.json files differ from kit tree ({shown}); "
                 "run `python scripts/validate_kit.py --update-manifest`"
             )
-        if rec_core_sha != computed["core_tree_sha256"] or rec_kit_sha != computed["kit_tree_sha256"]:
+        if (
+            recorded["core_tree_sha256"] != computed["core_tree_sha256"]
+            or recorded["kit_tree_sha256"] != computed["kit_tree_sha256"]
+        ):
             errors.append(
-                "kit_manifest.py tree digests differ from kit tree; run `python scripts/validate_kit.py --update-manifest`"
+                "kit_manifest.json tree digests differ from kit tree; run `python scripts/validate_kit.py --update-manifest`"
             )
         return errors
 
     # Installed `.verifyrig/` copy: every core file must exist and every installed managed file must match.
-    for rel in rec_core:
+    rec_files = recorded["files"]
+    for rel in recorded["core_files"]:
         if rel not in computed["files"]:
             errors.append(f"installed kit missing core file: {rel}")
     for rel, actual in sorted(computed["files"].items()):
@@ -638,7 +632,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--update-manifest",
         action="store_true",
-        help="Regenerate scripts/verifyrig/kit_manifest.py before running validation",
+        help="Regenerate scripts/verifyrig/kit_manifest.json before running validation",
     )
     args = parser.parse_args(argv)
 
@@ -649,7 +643,7 @@ def main(argv: list[str] | None = None) -> int:
 
         changed = kit_manifest.update_manifest_file(root)
         status = "updated" if changed else "already up to date"
-        print(f"[manifest] scripts/verifyrig/kit_manifest.py {status}")
+        print(f"[manifest] scripts/verifyrig/kit_manifest.json {status}")
     ok, errors = validate_kit(root)
     if ok:
         print(f"[PASS] verifyrig integrity verified cleanly at {root}")

@@ -172,7 +172,7 @@ def history(
             continue
         if doc.get("branch") != branch:
             continue
-        if prune_pushed and base_sha and is_superseded_by_base(repo_root, doc, base_sha):
+        if prune_pushed and base_sha and doc.get("verdict") != "PASS" and is_superseded_by_base(repo_root, doc, base_sha):
             continue
         try:
             mtime = path.stat().st_mtime_ns  # created_at has one-second resolution; mtime orders ties

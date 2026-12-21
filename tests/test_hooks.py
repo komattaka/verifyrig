@@ -642,6 +642,19 @@ class ChainedOverlapTests(HookRepoCase):
         local.write_text("#!/bin/sh\necho touching main.ts\n", encoding="utf-8")
         self.assertEqual(hooks.detect_chained_fast_overlaps(self.repo), [])
 
+        # F8: Repeated .// or ././ prefixes normalize cleanly in both gate signatures and pre-commit.local.
+        self.assertEqual(hooks._command_signatures([".//scripts/lint.py"]), ["scripts/lint.py", "lint.py"])
+        self.assertEqual(hooks._command_signatures(["python", ".//scripts/lint.py"]), ["scripts/lint.py", "lint.py"])
+        self.assertEqual(hooks._command_signatures(["python", "././scripts//lint.py"]), ["scripts/lint.py", "lint.py"])
+        self.write_gates(
+            quality_gate_commands=[{"command": ["python", ".//scripts/lint.py"], "tier": "fast"}],
+        )
+        self.commit("add double-slash lint fast gate")
+        local.write_text("#!/bin/sh\npython scripts/lint.py\n", encoding="utf-8")
+        self.assertEqual(hooks.detect_chained_fast_overlaps(self.repo), ["gate_cmd_1 (scripts/lint.py)"])
+        local.write_text("#!/bin/sh\npython ././scripts/lint.py\n", encoding="utf-8")
+        self.assertEqual(hooks.detect_chained_fast_overlaps(self.repo), ["gate_cmd_1 (scripts/lint.py)"])
+
 
 # --------------------------------------------------------------------------- Windows: no bash on PATH
 

@@ -1148,11 +1148,20 @@ class VerifyRigTests(unittest.TestCase):
             (wt / ".verifyrig" / "scripts" / "vr.py").write_text("# installed vr\n", encoding="utf-8")
             self.assertEqual(runner._vr_command(wt), "python3 .verifyrig/scripts/vr.py")
 
-            # Runtime artifacts under .verifyrig/run/ must not trip check_markdown_links.
+            # Runtime artifacts under .verifyrig/run/ must not trip check_markdown_links (repo root OR installed .verifyrig).
             brief = wt / ".verifyrig" / "run" / "abc123" / "brief.md"
             brief.parent.mkdir(parents=True)
             brief.write_text("See [broken](does-not-exist.md)\n", encoding="utf-8")
             self.assertEqual(check_markdown_links(wt), [])
+
+            installed_repo = Path(tmp) / "installed_app"
+            installed_repo.mkdir()
+            install_into_repo(KIT_ROOT, installed_repo, profile="antigravity", dry_run=False)
+            inst_brief = installed_repo / ".verifyrig" / "run" / "deadbeef" / "brief.md"
+            inst_brief.parent.mkdir(parents=True)
+            inst_brief.write_text("See [spec](docs/spec.md)\n", encoding="utf-8")
+            ok_vr, errs_vr = validate_kit(installed_repo / ".verifyrig")
+            self.assertTrue(ok_vr, errs_vr)
 
 
 if __name__ == "__main__":

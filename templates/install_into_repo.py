@@ -284,13 +284,14 @@ def install_into_repo(
             if not dry_run:
                 stale.unlink()
 
-    # Portable core package used by scripts/vr.py (design v0.5 §2).
+    # Portable core package used by scripts/vr.py (design v0.5 §2, v0.9 kit_manifest.json).
     core_src = kit_root / "scripts" / CORE_PACKAGE
     if core_src.is_dir():
-        for item in sorted(core_src.rglob("*.py")):
-            if _should_skip_copy(item):
+        for item in sorted(core_src.rglob("*")):
+            if not item.is_file() or _should_skip_copy(item):
                 continue
-            record_copy(item, vr_dir / "scripts" / CORE_PACKAGE / item.relative_to(core_src))
+            if item.suffix == ".py" or item.name == "kit_manifest.json":
+                record_copy(item, vr_dir / "scripts" / CORE_PACKAGE / item.relative_to(core_src))
 
     # Verdicts and run outputs are local and git-ignored by default (D1).
     gitignore = vr_dir / ".gitignore"
@@ -401,22 +402,18 @@ def main(argv: list[str] | None = None) -> int:
     print(f"  Preserved existing project:   {len(result['preserved'])} -> {result['preserved']}")
     if result.get("removed"):
         print(f"  Removed stale optional files: {len(result['removed'])} -> {result['removed']}")
-    manifest_file = kit_root / "scripts" / CORE_PACKAGE / "kit_manifest.py"
+    manifest_file = kit_root / "scripts" / CORE_PACKAGE / "kit_manifest.json"
     if manifest_file.is_file():
-        import ast
-
-        tree = ast.parse(manifest_file.read_text(encoding="utf-8"), filename=str(manifest_file))
-        consts: dict[str, object] = {}
-        for node in tree.body:
-            if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value is not None:
-                if node.target.id in ("CORE_TREE_SHA256", "KIT_TREE_SHA256"):
-                    consts[node.target.id] = ast.literal_eval(node.value)
-        core_sha = consts.get("CORE_TREE_SHA256")
-        kit_sha = consts.get("KIT_TREE_SHA256")
+        try:
+            manifest_doc = json.loads(manifest_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            manifest_doc = {}
+        core_sha = manifest_doc.get("core_tree_sha256") if isinstance(manifest_doc, dict) else None
+        kit_sha = manifest_doc.get("kit_tree_sha256") if isinstance(manifest_doc, dict) else None
         if core_sha and kit_sha:
-            print(f"  Kit manifest digests:         core_tree_sha256={core_sha} kit_tree_sha256={kit_sha}")
+            print(f"  Kit manifest digests:         kit_tree_sha256={kit_sha} core_tree_sha256={core_sha}")
             print(
-                "  Verified upgrade flow (v0.9): approve core_tree_sha256 via `vr decision add` (scope .verifyrig/**), "
+                "  Verified upgrade flow (v0.9): approve kit_tree_sha256 via `vr decision add` (scope .verifyrig/**), "
                 "then run `vr kit verify` and `vr verdict record --kit-upgrade`."
             )
     for warn in result.get("warnings", ()):

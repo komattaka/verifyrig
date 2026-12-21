@@ -1215,52 +1215,61 @@ def verify(repo_root: Path, binding: patchid.Binding) -> CheckResult:
             f"gates.json is now {cfg.gates_sha256}"
         )
 
+    is_kit_upgrade = doc["verifier"]["attested_by"] == "kit-manifest"
     rdir = run_dir(repo_root, patch)
     l1_exists, _ = _read_json(rdir / "layer1.json")
     if l1_exists and not jsonschema_lite.json_equal(read_layer1(repo_root, patch, vschema), layer1):
         problems.append("stored layer1 differs from .verifyrig/run/<patch-id>/layer1.json")
-    fpath = rdir / "findings.json"
     fdoc_stored = doc["findings_document"]
-    if fpath.is_file():
-        raw = fpath.read_bytes()
-        if hashlib.sha256(raw).hexdigest() != fdoc_stored["sha256"]:
-            problems.append("stored findings_document.sha256 differs from .verifyrig/run/<patch-id>/findings.json")
-        else:
-            fresh = findings.parse(raw, fschema)
-            if fresh.valid != fdoc_stored["valid"]:
-                problems.append("stored findings_document.valid does not match the findings file")
-            elif fresh.valid and not jsonschema_lite.json_equal(
-                findings.rebuild(doc),
-                findings.rebuild(
-                    {
-                        "verifier_patch_id": fresh.data["patch_id"],
-                        "verifier": fresh.data["verifier"],
-                        "coverage": fresh.data["coverage"],
-                        "findings": claimed_findings(fresh.data["findings"]),
-                        "summary": fresh.data["summary"],
-                    }
-                ),
-            ):
-                problems.append("stored findings differ from .verifyrig/run/<patch-id>/findings.json")
-    if fdoc_stored["valid"]:
-        rebuilt_errors = findings.validate_document(findings.rebuild(doc), fschema)
-        if rebuilt_errors:
-            problems.append("stored findings are not a valid findings document: " + "; ".join(rebuilt_errors[:3]))
-    try:
-        tm = read_threat_model_sha(repo_root, patch)
-    except ConfigError as exc:
-        problems.append(exc.message)
-    else:
-        if (rdir / "brief.json").is_file() and tm != doc["threat_model_sha256"]:
-            problems.append("stored threat_model_sha256 differs from the prepared brief")
-
     runner_rec = doc.get("runner")
-    stdout_file = rdir / "runner.stdout"
-    if isinstance(runner_rec, dict) and runner_rec.get("stdout_sha256") and stdout_file.is_file():
-        if hashlib.sha256(stdout_file.read_bytes()).hexdigest() != runner_rec["stdout_sha256"]:
-            problems.append("stored runner.stdout_sha256 differs from .verifyrig/run/<patch-id>/runner.stdout")
-    if doc["verifier"]["attested_by"] == "vr" and isinstance(runner_rec, dict):
-        problems.extend(attestation_problems(repo_root, doc, cfg))
+    if is_kit_upgrade:
+        if fdoc_stored.get("valid") is not False or fdoc_stored.get("sha256") is not None:
+            problems.append("kit-manifest verdict must not bind a findings document")
+        if doc.get("threat_model_sha256") is not None:
+            problems.append("kit-manifest verdict must not bind a threat model")
+        if runner_rec is not None:
+            problems.append("kit-manifest verdict must not bind a runner record")
+    else:
+        fpath = rdir / "findings.json"
+        if fpath.is_file():
+            raw = fpath.read_bytes()
+            if hashlib.sha256(raw).hexdigest() != fdoc_stored["sha256"]:
+                problems.append("stored findings_document.sha256 differs from .verifyrig/run/<patch-id>/findings.json")
+            else:
+                fresh = findings.parse(raw, fschema)
+                if fresh.valid != fdoc_stored["valid"]:
+                    problems.append("stored findings_document.valid does not match the findings file")
+                elif fresh.valid and not jsonschema_lite.json_equal(
+                    findings.rebuild(doc),
+                    findings.rebuild(
+                        {
+                            "verifier_patch_id": fresh.data["patch_id"],
+                            "verifier": fresh.data["verifier"],
+                            "coverage": fresh.data["coverage"],
+                            "findings": claimed_findings(fresh.data["findings"]),
+                            "summary": fresh.data["summary"],
+                        }
+                    ),
+                ):
+                    problems.append("stored findings differ from .verifyrig/run/<patch-id>/findings.json")
+        if fdoc_stored["valid"]:
+            rebuilt_errors = findings.validate_document(findings.rebuild(doc), fschema)
+            if rebuilt_errors:
+                problems.append("stored findings are not a valid findings document: " + "; ".join(rebuilt_errors[:3]))
+        try:
+            tm = read_threat_model_sha(repo_root, patch)
+        except ConfigError as exc:
+            problems.append(exc.message)
+        else:
+            if (rdir / "brief.json").is_file() and tm != doc["threat_model_sha256"]:
+                problems.append("stored threat_model_sha256 differs from the prepared brief")
+
+        stdout_file = rdir / "runner.stdout"
+        if isinstance(runner_rec, dict) and runner_rec.get("stdout_sha256") and stdout_file.is_file():
+            if hashlib.sha256(stdout_file.read_bytes()).hexdigest() != runner_rec["stdout_sha256"]:
+                problems.append("stored runner.stdout_sha256 differs from .verifyrig/run/<patch-id>/runner.stdout")
+        if doc["verifier"]["attested_by"] == "vr" and isinstance(runner_rec, dict):
+            problems.extend(attestation_problems(repo_root, doc, cfg))
 
     citer = Citations(repo_root, binding, stats.paths, cfg)
     if "earlier_authors" in doc:  # recompute what was true at record time (R4 at high reads the stored list)
@@ -1281,11 +1290,10 @@ def verify(repo_root: Path, binding: patchid.Binding) -> CheckResult:
             fresh_rounds = earlier_authors(repo_root, doc["branch"], patch, doc["created_at"])
         if not jsonschema_lite.json_equal(fresh_rounds, doc["earlier_authors"]):
             problems.append("stored earlier_authors does not match the branch's earlier verdicts: the verdict is stale or was edited")
-    is_kit_upgrade = doc["verifier"]["attested_by"] == "kit-manifest"
     upgrade_problems: List[str] = []
     if is_kit_upgrade:
         upgrade_problems = list(kit_manifest.verify_installed(repo_root, head_tree=binding.head_tree))
-        _live_dec, live_dec_err = kit_manifest.approved_upgrade_decision(repo_root)
+        _live_dec, live_dec_err = kit_manifest.approved_upgrade_decision(repo_root, head_tree=binding.head_tree)
         if live_dec_err:
             upgrade_problems.append(live_dec_err)
         problems.extend(upgrade_problems)

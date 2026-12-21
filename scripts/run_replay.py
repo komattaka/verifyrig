@@ -841,7 +841,7 @@ def _run_agent_cmd(
             path_val = _env_get_ci(env, "PATH")
             prog = expanded[0]
             exe: str | None = None
-            if "/" in prog or "\\" in prog:
+            if "/" in prog or "\\" in prog or ntpath.splitdrive(prog)[0]:
                 cand = Path(prog)
                 is_abs = cand.is_absolute() or ntpath.isabs(prog)
                 prog_drive, prog_tail = ntpath.splitdrive(prog)
@@ -853,6 +853,11 @@ def _run_agent_cmd(
                         cwd_drive = ntpath.splitdrive(os.fspath(cwd_resolved))[0]
                         if cwd_drive and prog_drive.upper() == cwd_drive.upper():
                             cand = cwd_resolved / prog_tail
+                        else:
+                            raise ValueError(
+                                f"cross-drive relative Windows executable {prog!r} cannot be resolved "
+                                f"against trial cwd {cwd_resolved}"
+                            )
                 if cand.is_file() and ntpath.splitext(str(cand))[1].lower() in _WIN_DIRECT_EXEC_EXTS:
                     exe = str(cand)
                 else:

@@ -195,6 +195,14 @@ def _is_generic_interpreter(token: str) -> bool:
     return bool(re.match(r"^python3(?:\.\d+)*\Z", base)) or base in _GENERIC_INTERPRETERS
 
 
+def _clean_rel_token(token: str) -> str:
+    norm = token.strip().replace("\\", "/")
+    norm = re.sub(r"^(?:\./+)+", "", norm)
+    if norm.startswith("/"):
+        return "/" + re.sub(r"/+", "/", norm.lstrip("/"))
+    return re.sub(r"/+", "/", norm)
+
+
 def _command_signatures(argv: Sequence[str]) -> List[str]:
     """Identify script/module/binary tokens of a gate command for overlap detection with chained hooks."""
     sigs: List[str] = []
@@ -204,9 +212,7 @@ def _command_signatures(argv: Sequence[str]) -> List[str]:
     if first_norm and not first_norm.startswith("-") and not first_is_generic and (
         first_norm.lower().endswith(_SCRIPT_EXTS) or "/" in first_norm
     ):
-        cleaned = first_norm
-        while cleaned.startswith("./"):
-            cleaned = cleaned[2:]
+        cleaned = _clean_rel_token(first_norm)
         sigs.append(cleaned)
         base = cleaned.rsplit("/", 1)[-1]
         if base and base != cleaned and not _is_generic_interpreter(base):
@@ -223,22 +229,17 @@ def _command_signatures(argv: Sequence[str]) -> List[str]:
             if prev in ("-c", "-e", "--eval"):
                 break
             if norm.lower().endswith(_SCRIPT_EXTS):
-                cleaned = norm
-                while cleaned.startswith("./"):
-                    cleaned = cleaned[2:]
+                cleaned = _clean_rel_token(norm)
                 sigs.append(cleaned)
                 base = cleaned.rsplit("/", 1)[-1]
                 if base and base != cleaned and not _is_generic_interpreter(base):
                     sigs.append(base)
             break
     if not sigs and argv:
-        first = first_norm
-        while first.startswith("./"):
-            first = first[2:]
+        first = _clean_rel_token(first_norm)
         second = argv[1].strip().replace("\\", "/") if len(argv) >= 2 else ""
         if second and not second.startswith("-"):
-            while second.startswith("./"):
-                second = second[2:]
+            second = _clean_rel_token(second)
             if first and second:
                 sigs.append(f"{first} {second}")
         elif first and not first_is_generic:
@@ -256,7 +257,7 @@ def detect_chained_fast_overlaps(root: Path) -> List[str]:
     except OSError:
         return []
     active_lines = [
-        re.sub(r"(?<![A-Za-z0-9_./-])\./+", "", ln.strip().replace("\\", "/"))
+        re.sub(r"(?<![A-Za-z0-9_./-])(?:\./+)+", "", ln.strip().replace("\\", "/"))
         for ln in local_text.splitlines()
         if ln.strip() and not ln.lstrip().startswith("#")
     ]

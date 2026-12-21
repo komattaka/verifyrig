@@ -1689,6 +1689,21 @@ class BenchmarkPipelineDryRunTests(ArmsCase):
         self.assertEqual(res, "C:\\fallback\\myagent.CMD")
         self.assertEqual(seen_calls, ["C:\\work\\trial\\relbin\\myagent", "C:\\fallback\\myagent"])
 
+        # F7: Cross-drive relative executable (D:sub\tool.cmd or D:tool.cmd) must fail closed without calling shutil.which.
+        for bad_prog in ("D:sub\\tool.cmd", "D:tool.cmd"):
+            with mock.patch.object(run_replay.os, "name", "nt"):
+                with mock.patch.object(run_replay.shutil, "which") as m_which:
+                    with self.assertRaises(ValueError) as ctx:
+                        run_replay._run_agent_cmd(
+                            f"{bad_prog} {{prompt}}",
+                            "hello",
+                            task_path,
+                            trial_dir,
+                            {"COMSPEC": "C:\\Windows\\System32\\cmd.exe"},
+                        )
+                    self.assertIn("cross-drive relative", str(ctx.exception))
+                    self.assertFalse(m_which.called, f"shutil.which must not be called for {bad_prog!r}")
+
 
 if __name__ == "__main__":
     unittest.main()

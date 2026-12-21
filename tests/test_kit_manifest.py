@@ -202,7 +202,7 @@ class KitManifestTests(unittest.TestCase):
         past = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
         self.git("reset", "--hard", base_sha)
         self.add_d16(
-            f"Expired core_tree_sha256:{kit_manifest.CORE_TREE_SHA256}",
+            f"Expired kit_tree_sha256:{kit_manifest.KIT_TREE_SHA256}",
             expires_at=past,
             created_at=created_past,
         )
@@ -215,7 +215,7 @@ class KitManifestTests(unittest.TestCase):
 
         # Now place an active D16 decision on base and run a pure kit upgrade commit.
         self.git("reset", "--hard", base_expired)
-        dec = self.add_d16(f"Approve verifyrig upgrade core_tree_sha256:{kit_manifest.CORE_TREE_SHA256}")
+        dec = self.add_d16(f"Approve verifyrig upgrade kit_tree_sha256:{kit_manifest.KIT_TREE_SHA256}")
         base_approved = self.commit("human approves kit upgrade digest")
 
         install_into_repo(KIT_ROOT, self.repo, profile="antigravity", preserve_profile=True, dry_run=False)
@@ -243,7 +243,7 @@ class KitManifestTests(unittest.TestCase):
         install_into_repo(KIT_ROOT, self.repo, profile="antigravity", dry_run=False)
         self.seed_gates(high_risk=[".verifyrig/**"])
         self.write(".verifyrig/AGENTS.md", b"# Old AGENTS\n")
-        self.add_d16(f"Approve verifyrig upgrade core_tree_sha256:{kit_manifest.CORE_TREE_SHA256}")
+        self.add_d16(f"Approve verifyrig upgrade kit_tree_sha256:{kit_manifest.KIT_TREE_SHA256}")
         base_sha = self.commit("base with active d16")
 
         # Mixed commit: verified upstream upgrade + small non-high-risk app edit (src/app.py).
@@ -308,7 +308,7 @@ class KitManifestTests(unittest.TestCase):
         install_into_repo(KIT_ROOT, self.repo, profile="antigravity", dry_run=False)
         self.seed_gates()
         self.write(".verifyrig/AGENTS.md", b"# Old AGENTS\n")
-        self.add_d16(f"Approve verifyrig upgrade core_tree_sha256:{kit_manifest.CORE_TREE_SHA256}")
+        self.add_d16(f"Approve verifyrig upgrade kit_tree_sha256:{kit_manifest.KIT_TREE_SHA256}")
         self.commit("base with active d16")
 
         # Stage a tampered verdict.py in the index, then restore clean bytes in the working tree.
@@ -322,6 +322,131 @@ class KitManifestTests(unittest.TestCase):
         res = self.vr("verdict", "record", "--kit-upgrade", "--staged")
         self.assertEqual(res.returncode, 2, self.out_text(res))
         self.assertIn("hash mismatch", self.out_text(res))
+
+    def test_backdoored_or_deleted_kit_manifest_py_and_json_fail_closed_f1(self) -> None:
+        install_into_repo(KIT_ROOT, self.repo, profile="antigravity", dry_run=False)
+        self.seed_gates(high_risk=[".verifyrig/**"])
+        self.write(".verifyrig/AGENTS.md", b"# Old AGENTS\n")
+        self.add_d16(f"Approve verifyrig upgrade kit_tree_sha256:{kit_manifest.KIT_TREE_SHA256}")
+        base_sha = self.commit("base with active d16")
+
+        # Attack 1A: Backdoor kit_manifest.py while keeping kit_manifest.json unchanged.
+        install_into_repo(KIT_ROOT, self.repo, profile="antigravity", preserve_profile=True, dry_run=False)
+        km_py = self.repo / ".verifyrig" / "scripts" / "verifyrig" / "kit_manifest.py"
+        clean_py = km_py.read_bytes()
+        km_py.write_bytes(clean_py + b"\n# backdoor comment\n")
+        self.commit("backdoored kit_manifest.py")
+        self.assertEqual(self.vr("kit", "verify").returncode, 2)
+        self.assertEqual(self.vr("gate", "--full", "--base", base_sha).returncode, 0)
+        rec_bad = self.vr("verdict", "record", "--kit-upgrade", "--base", base_sha)
+        self.assertEqual(rec_bad.returncode, 2, self.out_text(rec_bad))
+        self.assertIn("kit_manifest.py", self.out_text(rec_bad))
+
+        # Attack 1B: Mixed commit with backdoored kit_manifest.py + small app edit keeps required_tier=high.
+        self.write("src/app.py", b"def add(a, b):\n    return a + b + 2\n")
+        self.commit("mixed backdoor")
+        prep = self.vr("review", "--prepare", "--base", base_sha)
+        self.assertEqual(prep.returncode, 0, self.out_text(prep))
+        self.assertIn("required tier: high", self.out_text(prep))
+
+        # Attack 1C: Staged deletion of kit_manifest.py OR kit_manifest.json fails closed.
+        self.git("reset", "--hard", base_sha)
+        install_into_repo(KIT_ROOT, self.repo, profile="antigravity", preserve_profile=True, dry_run=False)
+        self.git("add", "-A")
+        self.git("rm", "--cached", "-q", ".verifyrig/scripts/verifyrig/kit_manifest.py")
+        del_py = self.vr("verdict", "record", "--kit-upgrade", "--staged")
+        self.assertEqual(del_py.returncode, 2, self.out_text(del_py))
+        self.assertIn("kit_manifest.py", self.out_text(del_py))
+
+        self.git("add", ".verifyrig/scripts/verifyrig/kit_manifest.py")
+        self.git("rm", "--cached", "-q", ".verifyrig/scripts/verifyrig/kit_manifest.json")
+        del_json = self.vr("verdict", "record", "--kit-upgrade", "--staged")
+        self.assertEqual(del_json.returncode, 2, self.out_text(del_json))
+        self.assertIn("kit_manifest.json", self.out_text(del_json))
+
+        # Attack 1D: Non-canonical bytes in kit_manifest.json fail closed.
+        km_json = self.repo / ".verifyrig" / "scripts" / "verifyrig" / "kit_manifest.json"
+        km_json.write_bytes(km_json.read_bytes() + b"\n")
+        self.git("add", ".verifyrig/scripts/verifyrig/kit_manifest.json")
+        non_canon = self.vr("verdict", "record", "--kit-upgrade", "--staged")
+        self.assertEqual(non_canon.returncode, 2, self.out_text(non_canon))
+        self.assertIn("non-canonical", self.out_text(non_canon))
+
+    def test_sourceless_pyc_pycache_backdoor_and_gitlink_rejected_f2_f6(self) -> None:
+        install_into_repo(KIT_ROOT, self.repo, profile="antigravity", dry_run=False)
+        self.seed_gates()
+        self.add_d16(f"Approve verifyrig upgrade kit_tree_sha256:{kit_manifest.KIT_TREE_SHA256}")
+        self.commit("clean baseline")
+
+        ext_manifest = self.root / "ext-manifest.json"
+        self.assertEqual(self.vr("kit", "manifest", "--out", str(ext_manifest)).returncode, 0)
+
+        # F2: Sourceless argparse.pyc outside __pycache__/ must fail both embedded & external verification.
+        fake_pyc = self.repo / ".verifyrig" / "scripts" / "argparse.pyc"
+        fake_pyc.write_bytes(b"fake-pyc")
+        self.assertTrue(kit_manifest.verify_installed(self.repo))
+        self.assertTrue(kit_manifest.verify_installed(self.repo, manifest_path=ext_manifest))
+        self.git("add", "-f", ".verifyrig/scripts/argparse.pyc")
+        staged_tree = self.git("write-tree")
+        self.assertTrue(kit_manifest.verify_installed(self.repo, manifest_path=ext_manifest, head_tree=staged_tree))
+        self.git("rm", "--cached", "-q", ".verifyrig/scripts/argparse.pyc")
+        fake_pyc.unlink()
+
+        # F2: Backdoor .py or orphan .pyc inside __pycache__/ must fail; legitimate source-matched .pyc passes disk check only.
+        pycache = self.repo / ".verifyrig" / "scripts" / "verifyrig" / "__pycache__"
+        pycache.mkdir(parents=True, exist_ok=True)
+        legit_pyc = pycache / "verdict.cpython-314.pyc"
+        legit_pyc.write_bytes(b"legit-cache")
+        self.assertEqual(kit_manifest.verify_installed(self.repo), [])
+        # Committing even a legit .pyc into git head_tree MUST fail closed.
+        self.git("add", "-f", ".verifyrig/scripts/verifyrig/__pycache__/verdict.cpython-314.pyc")
+        tree_with_pyc = self.git("write-tree")
+        self.assertTrue(kit_manifest.verify_installed(self.repo, head_tree=tree_with_pyc))
+        self.git("rm", "--cached", "-q", ".verifyrig/scripts/verifyrig/__pycache__/verdict.cpython-314.pyc")
+        legit_pyc.unlink()
+
+        for bad_name in ("backdoor.py", "argparse.cpython-314.pyc"):
+            bad_file = pycache / bad_name
+            bad_file.write_bytes(b"evil")
+            probs = kit_manifest.verify_installed(self.repo)
+            self.assertTrue(any(bad_name in p for p in probs), f"expected {bad_name} rejected: {probs}")
+            bad_file.unlink()
+
+        # F6: Gitlink (mode 160000 commit) inside managed tree must fail closed.
+        head_sha = self.git("rev-parse", "HEAD")
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{head_sha},.verifyrig/scripts/evil_sub")
+        tree_gitlink = self.git("write-tree")
+        probs_gl = kit_manifest.verify_installed(self.repo, head_tree=tree_gitlink)
+        self.assertTrue(any("160000" in p and "evil_sub" in p for p in probs_gl), probs_gl)
+        exempt, _, _ = kit_manifest.verified_upgrade_exempt_paths(
+            self.repo, [".verifyrig/AGENTS.md"], head_tree=tree_gitlink
+        )
+        self.assertEqual(exempt, [])
+
+    def test_kit_upgrade_verdict_check_succeeds_with_prior_run_artifacts_f4(self) -> None:
+        install_into_repo(KIT_ROOT, self.repo, profile="antigravity", dry_run=False)
+        self.seed_gates()
+        self.write(".verifyrig/AGENTS.md", b"# Old AGENTS\n")
+        self.add_d16(f"Approve verifyrig upgrade kit_tree_sha256:{kit_manifest.KIT_TREE_SHA256}")
+        base_sha = self.commit("base with active d16")
+
+        install_into_repo(KIT_ROOT, self.repo, profile="antigravity", preserve_profile=True, dry_run=False)
+        self.commit("pure upgrade")
+        self.assertEqual(self.vr("gate", "--full", "--base", base_sha).returncode, 0)
+
+        # Simulate prior review --prepare --threat-model and prior findings.json in run/<patch-id>/.
+        tm_file = self.root / "tm.md"
+        tm_file.write_text("# Threat model\nTrusted: repo.\n", encoding="utf-8")
+        self.assertEqual(
+            self.vr("review", "--prepare", "--base", base_sha, "--threat-model", str(tm_file)).returncode, 0
+        )
+        binding, _ = patchid.compute(self.repo, base=base_sha)
+        (verdict.run_dir(self.repo, binding.patch_id) / "findings.json").write_text("{}", encoding="utf-8")
+
+        rec = self.vr("verdict", "record", "--kit-upgrade", "--base", base_sha)
+        self.assertEqual(rec.returncode, 0, self.out_text(rec))
+        chk = self.vr("verdict", "check", "--base", base_sha)
+        self.assertEqual(chk.returncode, 0, self.out_text(chk))
 
 
 if __name__ == "__main__":
