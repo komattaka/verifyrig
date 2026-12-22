@@ -770,6 +770,8 @@ class ActiveLifecycleAndErgonomicsTests(RoutingCase):
         self.assertEqual(routing.brief_area("**Write Scope:**\n- `src/a.py`\n"), ["src"])
         self.assertEqual(routing.brief_area("**Scope:**\n- `src/a.py`\n"), ["src"])
         self.assertEqual(routing.brief_area("## Scope: `src/a.py`\n"), ["src"])
+        self.assertEqual(routing.brief_area("## Write Scope:\n\n- `src/a.py`\n"), ["src"])
+        self.assertEqual(routing.brief_area("## Scope:\n`src/a.py`\n"), ["src"])
         # Non-scope fields inside headings or indented under Write Scope must be excluded.
         self.assertEqual(
             routing.brief_area(

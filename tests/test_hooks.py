@@ -867,6 +867,31 @@ class PostCommitHookTests(HookRepoCase):
             self.assertEqual(proc_missing.returncode, 0, self.text(proc_missing))
             self.assertIn("post-commit skipped", self.text(proc_missing))
 
+        # Shim against a pre-0.9.1 vr.py (exits 3) or an unexecutable PY (OSError) must still exit 0.
+        with tempfile.TemporaryDirectory() as old_dir:
+            old_vr = Path(old_dir) / ".verifyrig" / "scripts" / "vr.py"
+            old_vr.parent.mkdir(parents=True)
+            old_vr.write_text("import sys\nsys.exit(3)\n", encoding="utf-8")
+            proc_old = subprocess.run([sys.executable, str(shim)], cwd=old_dir, capture_output=True, check=False)
+            self.assertEqual(proc_old.returncode, 0, self.text(proc_old))
+
+            bad_py = Path(old_dir) / "not-an-exe"
+            bad_py.write_text("not executable", encoding="utf-8")
+            bad_shim = Path(old_dir) / "bad_post_commit.py"
+            bad_shim.write_text(hooks.render_shim("post-commit", str(bad_py)), encoding="utf-8")
+            proc_bad = subprocess.run([sys.executable, str(bad_shim)], cwd=old_dir, capture_output=True, check=False)
+            self.assertEqual(proc_bad.returncode, 0, self.text(proc_bad))
+
+        # Trailing inline comment containing "'hook', 'post-commit'" on a pre-commit shim must NOT activate detection.
+        with tempfile.TemporaryDirectory() as fake_dir:
+            fake_shim = Path(fake_dir) / "post-commit"
+            fake_shim.write_text(
+                f"{hooks.SHIM_MARKER} v1\nimport subprocess, sys\n"
+                "sys.exit(subprocess.call([sys.executable, 'vr.py', 'hook', 'pre-commit']))  # disabled: 'hook', 'post-commit'\n",
+                encoding="utf-8",
+            )
+            self.assertFalse(hooks.is_post_commit_shim(fake_shim))
+
         # Push PASS commit without running post-commit, then revert immediately:
         # post-commit must auto-link FIRST and then record the revert escape.
         self.write_gates(verdict={"enforce_at": "push", "storage": "local"})

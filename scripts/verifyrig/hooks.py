@@ -115,10 +115,20 @@ def render_shim(name: str, interpreter: str, windows: Optional[bool] = None) -> 
             "    sys.stderr.write('verifyrig: %s not found in %s; post-commit skipped\\n' % (VR, os.getcwd()))\n"
             "    sys.exit(0)"
         )
+        invoke_lines = [
+            "try:",
+            "    subprocess.call([py, VR, 'hook', 'post-commit'] + sys.argv[1:])",
+            "except OSError as exc:",
+            "    sys.stderr.write('verifyrig: post-commit skipped: %s\\n' % exc)",
+            "sys.exit(0)",
+        ]
     else:
         missing_action = (
             f"    sys.exit('verifyrig: %s not found in %s; {name} blocked (re-run the installer)' % (VR, os.getcwd()))"
         )
+        invoke_lines = [
+            f"sys.exit(subprocess.call([py, VR, 'hook', {name!r}] + sys.argv[1:]))",
+        ]
     lines = [
         shim_shebang(windows),
         f"{SHIM_MARKER} v1 (written by `vr hooks install`; `vr hooks uninstall` removes it)",
@@ -128,7 +138,7 @@ def render_shim(name: str, interpreter: str, windows: Optional[bool] = None) -> 
         "if not os.path.isfile(VR):  # git runs hooks from the worktree root",
         missing_action,
         "py = PY if os.path.isfile(PY) else sys.executable",
-        f"sys.exit(subprocess.call([py, VR, 'hook', {name!r}] + sys.argv[1:]))",
+        *invoke_lines,
     ]
     return "\n".join(lines) + "\n"
 
@@ -143,17 +153,35 @@ def is_shim(path: Path) -> bool:
 
 def is_post_commit_shim(path: Path) -> bool:
     try:
-        text = path.read_bytes()[:1200].decode("utf-8", "replace")
+        raw = path.read_bytes()
     except OSError:
         return False
-    if SHIM_MARKER not in text:
+    if len(raw) > 65536 or SHIM_MARKER.encode("ascii") not in raw[:400]:
         return False
-    for line in text.splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
+    try:
+        tree = ast.parse(raw.decode("utf-8", "replace"))
+    except (SyntaxError, ValueError):
+        return False
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
             continue
-        if re.match(r"^sys\.exit\(subprocess\.call\(.*['\"]hook['\"]\s*,\s*['\"]post-commit['\"]", stripped):
-            return True
+        func = node.func
+        if not (isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)
+                and func.value.id == "subprocess" and func.attr == "call"):
+            continue
+        if not node.args:
+            continue
+        first = node.args[0]
+        if isinstance(first, ast.BinOp) and isinstance(first.op, ast.Add) and isinstance(first.left, ast.List):
+            elts = first.left.elts
+        elif isinstance(first, ast.List):
+            elts = first.elts
+        else:
+            continue
+        vals = [e.value if isinstance(e, ast.Constant) and isinstance(e.value, str) else None for e in elts]
+        for idx in range(len(vals) - 1):
+            if vals[idx] == "hook" and vals[idx + 1] == "post-commit":
+                return True
     return False
 
 

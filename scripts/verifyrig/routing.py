@@ -239,7 +239,10 @@ def change_id_for(brief: str, base_sha: Optional[str]) -> str:
     return hashlib.sha256((normalise_brief(brief) + "\n" + (base_sha or "")).encode("utf-8")).hexdigest()[:CHANGE_ID_LEN]
 
 
-_SCOPE_HEADING = re.compile(r"^#{1,6}[ \t]+(?:write[ \t]+)?scope[ \t]*$", re.IGNORECASE)
+_SCOPE_HEADING = re.compile(
+    r"^#{1,6}[ \t]+(?:\*{1,2}|_{1,2})?(?:write[ \t]+)?scope(?:\*{1,2}|_{1,2})?[ \t]*:?(?:\*{1,2}|_{1,2})?[ \t]*$",
+    re.IGNORECASE,
+)
 _SCOPE_LABEL = re.compile(
     r"^([ \t]*(?:[-*+]|\d+\.|#{1,6})?[ \t]*)(?:\*{1,2}|_{1,2})?(?:write[ \t]+)?scope(?:\*{1,2}|_{1,2})?[ \t]*:(?:\*{1,2}|_{1,2})?[ \t]*(.*)$",
     re.IGNORECASE,
