@@ -152,7 +152,7 @@ def is_post_commit_shim(path: Path) -> bool:
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
-        if re.search(r"subprocess\.call\(.*['\"]hook['\"]\s*,\s*['\"]post-commit['\"]", stripped):
+        if re.match(r"^sys\.exit\(subprocess\.call\(.*['\"]hook['\"]\s*,\s*['\"]post-commit['\"]", stripped):
             return True
     return False
 

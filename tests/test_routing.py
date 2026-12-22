@@ -711,11 +711,19 @@ class ActiveLifecycleAndErgonomicsTests(RoutingCase):
         self.assertEqual(d1["task_class"], "bugfix")
         self.assertNotIn("tighten routing active cleanup", (self.repo / STORE).read_text(encoding="utf-8"))
 
-        # Idempotent repeat with same goal/base.
-        p2 = self.vr("routing", "assign", "--goal", "tighten routing active cleanup", "--area", "src/rate.py",
-                     "--role", "execution", "--task-class", "bugfix", "--base", "main", "--json")
+        # Idempotent repeat with same goal, equivalent normalized areas, and same task_class/base.
+        p2 = self.vr("routing", "assign", "--goal", "tighten routing active cleanup", "--area", "tests",
+                     "--area", "src/other.py", "--role", "execution", "--task-class", "bugfix", "--base", "main", "--json")
         self.assertEqual(p2.returncode, 0, self.out_text(p2))
         self.assertEqual(json.loads(p2.stdout)["change_id"], d1["change_id"])
+
+        # Different explicit area produces a distinct change_id with its own recorded area.
+        p3 = self.vr("routing", "assign", "--goal", "tighten routing active cleanup", "--area", "docs",
+                     "--role", "execution", "--task-class", "bugfix", "--base", "main", "--json")
+        self.assertEqual(p3.returncode, 0, self.out_text(p3))
+        d3 = json.loads(p3.stdout)
+        self.assertNotEqual(d3["change_id"], d1["change_id"])
+        self.assertEqual(d3["area"], ["docs"])
 
         # Reject invalid --area, empty --goal, and missing/both --brief & --goal.
         for bad_args in (
@@ -769,9 +777,14 @@ class ActiveLifecycleAndErgonomicsTests(RoutingCase):
         (hdir / "post-commit").write_text("# verifyrig git hook shim v1\nsys.exit(subprocess.call([py, VR, 'hook', 'pre-commit']))\n", encoding="utf-8")
         self.assertFalse(routing.escape_detection_active(self.repo))
 
-        # Commented-out post-commit shim must NOT activate escape_detection.
+        # Commented-out post-commit shim (full-line or inline comment) must NOT activate escape_detection.
         (hdir / "post-commit").write_text(
             "# verifyrig git hook shim v1\n# sys.exit(subprocess.call([py, VR, 'hook', 'post-commit']))\n",
+            encoding="utf-8",
+        )
+        self.assertFalse(routing.escape_detection_active(self.repo))
+        (hdir / "post-commit").write_text(
+            "# verifyrig git hook shim v1\nx = 1  # subprocess.call([py, VR, 'hook', 'post-commit'])\n",
             encoding="utf-8",
         )
         self.assertFalse(routing.escape_detection_active(self.repo))

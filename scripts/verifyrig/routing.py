@@ -478,19 +478,25 @@ def cmd_assign(root: Path, cwd: Path, args: Any) -> int:
     area_args = getattr(args, "area", None) or []
     if (brief_arg is None) == (goal_arg is None):
         raise RoutingError("pass exactly one of --brief FILE (or '-') or --goal TEXT")
+    if args.task_class is not None and args.task_class not in TASK_CLASSES and args.task_class != "unknown":
+        raise RoutingError(f"--task-class must be one of {list(TASK_CLASSES)} or unknown")
     if goal_arg is not None:
         goal_text = goal_arg.strip()
         if not goal_text:
             raise RoutingError("--goal must not be empty")
-        brief = f"# Brief\n- **Goal**: {goal_text}\n"
+        areas = _areas_from_flag(area_args) if area_args else ["unknown"]
+        tc = args.task_class if args.task_class is not None else "unknown"
+        scope_line = ", ".join(f"`{a}/`" for a in areas)
+        brief = f"# Brief\n- **Goal**: {goal_text}\n- **Scope**: {scope_line}\n- **task_class**: {tc}\n"
     elif brief_arg == "-":
         try:
             brief = sys.stdin.buffer.read().decode("utf-8")
         except (OSError, UnicodeDecodeError) as exc:
             raise RoutingError(f"cannot read brief from stdin: {getattr(exc, 'strerror', None) or exc}") from exc
+        areas = _areas_from_flag(area_args) if area_args else brief_area(brief, root=root)
     else:
         brief = _read_brief(cwd, brief_arg)
-    areas = _areas_from_flag(area_args) if area_args else brief_area(brief, root=root)
+        areas = _areas_from_flag(area_args) if area_args else brief_area(brief, root=root)
     profile = profiles.load(root)
     if profile is None:
         raise RoutingError("no installed profile (.verifyrig/profile.yaml): the assignment is the profile's mapping")
