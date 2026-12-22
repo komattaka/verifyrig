@@ -772,6 +772,36 @@ class ActiveLifecycleAndErgonomicsTests(RoutingCase):
         self.assertEqual(routing.brief_area("## Scope: `src/a.py`\n"), ["src"])
         self.assertEqual(routing.brief_area("## Write Scope:\n\n- `src/a.py`\n"), ["src"])
         self.assertEqual(routing.brief_area("## Scope:\n`src/a.py`\n"), ["src"])
+        # Backticked field labels (parallel-scope-lease.md format) and blank-line-separated lists.
+        self.assertEqual(routing.brief_area("- `Scope`: `src/app.py`\n"), ["src"])
+        self.assertEqual(routing.brief_area("- `Write Scope`: `src/app.py`\n"), ["src"])
+        self.assertEqual(
+            routing.brief_area(
+                "## Write Scope\n"
+                "- `src/app.py`\n"
+                "- `Out of scope`: `vendor/lib.py`\n"
+                "- `Frozen Contracts`: `docs/api.md`\n"
+            ),
+            ["src"],
+        )
+        self.assertEqual(
+            routing.brief_area(
+                "## Write Scope\n"
+                "- `src/app.py`\n\n"
+                "**Out of scope**:\n\n"
+                "- `vendor/lib.py`\n"
+            ),
+            ["src"],
+        )
+        self.assertEqual(
+            routing.brief_area(
+                "**Write Scope**:\n\n"
+                "- `src/app.py`\n"
+                "- `tests/test_app.py`\n\n"
+                "- `vendor/other.py`\n"
+            ),
+            ["src", "tests"],
+        )
         # Non-scope fields inside headings or indented under Write Scope must be excluded.
         self.assertEqual(
             routing.brief_area(
@@ -864,6 +894,56 @@ class ActiveLifecycleAndErgonomicsTests(RoutingCase):
         self.assertEqual(proc.returncode, 0, self.out_text(proc))
         self.assertEqual(self.lines()[-1]["change_id"], cid)
         self.assertEqual(routing.read_active(self.repo).get("feat/login"), cid)
+
+    def test_non_trunk_remote_base_does_not_detach_active_assignment(self) -> None:
+        # local-login tracking origin/main pushing without -u to origin/feat/login must NOT detach on --base origin/feat/login.
+        remote = self.out / "remote-f1.git"
+        self.git("init", "-q", "--bare", str(remote))
+        self.git("remote", "add", "origin", str(remote))
+        self.git("checkout", "-q", "main")
+        self.write(".verifyrig/.gitignore", render_gitignore("local").encode("utf-8"))
+        self.commit("ensure local gitignore on main")
+        self.git("push", "-q", "-u", "origin", "main")
+
+        self.git("checkout", "-q", "-b", "local-login", "--track", "origin/main")
+        self.write("src/extra.py", b"y = 21\n")
+        self.commit("local-login commit 1")
+        g_ll1 = self.vr("gate", "--full", "--base", "origin/main")
+        self.assertEqual(g_ll1.returncode, 0, self.out_text(g_ll1))
+        asg2 = self.vr("routing", "assign", "--goal", "local login pr", "--area", "src", "--role", "execution", "--base", "origin/main", "--json")
+        self.assertEqual(asg2.returncode, 0, self.out_text(asg2))
+        cid2 = json.loads(asg2.stdout)["change_id"]
+        pid_ll1 = json.loads(self.vr("patch-id", "--base", "origin/main", "--json").stdout)
+        doc_ll1 = json.loads(self.findings_file(None, paths=["src/extra.py"]).read_text(encoding="utf-8"))
+        doc_ll1["patch_id"] = pid_ll1["patch_id"]
+        rpath_ll1 = self.out / "r-ll1.json"
+        rpath_ll1.write_text(json.dumps(doc_ll1), encoding="utf-8")
+        p_ll1 = self.vr(
+            "verdict", "record", "--from", str(rpath_ll1),
+            "--author-tool", "fake", "--author-model", "sonnet", "--author-tier", "standard",
+            "--author-effort", "medium", "--verifier-effort", "medium", "--base", "origin/main",
+        )
+        self.assertEqual(p_ll1.returncode, 0, self.out_text(p_ll1))
+        self.git("push", "-q", "origin", "local-login:refs/heads/feat/login")
+        self.git("fetch", "-q", "origin")
+
+        self.write("src/extra.py", b"y = 22\n")
+        self.commit("local-login commit 2")
+        g_ll2 = self.vr("gate", "--full", "--base", "origin/feat/login")
+        self.assertEqual(g_ll2.returncode, 0, self.out_text(g_ll2))
+        pid_ll2 = json.loads(self.vr("patch-id", "--base", "origin/feat/login", "--json").stdout)
+        doc_ll2 = json.loads(self.findings_file(None, paths=["src/extra.py"]).read_text(encoding="utf-8"))
+        doc_ll2["patch_id"] = pid_ll2["patch_id"]
+        rpath_ll2 = self.out / "r-ll2.json"
+        rpath_ll2.write_text(json.dumps(doc_ll2), encoding="utf-8")
+        p_ll2 = self.vr(
+            "verdict", "record", "--from", str(rpath_ll2),
+            "--author-tool", "fake", "--author-model", "sonnet", "--author-tier", "standard",
+            "--author-effort", "medium", "--verifier-effort", "medium", "--base", "origin/feat/login",
+        )
+        self.assertEqual(p_ll2.returncode, 0, self.out_text(p_ll2))
+        self.assertEqual(self.lines()[-1]["change_id"], cid2)
+        self.assertEqual(routing.read_active(self.repo).get("local-login"), cid2)
 
     def test_post_merge_pass_is_not_linked_and_its_revert_does_not_escape_merged_change(self) -> None:
         self.assertEqual(self.assign().returncode, 0)

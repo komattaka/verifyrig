@@ -240,15 +240,15 @@ def change_id_for(brief: str, base_sha: Optional[str]) -> str:
 
 
 _SCOPE_HEADING = re.compile(
-    r"^#{1,6}[ \t]+(?:\*{1,2}|_{1,2})?(?:write[ \t]+)?scope(?:\*{1,2}|_{1,2})?[ \t]*:?(?:\*{1,2}|_{1,2})?[ \t]*$",
+    r"^#{1,6}[ \t]+(?:\*{1,2}|_{1,2}|`)?(?:write[ \t]+)?scope(?:\*{1,2}|_{1,2}|`)?[ \t]*:?(?:\*{1,2}|_{1,2}|`)?[ \t]*$",
     re.IGNORECASE,
 )
 _SCOPE_LABEL = re.compile(
-    r"^([ \t]*(?:[-*+]|\d+\.|#{1,6})?[ \t]*)(?:\*{1,2}|_{1,2})?(?:write[ \t]+)?scope(?:\*{1,2}|_{1,2})?[ \t]*:(?:\*{1,2}|_{1,2})?[ \t]*(.*)$",
+    r"^([ \t]*(?:[-*+]|\d+\.|#{1,6})?[ \t]*)(?:\*{1,2}|_{1,2}|`)?(?:write[ \t]+)?scope(?:\*{1,2}|_{1,2}|`)?[ \t]*:(?:\*{1,2}|_{1,2}|`)?[ \t]*(.*)$",
     re.IGNORECASE,
 )
 _FIELD_LABEL = re.compile(
-    r"^[ \t]*(?:[-*+]|\d+\.)?[ \t]*(?:\*{1,2}|_{1,2})?[A-Za-z][A-Za-z0-9_ -]{0,40}(?:\*{1,2}|_{1,2})?[ \t]*:",
+    r"^[ \t]*(?:[-*+]|\d+\.)?[ \t]*(?:\*{1,2}|_{1,2}|`)?[A-Za-z][A-Za-z0-9_ -]{0,40}(?:\*{1,2}|_{1,2}|`)?[ \t]*:",
 )
 _BULLET_LINE = re.compile(r"^[ \t]*(?:[-*+]|\d+\.)[ \t]+")
 _CLASS_LINE = re.compile(r"^\W*task[_ ]class\W*:\s*([A-Za-z]+)", re.IGNORECASE | re.MULTILINE)
@@ -265,18 +265,38 @@ def _skip_non_scope_field(lines: Sequence[str], idx: int) -> int:
     """Advance past a non-scope field line (e.g. ``Out of scope:`` / ``Frozen Contracts:``) and its continuation."""
     header_is_bullet = bool(_BULLET_LINE.match(lines[idx]))
     base_indent = _indent_width(lines[idx])
-    after_colon = lines[idx].split(":", 1)[1].strip(" \t*_") if ":" in lines[idx] else ""
+    after_colon = lines[idx].split(":", 1)[1].strip(" \t*_`") if ":" in lines[idx] else ""
     i = idx + 1
+    seen_item = False
     while i < len(lines):
         nxt = lines[i]
         ns = nxt.strip()
-        if not ns or re.match(r"^#{1,6}[ \t]+", ns) or re.match(r"^-{3,}[ \t]*$", ns):
+        if not ns:
+            if not header_is_bullet and not after_colon and not seen_item:
+                j = i + 1
+                while j < len(lines) and not lines[j].strip():
+                    j += 1
+                if j < len(lines):
+                    jline = lines[j]
+                    jns = jline.strip()
+                    if (
+                        not re.match(r"^#{1,6}[ \t]+", jns)
+                        and not re.match(r"^-{3,}[ \t]*$", jns)
+                        and not _SCOPE_LABEL.match(jline)
+                        and not _FIELD_LABEL.match(jline)
+                    ):
+                        i = j
+                        continue
+            break
+        if re.match(r"^#{1,6}[ \t]+", ns) or re.match(r"^-{3,}[ \t]*$", ns):
             break
         if _indent_width(nxt) > base_indent:
             i += 1
+            seen_item = True
             continue
         if not header_is_bullet and not after_colon and _BULLET_LINE.match(nxt) and not _FIELD_LABEL.match(nxt):
             i += 1
+            seen_item = True
             continue
         break
     return i
@@ -323,11 +343,24 @@ def _scope_chunks(brief: str) -> List[str]:
             base_indent = _indent_width(line)
             inline = match.group(2).strip()
             body = [inline] if inline else []
+            seen_item = bool(inline)
             i += 1
             while i < len(lines):
                 nxt = lines[i]
                 ns = nxt.strip()
                 if not ns:
+                    if not header_is_bullet and not inline and not seen_item:
+                        j = i + 1
+                        while j < len(lines) and not lines[j].strip():
+                            j += 1
+                        if j < len(lines):
+                            jline = lines[j]
+                            if (
+                                (_BULLET_LINE.match(jline) and not _FIELD_LABEL.match(jline))
+                                or _indent_width(jline) > base_indent
+                            ):
+                                i = j
+                                continue
                     break
                 if re.match(r"^#{1,6}[ \t]+", ns) or re.match(r"^-{3,}[ \t]*$", ns):
                     break
@@ -337,10 +370,12 @@ def _scope_chunks(brief: str) -> List[str]:
                         i = _skip_non_scope_field(lines, i)
                         continue
                     body.append(nxt)
+                    seen_item = True
                     i += 1
                     continue
                 if not header_is_bullet and not inline and _BULLET_LINE.match(nxt) and not _FIELD_LABEL.match(nxt):
                     body.append(nxt)
+                    seen_item = True
                     i += 1
                     continue
                 break
@@ -856,7 +891,7 @@ def _resolve_auto_link_base(root: Path, cwd: Path, base: Optional[str]) -> Tuple
 
 
 def _is_merge_target_base(root: Path, base_ref: str, base_sha: Optional[str] = None) -> bool:
-    """True only when ``base_ref`` is a default/trunk remote ref or a branch other than HEAD/its non-trunk upstream."""
+    """True only when ``base_ref`` resolves to the default/trunk branch (and not the checked-out local branch)."""
     if not base_ref:
         return False
     rc, sym = _git(root, "rev-parse", "--symbolic-full-name", base_ref)
@@ -870,16 +905,11 @@ def _is_merge_target_base(root: Path, base_ref: str, base_sha: Optional[str] = N
             return True
         rest = sym[len("refs/remotes/"):]
         remote_branch = rest.split("/", 1)[1] if "/" in rest else ""
-        if remote_branch in ladder._TRUNK_BRANCHES:
-            return True
-        rc_up, up_sym = _git(root, "rev-parse", "--symbolic-full-name", "@{upstream}")
-        if rc_up == 0 and up_sym and sym == up_sym:
-            return False
-        cur_branch = verdict.current_branch(root)
-        if cur_branch and remote_branch == cur_branch:
-            return False
-        return True
+        return remote_branch in ladder._TRUNK_BRANCHES
     if sym.startswith("refs/heads/"):
+        local_branch = sym[len("refs/heads/"):]
+        if local_branch not in ladder._TRUNK_BRANCHES:
+            return False
         rc_h, head_sym = _git(root, "symbolic-ref", "--quiet", "HEAD")
         if rc_h == 0 and head_sym:
             return sym != head_sym
