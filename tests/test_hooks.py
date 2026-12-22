@@ -888,6 +888,36 @@ class PostCommitHookTests(HookRepoCase):
         self.assertEqual(len(escapes), 1)
         self.assertEqual((escapes[0]["source"], escapes[0]["ref"]), ("revert", revert_sha))
 
+    def test_post_commit_does_not_auto_link_unmerged_feature_branch_upstream(self) -> None:
+        from verifyrig import routing
+
+        self.ok(self.vr("hooks", "install", "--post-commit"))
+        self.git("fetch", "-q", "origin")
+        self.git("checkout", "-q", "-b", "feat/login")
+        self.write("src/app.py", b"x = 11\n")
+        self.commit("feature commit 1")
+        cid, _ = self._assign_and_pass(base="origin/main", goal="login feature")
+        self.git("push", "-q", "-u", "origin", "feat/login")
+
+        # Follow-up commit on feat/login (with origin/HEAD present) must NOT mark unmerged feat/login as merged.
+        self.git("remote", "set-head", "origin", "main")
+        self.write("src/app.py", b"x = 12\n")
+        self.commit("feature commit 2")
+        proc1 = self.vr("hook", "post-commit")
+        self.assertEqual(proc1.returncode, 0, self.text(proc1))
+        store = self.repo / ".verifyrig" / "telemetry" / "routing.jsonl"
+        recs1 = [json.loads(line) for line in store.read_text(encoding="utf-8").splitlines()]
+        self.assertFalse(any(r["kind"] == "merge" and r["change_id"] == cid for r in recs1))
+        self.assertEqual(routing.read_active(self.repo).get("feat/login"), cid)
+
+        # Even without origin/HEAD, @{upstream}=origin/feat/login must NOT auto-link the checked-out feature branch.
+        self.git("remote", "set-head", "origin", "-d")
+        proc2 = self.vr("hook", "post-commit")
+        self.assertEqual(proc2.returncode, 0, self.text(proc2))
+        recs2 = [json.loads(line) for line in store.read_text(encoding="utf-8").splitlines()]
+        self.assertFalse(any(r["kind"] == "merge" and r["change_id"] == cid for r in recs2))
+        self.assertEqual(routing.read_active(self.repo).get("feat/login"), cid)
+
     def test_post_commit_skips_auto_link_when_storage_is_committed(self) -> None:
         self.ok(self.vr("hooks", "install", "--post-commit"))
         self.write_gates(verdict={"enforce_at": "push", "storage": "committed"})

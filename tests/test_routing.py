@@ -725,6 +725,22 @@ class ActiveLifecycleAndErgonomicsTests(RoutingCase):
         self.assertNotEqual(d3["change_id"], d1["change_id"])
         self.assertEqual(d3["area"], ["docs"])
 
+        # Re-running --brief with changed --area or --task-class must fail loudly (exit 3), never ignore.
+        b_ok = self.vr("routing", "assign", "--brief", str(self.brief), "--area", "src",
+                       "--role", "execution", "--task-class", "bugfix", "--base", "main")
+        self.assertEqual(b_ok.returncode, 0, self.out_text(b_ok))
+        b_same = self.vr("routing", "assign", "--brief", str(self.brief), "--area", "src",
+                         "--role", "execution", "--task-class", "bugfix", "--base", "main")
+        self.assertEqual(b_same.returncode, 0, self.out_text(b_same))
+        b_diff_area = self.vr("routing", "assign", "--brief", str(self.brief), "--area", "docs",
+                              "--role", "execution", "--task-class", "bugfix", "--base", "main")
+        self.assertEqual(b_diff_area.returncode, 3, self.out_text(b_diff_area))
+        self.assertIn("silently ignored", self.out_text(b_diff_area))
+        b_diff_tc = self.vr("routing", "assign", "--brief", str(self.brief), "--area", "src",
+                            "--role", "execution", "--task-class", "refactor", "--base", "main")
+        self.assertEqual(b_diff_tc.returncode, 3, self.out_text(b_diff_tc))
+        self.assertIn("silently ignored", self.out_text(b_diff_tc))
+
         # Reject invalid --area, empty --goal, and missing/both --brief & --goal.
         for bad_args in (
             ("--goal", "x", "--area", "../escape"),
@@ -743,6 +759,83 @@ class ActiveLifecycleAndErgonomicsTests(RoutingCase):
         self.assertEqual(routing.brief_area("**Write Scope:**\n- `src/a.py`\n"), ["src"])
         self.assertEqual(routing.brief_area("**Scope:**\n- `src/a.py`\n"), ["src"])
         self.assertEqual(routing.brief_area("## Scope: `src/a.py`\n"), ["src"])
+        # Non-scope fields inside headings or indented under Write Scope must be excluded.
+        self.assertEqual(
+            routing.brief_area(
+                "## Write Scope\n"
+                "- `src/a.py`\n"
+                "- **Out of scope**:\n"
+                "  - `vendor/lib.py`\n"
+                "- **Frozen Contracts**: `docs/api.md`\n"
+            ),
+            ["src"],
+        )
+        self.assertEqual(
+            routing.brief_area(
+                "## Scope\n"
+                "`src/a.py`\n"
+                "Out of scope: `vendor/lib.py`\n"
+                "Frozen Contracts: `docs/api.md`\n"
+            ),
+            ["src"],
+        )
+        self.assertEqual(
+            routing.brief_area(
+                "- **Write Scope**:\n"
+                "  - `src/a.py`\n"
+                "  - **Out of scope**: `vendor/lib.py`\n"
+                "  - **Frozen Contracts**:\n"
+                "    - `docs/api.md`\n"
+            ),
+            ["src"],
+        )
+
+    def test_post_merge_pass_is_not_linked_and_its_revert_does_not_escape_merged_change(self) -> None:
+        self.assertEqual(self.assign().returncode, 0)
+        cid1 = self.lines()[0]["change_id"]
+        self.assertEqual(self.record().returncode, 0)
+        c1 = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--ff-only", "feature")
+        self.assertEqual(self.vr("routing", "link", "--base", "main").returncode, 0)
+        self.assertEqual(len([r for r in self.lines() if r["kind"] == "merge"]), 1)
+
+        # Simulate legacy post-merge PASS round (c2) recorded under already-merged cid1.
+        self.git("checkout", "-q", "feature")
+        self.write("src/extra.py", b"y = 77\n")
+        self.commit("unrelated c2")
+        c2 = self.git("rev-parse", "HEAD")
+        self.gate()
+        routing.set_active(self.repo, "feature", cid1)
+        # Bypass record_round guard by appending a legacy post-merge round directly.
+        p_rec = self.record()
+        self.assertEqual(p_rec.returncode, 0, self.out_text(p_rec))
+        # Append a legacy post-merge round with cid1 directly to simulate pre-v0.9.1 store data.
+        c2_pid = self.lines()[-1]["patch_id"]
+        c2_raw = (self.repo / ".verifyrig" / "verdicts" / f"{c2_pid}.json").read_bytes()
+        routing.append_record(self.repo, routing._base(
+            "round", change_id=cid1, round=2, patch_id="e" * 40,
+            verdict_sha256=hashlib.sha256(c2_raw).hexdigest(), verdict="PASS",
+            author={"model": "sonnet", "effort": "medium"}, attested_by="self",
+            confirmed=0, plausible=0, cost={"source": "unknown", "usd": None}, reviewed=True,
+        ))
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--ff-only", "feature")
+        # link_merges must NOT add a duplicate merge under already-merged cid1.
+        self.assertEqual(self.vr("routing", "link", "--base", "main").returncode, 0)
+        self.assertEqual(len([r for r in self.lines() if r["kind"] == "merge" and r["change_id"] == cid1]), 1)
+
+        # Even if a legacy duplicate merge(cid1, c2) already exists, reverting c2 must NOT escape cid1.
+        routing.append_record(self.repo, routing._base(
+            "merge", change_id=cid1, patch_id="e" * 40, merged_sha=c2, escape_detection="active",
+        ))
+        self.git("revert", "--no-edit", c2)
+        self.assertEqual(routing.record_revert_escapes(self.repo), [])
+
+        # Reverting the genuine first merge c1 MUST record an escape for cid1.
+        self.git("revert", "--no-edit", c1)
+        rev_c1 = self.git("rev-parse", "HEAD")
+        self.assertEqual(routing.record_revert_escapes(self.repo), [(cid1, rev_c1)])
 
     def test_vr_version_prints_kit_version_and_digests(self) -> None:
         from verifyrig import KIT_VERSION, kit_manifest

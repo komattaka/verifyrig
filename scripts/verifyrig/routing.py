@@ -33,7 +33,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
-from . import decisions, findings, jsonschema_lite, patchid, profiles, verdict
+from . import decisions, findings, jsonschema_lite, ladder, patchid, profiles, verdict
 from .decisions import GENESIS, StoreError, canonical
 
 SCHEMA_ID = "verifyrig/routing-telemetry@1"
@@ -177,6 +177,16 @@ def existing_line(records: List[Dict[str, Any]], rec: Dict[str, Any]) -> Optiona
                     f"change {rec['change_id']} is already assigned as role {r['role']}; "
                     f"--role {rec['role']} would be silently ignored (use another brief, or the recorded role)"
                 )
+            if r["area"] != rec["area"]:
+                raise RoutingError(
+                    f"change {rec['change_id']} is already assigned with area {r['area']}; "
+                    f"area {rec['area']} would be silently ignored (use another brief, or the recorded area)"
+                )
+            if r["task_class"] != rec["task_class"]:
+                raise RoutingError(
+                    f"change {rec['change_id']} is already assigned as task_class {r['task_class']}; "
+                    f"--task-class {rec['task_class']} would be silently ignored (use another brief, or the recorded task_class)"
+                )
             return r
         if kind == "merge" and r["patch_id"] == rec["patch_id"]:
             return r
@@ -248,6 +258,26 @@ def _indent_width(line: str) -> int:
     return len(expanded) - len(expanded.lstrip(" "))
 
 
+def _skip_non_scope_field(lines: Sequence[str], idx: int) -> int:
+    """Advance past a non-scope field line (e.g. ``Out of scope:`` / ``Frozen Contracts:``) and its continuation."""
+    base_indent = _indent_width(lines[idx])
+    after_colon = lines[idx].split(":", 1)[1].strip(" \t*_") if ":" in lines[idx] else ""
+    i = idx + 1
+    while i < len(lines):
+        nxt = lines[i]
+        ns = nxt.strip()
+        if not ns or re.match(r"^#{1,6}[ \t]+", ns) or re.match(r"^-{3,}[ \t]*$", ns):
+            break
+        if _indent_width(nxt) > base_indent:
+            i += 1
+            continue
+        if not after_colon and _BULLET_LINE.match(nxt) and not _FIELD_LABEL.match(nxt):
+            i += 1
+            continue
+        break
+    return i
+
+
 def _scope_chunks(brief: str) -> List[str]:
     """Extract inline, multi-line bullet, and heading ``Scope`` / ``Write Scope`` sections.
 
@@ -267,6 +297,16 @@ def _scope_chunks(brief: str) -> List[str]:
                 ns = nxt.strip()
                 if re.match(r"^#{1,6}[ \t]+", ns) or re.match(r"^-{3,}[ \t]*$", ns):
                     break
+                m_lbl = _SCOPE_LABEL.match(nxt)
+                if m_lbl:
+                    inline = m_lbl.group(2).strip()
+                    if inline:
+                        body.append(inline)
+                    i += 1
+                    continue
+                if _FIELD_LABEL.match(nxt):
+                    i = _skip_non_scope_field(lines, i)
+                    continue
                 if ns:
                     body.append(nxt)
                 i += 1
@@ -288,6 +328,9 @@ def _scope_chunks(brief: str) -> List[str]:
                     break
                 nxt_indent = _indent_width(nxt)
                 if nxt_indent > base_indent:
+                    if _FIELD_LABEL.match(nxt) and not _SCOPE_LABEL.match(nxt):
+                        i = _skip_non_scope_field(lines, i)
+                        continue
                     body.append(nxt)
                     i += 1
                     continue
@@ -790,12 +833,37 @@ def _stored_verdict(root: Path, patch_id: str) -> Tuple[Optional[bytes], Optiona
     return raw, doc if isinstance(doc, dict) else None
 
 
+def _resolve_auto_link_base(root: Path, cwd: Path, base: Optional[str]) -> Tuple[str, str]:
+    """Resolve base ref for ``post-commit`` auto-link, preferring ``origin/HEAD`` over feature ``@{upstream}``."""
+    if any(ref is not None for _, ref in patchid._explicit_bases(root, base)):
+        return patchid.resolve_base_ref(Path(cwd), base=base)
+    rc, sha = _git(root, "rev-parse", "--verify", "--quiet", "origin/HEAD^{commit}")
+    if rc == 0 and sha:
+        rc_s, sym = _git(root, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
+        if rc_s == 0 and sym.startswith("refs/remotes/"):
+            return sym[len("refs/remotes/"):], sha
+        return "origin/HEAD", sha
+    return patchid.resolve_base_ref(Path(cwd), base=None)
+
+
 def _is_safe_auto_link_base(root: Path, base_ref: str, base_sha: str) -> bool:
-    """Only auto-link against a remote-tracking ref or a local branch other than the checked-out branch."""
+    """Only auto-link against the default/trunk remote ref or a branch other than the checked-out branch."""
     rc, sym = _git(root, "rev-parse", "--symbolic-full-name", base_ref)
     if rc != 0 or not sym:
         return False
     if sym.startswith("refs/remotes/"):
+        if sym == "refs/remotes/origin/HEAD":
+            return True
+        rc_oh, oh_sym = _git(root, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
+        if rc_oh == 0 and oh_sym and sym == oh_sym:
+            return True
+        rest = sym[len("refs/remotes/"):]
+        remote_branch = rest.split("/", 1)[1] if "/" in rest else ""
+        if remote_branch in ladder._TRUNK_BRANCHES:
+            return True
+        cur_branch = verdict.current_branch(root)
+        if cur_branch and remote_branch == cur_branch:
+            return False
         return True
     if sym.startswith("refs/heads/"):
         rc_h, head_sym = _git(root, "symbolic-ref", "--quiet", "HEAD")
@@ -818,7 +886,7 @@ def link_merges(
 
     Returns ``(linked, pending, cleared_active, escape_active, base_ref)``.
     With ``auto_only=True``, skips git work when no unlinked PASS exists and refuses to link
-    against the currently checked-out local branch (so unpushed commits are never marked merged).
+    against the currently checked-out branch (or its non-trunk upstream tracking ref).
     """
     if auto_only and not store_path(root).is_file():
         return 0, 0, [], False, None
@@ -830,12 +898,18 @@ def link_merges(
     candidates = [
         (patch_id, rec)
         for patch_id, rec in _latest_rounds(store.records).items()
-        if rec["verdict"] == "PASS" and patch_id not in merged and patch_id != patchid.EMPTY
+        if rec["verdict"] == "PASS"
+        and patch_id not in merged
+        and patch_id != patchid.EMPTY
+        and not (rec.get("change_id") and rec["change_id"] in merged_cids)
     ]
     if auto_only and not candidates:
         return 0, 0, cleared, False, None
     try:
-        base_ref, base_sha = patchid.resolve_base_ref(Path(cwd), base=base)
+        if auto_only:
+            base_ref, base_sha = _resolve_auto_link_base(root, cwd, base)
+        else:
+            base_ref, base_sha = patchid.resolve_base_ref(Path(cwd), base=base)
     except patchid.PatchIdError:
         if auto_only:
             return 0, 0, cleared, False, None
@@ -844,8 +918,12 @@ def link_merges(
         return 0, len(candidates), cleared, False, base_ref
     active = escape_detection_active(root)
     linked, pending = 0, 0
+    seen_merged_cids = set(merged_cids)
     new_merged_cids: List[str] = []
-    for patch_id, rec in candidates:
+    for patch_id, rec in reversed(candidates):
+        cid = rec.get("change_id")
+        if cid and cid in seen_merged_cids:
+            continue
         raw, doc = _stored_verdict(root, patch_id)
         if raw is None or doc is None or hashlib.sha256(raw).hexdigest() != rec["verdict_sha256"]:
             if emit is not None:
@@ -860,7 +938,7 @@ def link_merges(
             root,
             _base(
                 "merge",
-                change_id=rec["change_id"],
+                change_id=cid,
                 patch_id=patch_id,
                 merged_sha=merged_sha,
                 escape_detection="active" if active else "inactive",
@@ -869,8 +947,9 @@ def link_merges(
         if not created:  # another `vr routing link` got there first
             continue
         linked += 1
-        if rec.get("change_id"):
-            new_merged_cids.append(rec["change_id"])
+        if cid:
+            seen_merged_cids.add(cid)
+            new_merged_cids.append(cid)
         if emit is not None:
             emit(
                 f"routing link: {patch_id[:12]} merged as {merged_sha[:12]} "
@@ -908,7 +987,20 @@ def record_revert_escapes(root: Path) -> List[Tuple[str, str]]:
     if not targets:
         return []
     store = load_store(root)
-    merges = [r for r in store.records if r["kind"] == "merge" and r.get("change_id")]
+    # Match routing_report.assemble(): ignore post-merge rounds and duplicate merges for already-merged changes.
+    merged_cids = set()
+    post_merge_patches = set()
+    merges: List[Dict[str, Any]] = []
+    for rec in store.records:
+        kind = rec["kind"]
+        cid = rec.get("change_id")
+        if kind == "round" and cid and cid in merged_cids:
+            post_merge_patches.add((cid, rec["patch_id"]))
+        elif kind == "merge" and cid:
+            if (cid, rec["patch_id"]) in post_merge_patches or cid in merged_cids:
+                continue
+            merged_cids.add(cid)
+            merges.append(rec)
     if not merges:
         return []
     recorded: List[Tuple[str, str]] = []
