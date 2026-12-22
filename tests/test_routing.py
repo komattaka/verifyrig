@@ -725,6 +725,17 @@ class ActiveLifecycleAndErgonomicsTests(RoutingCase):
         self.assertNotEqual(d3["change_id"], d1["change_id"])
         self.assertEqual(d3["area"], ["docs"])
 
+        # --goal body must not inject task_class or break idempotency with explicit --task-class unknown.
+        g_inj = self.vr("routing", "assign", "--goal", "fix parser\ntask_class: bugfix", "--area", "src",
+                        "--role", "execution", "--base", "main", "--json")
+        self.assertEqual(g_inj.returncode, 0, self.out_text(g_inj))
+        g_inj_doc = json.loads(g_inj.stdout)
+        self.assertEqual(g_inj_doc["task_class"], "unknown")
+        g_inj_rep = self.vr("routing", "assign", "--goal", "fix parser\ntask_class: bugfix", "--area", "src",
+                            "--role", "execution", "--task-class", "unknown", "--base", "main", "--json")
+        self.assertEqual(g_inj_rep.returncode, 0, self.out_text(g_inj_rep))
+        self.assertEqual(json.loads(g_inj_rep.stdout)["change_id"], g_inj_doc["change_id"])
+
         # Re-running --brief with changed --area or --task-class must fail loudly (exit 3), never ignore.
         b_ok = self.vr("routing", "assign", "--brief", str(self.brief), "--area", "src",
                        "--role", "execution", "--task-class", "bugfix", "--base", "main")
@@ -789,6 +800,68 @@ class ActiveLifecycleAndErgonomicsTests(RoutingCase):
             ),
             ["src"],
         )
+        # Bulleted Write Scope must not absorb same-indent sibling bullets; bulleted Out of scope must not drop them.
+        self.assertEqual(
+            routing.brief_area(
+                "- **Write Scope**:\n"
+                "  - `src/app.py`\n"
+                "- Do NOT touch `vendor/lib.py` or `docs/api.md`\n"
+            ),
+            ["src"],
+        )
+        self.assertEqual(
+            routing.brief_area(
+                "## Write Scope\n"
+                "- **Out of scope**:\n"
+                "  - `vendor/a.py`\n"
+                "- `src/app.py`\n"
+            ),
+            ["src"],
+        )
+        self.assertEqual(
+            routing.brief_area(
+                "- **Write Scope**:\n"
+                "  - `src/app.py`\n"
+                "  - **Out of scope**:\n"
+                "    - `vendor/a.py`\n"
+                "  - `tests/test_app.py`\n"
+            ),
+            ["src", "tests"],
+        )
+
+    def test_prior_pass_on_base_does_not_detach_unmerged_feature_upstream(self) -> None:
+        remote = self.out / "remote-f6.git"
+        self.git("init", "-q", "--bare", str(remote))
+        self.git("remote", "add", "origin", str(remote))
+        self.git("push", "-q", "-u", "origin", "main")
+        self.git("checkout", "-q", "-b", "feat/login")
+        self.write("src/extra.py", b"y = 11\n")
+        self.commit("pr commit 1")
+        self.gate()
+        asg = self.vr("routing", "assign", "--goal", "login pr", "--area", "src", "--role", "execution", "--base", "origin/main", "--json")
+        self.assertEqual(asg.returncode, 0, self.out_text(asg))
+        cid = json.loads(asg.stdout)["change_id"]
+        self.assertEqual(self.record().returncode, 0)
+        self.git("push", "-q", "-u", "origin", "feat/login")
+
+        # Incremental commit on the same PR branch verified against @{upstream}=origin/feat/login must stay bound.
+        self.write("src/extra.py", b"y = 12\n")
+        self.commit("pr commit 2")
+        g_proc = self.vr("gate", "--full", "--base", "origin/feat/login")
+        self.assertEqual(g_proc.returncode, 0, self.out_text(g_proc))
+        pid_info = json.loads(self.vr("patch-id", "--base", "origin/feat/login", "--json").stdout)
+        doc = json.loads(self.findings_file(None, paths=PATHS).read_text(encoding="utf-8"))
+        doc["patch_id"] = pid_info["patch_id"]
+        rpath = self.out / "r-f6.json"
+        rpath.write_text(json.dumps(doc), encoding="utf-8")
+        proc = self.vr(
+            "verdict", "record", "--from", str(rpath),
+            "--author-tool", "fake", "--author-model", "sonnet", "--author-tier", "standard",
+            "--author-effort", "medium", "--verifier-effort", "medium", "--base", "origin/feat/login",
+        )
+        self.assertEqual(proc.returncode, 0, self.out_text(proc))
+        self.assertEqual(self.lines()[-1]["change_id"], cid)
+        self.assertEqual(routing.read_active(self.repo).get("feat/login"), cid)
 
     def test_post_merge_pass_is_not_linked_and_its_revert_does_not_escape_merged_change(self) -> None:
         self.assertEqual(self.assign().returncode, 0)

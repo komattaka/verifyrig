@@ -356,7 +356,7 @@ def assemble(
             ch = assigns.get(rec["change_id"]) if rec.get("change_id") else None
             if ch is None:
                 continue
-            if (ch.id, rec["patch_id"]) in post_merge_patches:
+            if (ch.id, rec["patch_id"]) in post_merge_patches or ch.id in merged_cids:
                 continue
             ch.merges.append(rec)
             merged_cids.add(ch.id)

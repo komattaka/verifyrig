@@ -260,6 +260,7 @@ def _indent_width(line: str) -> int:
 
 def _skip_non_scope_field(lines: Sequence[str], idx: int) -> int:
     """Advance past a non-scope field line (e.g. ``Out of scope:`` / ``Frozen Contracts:``) and its continuation."""
+    header_is_bullet = bool(_BULLET_LINE.match(lines[idx]))
     base_indent = _indent_width(lines[idx])
     after_colon = lines[idx].split(":", 1)[1].strip(" \t*_") if ":" in lines[idx] else ""
     i = idx + 1
@@ -271,7 +272,7 @@ def _skip_non_scope_field(lines: Sequence[str], idx: int) -> int:
         if _indent_width(nxt) > base_indent:
             i += 1
             continue
-        if not after_colon and _BULLET_LINE.match(nxt) and not _FIELD_LABEL.match(nxt):
+        if not header_is_bullet and not after_colon and _BULLET_LINE.match(nxt) and not _FIELD_LABEL.match(nxt):
             i += 1
             continue
         break
@@ -315,6 +316,7 @@ def _scope_chunks(brief: str) -> List[str]:
             continue
         match = _SCOPE_LABEL.match(line)
         if match:
+            header_is_bullet = bool(_BULLET_LINE.match(line))
             base_indent = _indent_width(line)
             inline = match.group(2).strip()
             body = [inline] if inline else []
@@ -334,7 +336,7 @@ def _scope_chunks(brief: str) -> List[str]:
                     body.append(nxt)
                     i += 1
                     continue
-                if not inline and _BULLET_LINE.match(nxt) and not _FIELD_LABEL.match(nxt):
+                if not header_is_bullet and not inline and _BULLET_LINE.match(nxt) and not _FIELD_LABEL.match(nxt):
                     body.append(nxt)
                     i += 1
                     continue
@@ -528,18 +530,20 @@ def cmd_assign(root: Path, cwd: Path, args: Any) -> int:
         if not goal_text:
             raise RoutingError("--goal must not be empty")
         areas = _areas_from_flag(area_args) if area_args else ["unknown"]
-        tc = args.task_class if args.task_class is not None else "unknown"
+        task_class = args.task_class if args.task_class is not None else "unknown"
         scope_line = ", ".join(f"`{a}/`" for a in areas)
-        brief = f"# Brief\n- **Goal**: {goal_text}\n- **Scope**: {scope_line}\n- **task_class**: {tc}\n"
+        brief = f"# Brief\n- **Goal**: {goal_text}\n- **Scope**: {scope_line}\n- **task_class**: {task_class}\n"
     elif brief_arg == "-":
         try:
             brief = sys.stdin.buffer.read().decode("utf-8")
         except (OSError, UnicodeDecodeError) as exc:
             raise RoutingError(f"cannot read brief from stdin: {getattr(exc, 'strerror', None) or exc}") from exc
         areas = _areas_from_flag(area_args) if area_args else brief_area(brief, root=root)
+        task_class = brief_task_class(brief, args.task_class)
     else:
         brief = _read_brief(cwd, brief_arg)
         areas = _areas_from_flag(area_args) if area_args else brief_area(brief, root=root)
+        task_class = brief_task_class(brief, args.task_class)
     profile = profiles.load(root)
     if profile is None:
         raise RoutingError("no installed profile (.verifyrig/profile.yaml): the assignment is the profile's mapping")
@@ -555,7 +559,7 @@ def cmd_assign(root: Path, cwd: Path, args: Any) -> int:
             "assign",
             change_id=change_id,
             role=args.role,
-            task_class=brief_task_class(brief, args.task_class),
+            task_class=task_class,
             area=areas,
             brief_sha256=hashlib.sha256(normalise_brief(brief).encode("utf-8")).hexdigest(),
             harness_sha256=harness_digest(root),
@@ -592,12 +596,14 @@ def storage_ignored(root: Path) -> bool:
 
 
 def _prior_pass_on_base(root: Path, store: Store, change_id: str, doc: Dict[str, Any]) -> bool:
-    """True when an earlier PASS round for ``change_id`` is already an ancestor of the new verdict's base."""
+    """True when an earlier PASS round for ``change_id`` is already an ancestor of a merge-target base."""
     if doc.get("scope") != "range":
         return False
-    cur_base = (doc.get("base") or {}).get("sha")
+    base_info = doc.get("base") or {}
+    cur_base_ref = base_info.get("ref") or ""
+    cur_base = base_info.get("sha")
     cur_patch = doc.get("patch_id")
-    if not cur_base:
+    if not cur_base or not _is_merge_target_base(root, cur_base_ref, cur_base):
         return False
     for rec in store.records:
         if rec["kind"] != "round" or rec.get("change_id") != change_id:
@@ -846,8 +852,10 @@ def _resolve_auto_link_base(root: Path, cwd: Path, base: Optional[str]) -> Tuple
     return patchid.resolve_base_ref(Path(cwd), base=None)
 
 
-def _is_safe_auto_link_base(root: Path, base_ref: str, base_sha: str) -> bool:
-    """Only auto-link against the default/trunk remote ref or a branch other than the checked-out branch."""
+def _is_merge_target_base(root: Path, base_ref: str, base_sha: Optional[str] = None) -> bool:
+    """True only when ``base_ref`` is a default/trunk remote ref or a branch other than HEAD/its non-trunk upstream."""
+    if not base_ref:
+        return False
     rc, sym = _git(root, "rev-parse", "--symbolic-full-name", base_ref)
     if rc != 0 or not sym:
         return False
@@ -861,6 +869,9 @@ def _is_safe_auto_link_base(root: Path, base_ref: str, base_sha: str) -> bool:
         remote_branch = rest.split("/", 1)[1] if "/" in rest else ""
         if remote_branch in ladder._TRUNK_BRANCHES:
             return True
+        rc_up, up_sym = _git(root, "rev-parse", "--symbolic-full-name", "@{upstream}")
+        if rc_up == 0 and up_sym and sym == up_sym:
+            return False
         cur_branch = verdict.current_branch(root)
         if cur_branch and remote_branch == cur_branch:
             return False
@@ -870,8 +881,11 @@ def _is_safe_auto_link_base(root: Path, base_ref: str, base_sha: str) -> bool:
         if rc_h == 0 and head_sym:
             return sym != head_sym
         rc_hs, head_sha = _git(root, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
-        return rc_hs == 0 and head_sha != base_sha
+        return rc_hs == 0 and bool(base_sha) and head_sha != base_sha
     return False
+
+
+_is_safe_auto_link_base = _is_merge_target_base
 
 
 def link_merges(

@@ -614,6 +614,20 @@ class PostMergeAndCanonicalModelTests(Fixture):
         text = rr.render_text(rep)
         self.assertIn("rounds_after_merge 2", text)
 
+    def test_assemble_excludes_duplicate_merge_from_two_pre_merge_passes(self) -> None:
+        self.change("a2", 50, [(0, SONNET, cost(1.0)), (0, SONNET, cost(1.0))], merged_days_ago=40, tier="standard", harness_sha256="1" * 64)
+        cid = ("a2" * 16)[:16]
+        # Second merge line for the earlier pre-merge PASS (5d ago) must be ignored so maturity stays at 40d.
+        self.put(
+            routing._base("merge", change_id=cid, patch_id="1" * 40, merged_sha="c" * 40, escape_detection="active"),
+            5,
+        )
+        self.put(routing._base("escape", change_id=cid, source="audit", ref="dup-m"), 1)
+        rep = self.report()
+        self.assertEqual(rep["excluded"]["immature"], 0)
+        entry = self.entry(rep["views"]["final_tier"], area="src")
+        self.assertEqual((entry["escape_rate"]["k"], entry["escape_rate"]["n"]), (1.0, 1.0))
+
     def test_canonical_model_merges_suffix_and_bare_slugs_for_cells_and_verifiers(self) -> None:
         (self.root / ".verifyrig" / "profile.yaml").write_bytes((KIT_ROOT / "profiles" / "antigravity.yaml").read_bytes())
         h1 = "a" * 64

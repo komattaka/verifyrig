@@ -918,6 +918,17 @@ class PostCommitHookTests(HookRepoCase):
         self.assertFalse(any(r["kind"] == "merge" and r["change_id"] == cid for r in recs2))
         self.assertEqual(routing.read_active(self.repo).get("feat/login"), cid)
 
+        # Renamed local branch tracking differently-named non-trunk upstream must also NOT auto-link.
+        self.git("checkout", "-q", "-b", "local-login", "--track", "origin/feat/login")
+        routing.set_active(self.repo, "local-login", cid)
+        self.write("src/app.py", b"x = 13\n")
+        self.commit("feature commit 3 on renamed local branch")
+        proc3 = self.vr("hook", "post-commit")
+        self.assertEqual(proc3.returncode, 0, self.text(proc3))
+        recs3 = [json.loads(line) for line in store.read_text(encoding="utf-8").splitlines()]
+        self.assertFalse(any(r["kind"] == "merge" and r["change_id"] == cid for r in recs3))
+        self.assertEqual(routing.read_active(self.repo).get("local-login"), cid)
+
     def test_post_commit_skips_auto_link_when_storage_is_committed(self) -> None:
         self.ok(self.vr("hooks", "install", "--post-commit"))
         self.write_gates(verdict={"enforce_at": "push", "storage": "committed"})
