@@ -110,6 +110,15 @@ def shim_shebang(windows: Optional[bool] = None) -> str:
 def render_shim(name: str, interpreter: str, windows: Optional[bool] = None) -> str:
     if name not in ALL_HOOK_NAMES:
         raise HookError(f"unknown hook {name!r} (supported: {', '.join(ALL_HOOK_NAMES)})")
+    if name == "post-commit":
+        missing_action = (
+            "    sys.stderr.write('verifyrig: %s not found in %s; post-commit skipped\\n' % (VR, os.getcwd()))\n"
+            "    sys.exit(0)"
+        )
+    else:
+        missing_action = (
+            f"    sys.exit('verifyrig: %s not found in %s; {name} blocked (re-run the installer)' % (VR, os.getcwd()))"
+        )
     lines = [
         shim_shebang(windows),
         f"{SHIM_MARKER} v1 (written by `vr hooks install`; `vr hooks uninstall` removes it)",
@@ -117,7 +126,7 @@ def render_shim(name: str, interpreter: str, windows: Optional[bool] = None) -> 
         f"PY = {interpreter!r}  # the interpreter that ran `vr hooks install`",
         f"VR = os.path.join({', '.join(repr(p) for p in VR_RELPATH)})",
         "if not os.path.isfile(VR):  # git runs hooks from the worktree root",
-        f"    sys.exit('verifyrig: %s not found in %s; {name} blocked (re-run the installer)' % (VR, os.getcwd()))",
+        missing_action,
         "py = PY if os.path.isfile(PY) else sys.executable",
         f"sys.exit(subprocess.call([py, VR, 'hook', {name!r}] + sys.argv[1:]))",
     ]
@@ -139,7 +148,13 @@ def is_post_commit_shim(path: Path) -> bool:
         return False
     if SHIM_MARKER not in text:
         return False
-    return "'post-commit'" in text or '"post-commit"' in text
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if re.search(r"subprocess\.call\(.*['\"]hook['\"]\s*,\s*['\"]post-commit['\"]", stripped):
+            return True
+    return False
 
 
 def shim_interpreter(path: Path) -> Optional[str]:
@@ -647,15 +662,10 @@ def _pre_push(root: Path, args: Sequence[str], stdin: bytes) -> int:
 
 
 def _post_commit(root: Path) -> int:
-    """Best-effort post-commit telemetry hook (revert escape detection + safe local auto-link). Always exits 0."""
+    """Best-effort post-commit telemetry hook (safe local auto-link, then revert escape detection). Always exits 0."""
     from . import routing
 
-    try:
-        recorded = routing.record_revert_escapes(root)
-        for cid, head_sha in recorded:
-            print(f"vr hook post-commit: recorded revert escape for {cid} ({head_sha[:12]})")
-    except Exception as exc:  # noqa: BLE001 - post-commit must never block commits
-        sys.stderr.write(f"vr hook post-commit: warning: revert escape check skipped: {type(exc).__name__}: {exc}\n")
+    # Link pushed PASS verdicts first so a `git revert` run right after `git push` still finds its merge line.
     try:
         if routing.store_path(root).is_file() and verdict.load_config(root).storage == "local":
             linked, _, cleared, _, _ = routing.link_merges(root, root, auto_only=True)
@@ -665,6 +675,12 @@ def _post_commit(root: Path) -> int:
                 print(f"vr hook post-commit: cleared active assignment for {branch or '(detached)'} ({cid})")
     except Exception as exc:  # noqa: BLE001 - post-commit must never block commits
         sys.stderr.write(f"vr hook post-commit: warning: auto-link skipped: {type(exc).__name__}: {exc}\n")
+    try:
+        recorded = routing.record_revert_escapes(root)
+        for cid, head_sha in recorded:
+            print(f"vr hook post-commit: recorded revert escape for {cid} ({head_sha[:12]})")
+    except Exception as exc:  # noqa: BLE001 - post-commit must never block commits
+        sys.stderr.write(f"vr hook post-commit: warning: revert escape check skipped: {type(exc).__name__}: {exc}\n")
     return EXIT_PASS
 
 

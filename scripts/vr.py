@@ -396,14 +396,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.command == "version":
         from verifyrig import KIT_VERSION, kit_manifest
 
-        kit_sha: Optional[str] = None
-        core_sha: Optional[str] = None
-        try:
-            manifest = kit_manifest.load_packaged()
-            kit_sha = manifest.get("kit_tree_sha256")
-            core_sha = manifest.get("core_tree_sha256")
-        except Exception:  # noqa: BLE001 - version still reports KIT_VERSION when manifest is absent
-            pass
+        kit_sha: Optional[str] = kit_manifest.KIT_TREE_SHA256 or None
+        core_sha: Optional[str] = kit_manifest.CORE_TREE_SHA256 or None
         if args.json:
             print(json.dumps({
                 "kit_version": KIT_VERSION,

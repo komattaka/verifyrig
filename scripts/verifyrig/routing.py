@@ -231,7 +231,7 @@ def change_id_for(brief: str, base_sha: Optional[str]) -> str:
 
 _SCOPE_HEADING = re.compile(r"^#{1,6}[ \t]+(?:write[ \t]+)?scope[ \t]*$", re.IGNORECASE)
 _SCOPE_LABEL = re.compile(
-    r"^([ \t]*(?:[-*+]|\d+\.)?[ \t]*)(?:\*{1,2}|_{1,2})?(?:write[ \t]+)?scope(?:\*{1,2}|_{1,2})?[ \t]*:[ \t]*(.*)$",
+    r"^([ \t]*(?:[-*+]|\d+\.|#{1,6})?[ \t]*)(?:\*{1,2}|_{1,2})?(?:write[ \t]+)?scope(?:\*{1,2}|_{1,2})?[ \t]*:(?:\*{1,2}|_{1,2})?[ \t]*(.*)$",
     re.IGNORECASE,
 )
 _FIELD_LABEL = re.compile(
@@ -463,6 +463,8 @@ def _assignment_view(rec: Dict[str, Any]) -> Dict[str, Any]:
 def _areas_from_flag(raw_areas: Sequence[str]) -> List[str]:
     tops = set()
     for raw in raw_areas:
+        if any(ch in raw for ch in "*?["):
+            raise RoutingError(f"--area {raw!r} must be a repository-relative path without wildcards or '..'")
         top = _scope_top(raw, allow_bare=True)
         if top is None:
             raise RoutingError(f"--area {raw!r} must be a repository-relative path without wildcards or '..'")
@@ -918,13 +920,13 @@ def record_revert_escapes(root: Path) -> List[Tuple[str, str]]:
             hits = [r["change_id"] for r in merges if str(r.get("merged_sha", "")).lower() == only_sha]
         if not hits:
             continue
-        cid = hits[-1]
-        if cid in seen_cids:
-            continue
-        seen_cids.add(cid)
-        _, created = append_record(root, _base("escape", change_id=cid, source="revert", ref=head_sha))
-        if created:
-            recorded.append((cid, head_sha))
+        for cid in dict.fromkeys(hits):
+            if cid in seen_cids:
+                continue
+            seen_cids.add(cid)
+            _, created = append_record(root, _base("escape", change_id=cid, source="revert", ref=head_sha))
+            if created:
+                recorded.append((cid, head_sha))
     return recorded
 
 

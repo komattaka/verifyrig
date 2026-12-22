@@ -721,6 +721,8 @@ class ActiveLifecycleAndErgonomicsTests(RoutingCase):
         for bad_args in (
             ("--goal", "x", "--area", "../escape"),
             ("--goal", "x", "--area", "**/*.py"),
+            ("--goal", "x", "--area", "src/*.py"),
+            ("--goal", "x", "--area", "src/**/*.py"),
             ("--goal", "   "),
             ("--brief", str(self.brief), "--goal", "both"),
             (),
@@ -729,15 +731,28 @@ class ActiveLifecycleAndErgonomicsTests(RoutingCase):
                 bad = self.vr("routing", "assign", "--role", "execution", "--base", "main", *bad_args)
                 self.assertEqual(bad.returncode, 3, self.out_text(bad))
 
+    def test_brief_area_handles_bold_colon_and_heading_colon(self) -> None:
+        self.assertEqual(routing.brief_area("**Write Scope:**\n- `src/a.py`\n"), ["src"])
+        self.assertEqual(routing.brief_area("**Scope:**\n- `src/a.py`\n"), ["src"])
+        self.assertEqual(routing.brief_area("## Scope: `src/a.py`\n"), ["src"])
+
     def test_vr_version_prints_kit_version_and_digests(self) -> None:
+        from verifyrig import KIT_VERSION, kit_manifest
+
         proc = self.vr("version")
         self.assertEqual(proc.returncode, 0, self.out_text(proc))
-        self.assertIn("verifyrig ", self.out_text(proc))
+        text_out = self.out_text(proc)
+        self.assertIn(f"verifyrig {KIT_VERSION}", text_out)
+        self.assertIn(f"kit_tree_sha256: {kit_manifest.KIT_TREE_SHA256}", text_out)
+        self.assertIn(f"core_tree_sha256: {kit_manifest.CORE_TREE_SHA256}", text_out)
         jproc = self.vr("version", "--json")
         self.assertEqual(jproc.returncode, 0, self.out_text(jproc))
         data = json.loads(jproc.stdout)
-        self.assertIn("kit_version", data)
-        self.assertIn("kit_tree_sha256", data)
+        self.assertEqual(data["kit_version"], KIT_VERSION)
+        self.assertEqual(data["kit_tree_sha256"], kit_manifest.KIT_TREE_SHA256)
+        self.assertEqual(data["core_tree_sha256"], kit_manifest.CORE_TREE_SHA256)
+        self.assertRegex(data["kit_tree_sha256"], r"^[0-9a-f]{64}$")
+        self.assertRegex(data["core_tree_sha256"], r"^[0-9a-f]{64}$")
 
     def test_post_commit_shim_activates_escape_detection_and_records_revert(self) -> None:
         self.assign()
@@ -754,6 +769,13 @@ class ActiveLifecycleAndErgonomicsTests(RoutingCase):
         (hdir / "post-commit").write_text("# verifyrig git hook shim v1\nsys.exit(subprocess.call([py, VR, 'hook', 'pre-commit']))\n", encoding="utf-8")
         self.assertFalse(routing.escape_detection_active(self.repo))
 
+        # Commented-out post-commit shim must NOT activate escape_detection.
+        (hdir / "post-commit").write_text(
+            "# verifyrig git hook shim v1\n# sys.exit(subprocess.call([py, VR, 'hook', 'post-commit']))\n",
+            encoding="utf-8",
+        )
+        self.assertFalse(routing.escape_detection_active(self.repo))
+
         # Installing the real post-commit shim activates escape_detection.
         (hdir / "post-commit").unlink()
         self.assertEqual(self.vr("hooks", "install", "--post-commit").returncode, 0)
@@ -761,14 +783,26 @@ class ActiveLifecycleAndErgonomicsTests(RoutingCase):
         self.assertEqual(self.vr("routing", "link", "--base", "main").returncode, 0)
         self.assertEqual(self.lines()[-1]["escape_detection"], "active")
 
+        # Multiple changes sharing the same merged_sha must ALL receive revert escapes.
+        cid2 = "2" * 16
+        routing.append_record(self.repo, routing._base(
+            "assign", change_id=cid2, role="execution", task_class="bugfix", area=["src"],
+            brief_sha256="b" * 64, base_sha=merged_sha,
+            assigned={"model": "sonnet", "effort": "medium"}, harness="claude-code", exploration=False,
+        ))
+        routing.append_record(self.repo, routing._base(
+            "merge", change_id=cid2, patch_id="d" * 40, merged_sha=merged_sha, escape_detection="active",
+        ))
+
         # Create a revert commit and run record_revert_escapes (idempotent).
         self.git("revert", "--no-edit", merged_sha)
         head_sha = self.git("rev-parse", "HEAD")
         rec1 = routing.record_revert_escapes(self.repo)
-        self.assertEqual(rec1, [(cid, head_sha)])
+        self.assertEqual({c for c, _ in rec1}, {cid, cid2})
+        self.assertEqual({s for _, s in rec1}, {head_sha})
         self.assertEqual(routing.record_revert_escapes(self.repo), [])
-        esc = self.lines()[-1]
-        self.assertEqual((esc["kind"], esc["change_id"], esc["source"], esc["ref"]), ("escape", cid, "revert", head_sha))
+        esc_cids = {r["change_id"] for r in self.lines() if r["kind"] == "escape" and r["ref"] == head_sha}
+        self.assertEqual(esc_cids, {cid, cid2})
 
 
 if __name__ == "__main__":

@@ -851,6 +851,43 @@ class PostCommitHookTests(HookRepoCase):
         self.assertEqual(len(escapes), 1)
         self.assertEqual((escapes[0]["source"], escapes[0]["ref"]), ("revert", revert_sha))
 
+    def test_post_commit_revert_right_after_push_links_and_records_escape_and_shim_exits_zero(self) -> None:
+        import tempfile
+
+        self.ok(self.vr("hooks", "install", "--post-commit"))
+        shim = self.hooks_dir() / "post-commit"
+        # Shim invoked in a worktree without .verifyrig/scripts/vr.py must exit 0 (never block).
+        with tempfile.TemporaryDirectory() as empty_dir:
+            proc_missing = subprocess.run(
+                [sys.executable, str(shim)],
+                cwd=empty_dir,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(proc_missing.returncode, 0, self.text(proc_missing))
+            self.assertIn("post-commit skipped", self.text(proc_missing))
+
+        # Push PASS commit without running post-commit, then revert immediately:
+        # post-commit must auto-link FIRST and then record the revert escape.
+        self.write_gates(verdict={"enforce_at": "push", "storage": "local"})
+        self.git("fetch", "-q", "origin")
+        self.write("src/app.py", b"x = 9\n")
+        self.commit("revert right after push")
+        cid, pushed_sha = self._assign_and_pass(base="origin/main", goal="revert after push")
+        self.git("push", "-q", "origin", "main")
+        self.git("revert", "--no-edit", pushed_sha)
+        revert_sha = self.git("rev-parse", "HEAD")
+
+        proc = self.vr("hook", "post-commit")
+        self.assertEqual(proc.returncode, 0, self.text(proc))
+        store = self.repo / ".verifyrig" / "telemetry" / "routing.jsonl"
+        recs = [json.loads(line) for line in store.read_text(encoding="utf-8").splitlines()]
+        merges = [r for r in recs if r["kind"] == "merge" and r["change_id"] == cid]
+        escapes = [r for r in recs if r["kind"] == "escape" and r["change_id"] == cid]
+        self.assertEqual(len(merges), 1)
+        self.assertEqual(len(escapes), 1)
+        self.assertEqual((escapes[0]["source"], escapes[0]["ref"]), ("revert", revert_sha))
+
     def test_post_commit_skips_auto_link_when_storage_is_committed(self) -> None:
         self.ok(self.vr("hooks", "install", "--post-commit"))
         self.write_gates(verdict={"enforce_at": "push", "storage": "committed"})
