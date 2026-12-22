@@ -620,5 +620,156 @@ class SchemaTests(unittest.TestCase):
         self.assertTrue(routing.validate_record(dict(rnd, cost={"source": "reported", "usd": None}), schema))
 
 
+class ActiveLifecycleAndErgonomicsTests(RoutingCase):
+    def test_link_clears_active_and_record_round_detaches_merged_change(self) -> None:
+        self.assertEqual(self.assign().returncode, 0)
+        cid = self.lines()[0]["change_id"]
+        self.assertEqual(routing.read_active(self.repo).get("feature"), cid)
+        self.assertEqual(self.record().returncode, 0)
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--ff-only", "feature")
+        proc = self.vr("routing", "link", "--base", "main")
+        self.assertEqual(proc.returncode, 0, self.out_text(proc))
+        self.assertIn("cleared active assignment", self.out_text(proc))
+        self.assertIn("escape_detection is inactive", self.out_text(proc))
+        self.assertEqual(routing.read_active(self.repo), {})
+
+        # Simulate stale active pointer left pointing at the merged change id.
+        routing.set_active(self.repo, "main", cid)
+        self.write("src/extra.py", b"y = 99\n")
+        self.commit("next task without assign")
+        self.gate()
+        rec_proc = self.record()
+        self.assertEqual(rec_proc.returncode, 0, self.out_text(rec_proc))
+        self.assertIn("already merged", rec_proc.stderr.decode("utf-8"))
+        self.assertIsNone(self.lines()[-1]["change_id"])
+        self.assertNotIn("main", routing.read_active(self.repo))
+
+    def test_record_round_detaches_when_prior_pass_already_landed_on_base(self) -> None:
+        self.assertEqual(self.assign().returncode, 0)
+        cid = self.lines()[0]["change_id"]
+        self.assertEqual(self.record().returncode, 0)
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--ff-only", "feature")
+        # User switched to main and started a new commit without running `vr routing link` or `assign`.
+        routing.set_active(self.repo, "feature", cid)
+        self.git("checkout", "-q", "feature")
+        self.write("src/extra.py", b"y = 42\n")
+        self.commit("second task after merge")
+        self.gate()
+        rec_proc = self.record()
+        self.assertEqual(rec_proc.returncode, 0, self.out_text(rec_proc))
+        self.assertIn("already landed on base", rec_proc.stderr.decode("utf-8"))
+        self.assertIsNone(self.lines()[-1]["change_id"])
+        self.assertEqual(routing.read_active(self.repo), {})
+
+    def test_unassigned_round_warns_once_telemetry_is_in_use(self) -> None:
+        self.assertEqual(self.assign().returncode, 0)
+        routing.clear_active_branch(self.repo, "feature")
+        rec_proc = self.record()
+        self.assertEqual(rec_proc.returncode, 0, self.out_text(rec_proc))
+        self.assertIn("no active routing assignment", rec_proc.stderr.decode("utf-8"))
+        self.assertIsNone(self.lines()[-1]["change_id"])
+
+    def test_brief_area_handles_write_scope_multiline_and_filters_bare_identifiers(self) -> None:
+        self.write("src/mod.py", b"x = 1\n")
+        self.write("AGENTS.md", b"# agents\n")
+        ws_brief = (
+            "# Brief\n"
+            "- **Write Scope**:\n"
+            "  - `src/mod.py`\n"
+            "  - `AGENTS.md`\n"
+            "  - `fold_pitch_into_tuning`, `ThreadPoolExecutor`, `queue.SimpleQueue`\n"
+            "- **Frozen Contracts**: `docs/never.md`\n"
+            "- **Out of scope**: `vendor/lib.py`\n"
+        )
+        self.assertEqual(routing.brief_area(ws_brief, root=self.repo), ["AGENTS.md", "src"])
+
+        heading_brief = (
+            "# Task\n"
+            "## Write Scope\n"
+            "- `src/`\n"
+            "- `NonExistentIdentifier`\n"
+            "## Out of scope\n"
+            "- `other/dir.py`\n"
+            "### Scope freeze\n"
+            "- `frozen/file.py`\n"
+        )
+        self.assertEqual(routing.brief_area(heading_brief, root=self.repo), ["src"])
+        # Without root, bare tokens are rejected fail-closed so code identifiers never pollute area.
+        self.assertEqual(
+            routing.brief_area("- **Scope**: `fold_pitch_into_tuning`, `ThreadPoolExecutor`\n"),
+            ["unknown"],
+        )
+
+    def test_assign_goal_and_explicit_area_flags(self) -> None:
+        p1 = self.vr("routing", "assign", "--goal", "tighten routing active cleanup", "--area", "src/rate.py",
+                     "--area", "tests/", "--role", "execution", "--task-class", "bugfix", "--base", "main", "--json")
+        self.assertEqual(p1.returncode, 0, self.out_text(p1))
+        d1 = json.loads(p1.stdout)
+        self.assertEqual(d1["area"], ["src", "tests"])
+        self.assertEqual(d1["task_class"], "bugfix")
+        self.assertNotIn("tighten routing active cleanup", (self.repo / STORE).read_text(encoding="utf-8"))
+
+        # Idempotent repeat with same goal/base.
+        p2 = self.vr("routing", "assign", "--goal", "tighten routing active cleanup", "--area", "src/rate.py",
+                     "--role", "execution", "--task-class", "bugfix", "--base", "main", "--json")
+        self.assertEqual(p2.returncode, 0, self.out_text(p2))
+        self.assertEqual(json.loads(p2.stdout)["change_id"], d1["change_id"])
+
+        # Reject invalid --area, empty --goal, and missing/both --brief & --goal.
+        for bad_args in (
+            ("--goal", "x", "--area", "../escape"),
+            ("--goal", "x", "--area", "**/*.py"),
+            ("--goal", "   "),
+            ("--brief", str(self.brief), "--goal", "both"),
+            (),
+        ):
+            with self.subTest(bad_args):
+                bad = self.vr("routing", "assign", "--role", "execution", "--base", "main", *bad_args)
+                self.assertEqual(bad.returncode, 3, self.out_text(bad))
+
+    def test_vr_version_prints_kit_version_and_digests(self) -> None:
+        proc = self.vr("version")
+        self.assertEqual(proc.returncode, 0, self.out_text(proc))
+        self.assertIn("verifyrig ", self.out_text(proc))
+        jproc = self.vr("version", "--json")
+        self.assertEqual(jproc.returncode, 0, self.out_text(jproc))
+        data = json.loads(jproc.stdout)
+        self.assertIn("kit_version", data)
+        self.assertIn("kit_tree_sha256", data)
+
+    def test_post_commit_shim_activates_escape_detection_and_records_revert(self) -> None:
+        self.assign()
+        cid = self.lines()[0]["change_id"]
+        self.record()
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--ff-only", "feature")
+        merged_sha = self.git("rev-parse", "HEAD")
+
+        # Copying a pre-commit shim to post-commit must NOT fool escape_detection_active.
+        hdir = Path(self.git("rev-parse", "--git-path", "hooks"))
+        hdir = hdir if hdir.is_absolute() else self.repo / hdir
+        hdir.mkdir(parents=True, exist_ok=True)
+        (hdir / "post-commit").write_text("# verifyrig git hook shim v1\nsys.exit(subprocess.call([py, VR, 'hook', 'pre-commit']))\n", encoding="utf-8")
+        self.assertFalse(routing.escape_detection_active(self.repo))
+
+        # Installing the real post-commit shim activates escape_detection.
+        (hdir / "post-commit").unlink()
+        self.assertEqual(self.vr("hooks", "install", "--post-commit").returncode, 0)
+        self.assertTrue(routing.escape_detection_active(self.repo))
+        self.assertEqual(self.vr("routing", "link", "--base", "main").returncode, 0)
+        self.assertEqual(self.lines()[-1]["escape_detection"], "active")
+
+        # Create a revert commit and run record_revert_escapes (idempotent).
+        self.git("revert", "--no-edit", merged_sha)
+        head_sha = self.git("rev-parse", "HEAD")
+        rec1 = routing.record_revert_escapes(self.repo)
+        self.assertEqual(rec1, [(cid, head_sha)])
+        self.assertEqual(routing.record_revert_escapes(self.repo), [])
+        esc = self.lines()[-1]
+        self.assertEqual((esc["kind"], esc["change_id"], esc["source"], esc["ref"]), ("escape", cid, "revert", head_sha))
+
+
 if __name__ == "__main__":
     unittest.main()

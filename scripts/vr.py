@@ -138,15 +138,17 @@ def _build_parser() -> argparse.ArgumentParser:
     hsub = p_hooks.add_subparsers(dest="hooks_command", metavar="<install|uninstall|status>", parser_class=_Parser)
     hsub.required = True
     for name in ("install", "uninstall"):
-        p_h = hsub.add_parser(name, help=f"{name} the pre-commit and/or pre-push shims (default: both)")
+        p_h = hsub.add_parser(name, help=f"{name} the pre-commit, pre-push, and/or optional post-commit shims")
         p_h.add_argument("--pre-commit", action="store_true")
         p_h.add_argument("--pre-push", action="store_true")
+        p_h.add_argument("--post-commit", action="store_true")
+        p_h.add_argument("--all", dest="all_hooks", action="store_true")
         if name == "install":
             p_h.add_argument("--chain", action="store_true", help="keep an existing hook as <name>.local, run first")
     hsub.add_parser("status", help="show installed shims, interpreter, and chained hooks")
 
     p_hook = sub.add_parser("hook", help="called by the git hook shims")
-    p_hook.add_argument("name", choices=("pre-commit", "pre-push"))
+    p_hook.add_argument("name", choices=("pre-commit", "pre-push", "post-commit"))
     p_hook.add_argument("hook_args", nargs=argparse.REMAINDER)
 
     p_ci = sub.add_parser("ci", help="CI: vr gate --full, optional --kit-manifest, plus vr verdict check when storage is committed")
@@ -163,11 +165,16 @@ def _build_parser() -> argparse.ArgumentParser:
     p_km.add_argument("--json", action="store_true")
     p_km.add_argument("--out", default=None, metavar="FILE", help="write manifest JSON to FILE")
 
+    p_ver = sub.add_parser("version", help="print the installed verifyrig version and manifest digests")
+    p_ver.add_argument("--json", action="store_true")
+
     p_rt = sub.add_parser("routing", help="measured-routing telemetry: assign|link|escape|check|report|propose (design v0.7)")
     rsub = p_rt.add_subparsers(dest="routing_command", metavar="<assign|link|escape|check|report|propose>", parser_class=_Parser)
     rsub.required = True
-    p_asg = rsub.add_parser("assign", help="at dispatch: print and record the assignment (change id, model, effort) for a brief")
-    p_asg.add_argument("--brief", required=True, metavar="FILE")
+    p_asg = rsub.add_parser("assign", help="at dispatch: print and record the assignment (change id, model, effort)")
+    p_asg.add_argument("--brief", default=None, metavar="FILE", help="brief file (or '-' for stdin)")
+    p_asg.add_argument("--goal", default=None, metavar="TEXT", help="one-line goal text (hashed only; alternative to --brief)")
+    p_asg.add_argument("--area", action="append", default=[], metavar="PATH", help="explicit scope area path (repeatable)")
     p_asg.add_argument("--role", required=True, choices=("execution", "reasoning", "researcher"))
     p_asg.add_argument("--task-class", default=None, help="bugfix|feature|refactor|test|docs|infra (default: the brief's task_class field, else unknown)")
     p_asg.add_argument("--base", default=None, help="base ref (default resolution as for vr patch-id)")
@@ -386,6 +393,30 @@ def main(argv: Optional[List[str]] = None) -> int:
         from verifyrig import review
 
         return review.prepare(Path.cwd(), staged=args.staged, base=args.base, threat_model=args.threat_model)
+    if args.command == "version":
+        from verifyrig import KIT_VERSION, kit_manifest
+
+        kit_sha: Optional[str] = None
+        core_sha: Optional[str] = None
+        try:
+            manifest = kit_manifest.load_packaged()
+            kit_sha = manifest.get("kit_tree_sha256")
+            core_sha = manifest.get("core_tree_sha256")
+        except Exception:  # noqa: BLE001 - version still reports KIT_VERSION when manifest is absent
+            pass
+        if args.json:
+            print(json.dumps({
+                "kit_version": KIT_VERSION,
+                "kit_tree_sha256": kit_sha,
+                "core_tree_sha256": core_sha,
+            }, indent=2, sort_keys=True, allow_nan=False))
+        else:
+            print(f"verifyrig {KIT_VERSION}")
+            if kit_sha:
+                print(f"kit_tree_sha256: {kit_sha}")
+            if core_sha:
+                print(f"core_tree_sha256: {core_sha}")
+        return 0
     if args.command == "routing":
         from verifyrig import routing
 
@@ -413,8 +444,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         if args.hooks_command == "status":
             return hooks.status(Path.cwd())
         if args.hooks_command == "uninstall":
-            return hooks.uninstall(Path.cwd(), args.pre_commit, args.pre_push)
-        return hooks.install(Path.cwd(), args.pre_commit, args.pre_push, args.chain)
+            return hooks.uninstall(Path.cwd(), args.pre_commit, args.pre_push,
+                                   post_commit=args.post_commit, all_hooks=args.all_hooks)
+        return hooks.install(Path.cwd(), args.pre_commit, args.pre_push, args.chain,
+                             post_commit=args.post_commit, all_hooks=args.all_hooks)
     if args.command == "kit":
         from verifyrig import kit_manifest
 

@@ -41,6 +41,8 @@ EXIT_INCONCLUSIVE = 2
 EXIT_CONFIG = patchid.EXIT_CONFIG
 
 HOOK_NAMES = ("pre-commit", "pre-push")
+OPTIONAL_HOOK_NAMES = ("post-commit",)
+ALL_HOOK_NAMES = HOOK_NAMES + OPTIONAL_HOOK_NAMES
 SHIM_MARKER = "# verifyrig git hook shim"
 LOCAL_SUFFIX = ".local"
 VR_RELPATH = (".verifyrig", "scripts", "vr.py")
@@ -106,8 +108,8 @@ def shim_shebang(windows: Optional[bool] = None) -> str:
 
 
 def render_shim(name: str, interpreter: str, windows: Optional[bool] = None) -> str:
-    if name not in HOOK_NAMES:
-        raise HookError(f"unknown hook {name!r} (supported: {', '.join(HOOK_NAMES)})")
+    if name not in ALL_HOOK_NAMES:
+        raise HookError(f"unknown hook {name!r} (supported: {', '.join(ALL_HOOK_NAMES)})")
     lines = [
         shim_shebang(windows),
         f"{SHIM_MARKER} v1 (written by `vr hooks install`; `vr hooks uninstall` removes it)",
@@ -128,6 +130,16 @@ def is_shim(path: Path) -> bool:
     except OSError:
         return False
     return SHIM_MARKER.encode("ascii") in head
+
+
+def is_post_commit_shim(path: Path) -> bool:
+    try:
+        text = path.read_bytes()[:1200].decode("utf-8", "replace")
+    except OSError:
+        return False
+    if SHIM_MARKER not in text:
+        return False
+    return "'post-commit'" in text or '"post-commit"' in text
 
 
 def shim_interpreter(path: Path) -> Optional[str]:
@@ -154,10 +166,23 @@ def _write_shim(path: Path, text: str) -> None:
     os.replace(str(tmp), str(path))
 
 
-def _selected(pre_commit: bool, pre_push: bool) -> List[str]:
-    if not pre_commit and not pre_push:
-        return list(HOOK_NAMES)
-    return [n for n, on in (("pre-commit", pre_commit), ("pre-push", pre_push)) if on]
+def _selected(
+    pre_commit: bool,
+    pre_push: bool,
+    post_commit: bool = False,
+    all_hooks: bool = False,
+    *,
+    for_uninstall: bool = False,
+) -> List[str]:
+    if all_hooks:
+        return list(ALL_HOOK_NAMES)
+    if not pre_commit and not pre_push and not post_commit:
+        return list(ALL_HOOK_NAMES if for_uninstall else HOOK_NAMES)
+    return [
+        n
+        for n, on in (("pre-commit", pre_commit), ("pre-push", pre_push), ("post-commit", post_commit))
+        if on
+    ]
 
 
 def _config_exit(cmd: str, exc: Exception) -> int:
@@ -299,7 +324,14 @@ def _warn_chained_fast_overlaps(root: Path) -> None:
     )
 
 
-def install(cwd: Path, pre_commit: bool = False, pre_push: bool = False, chain: bool = False) -> int:
+def install(
+    cwd: Path,
+    pre_commit: bool = False,
+    pre_push: bool = False,
+    chain: bool = False,
+    post_commit: bool = False,
+    all_hooks: bool = False,
+) -> int:
     """`vr hooks install`: opt-in. Refuses on an existing hook or a set core.hooksPath."""
     try:
         root = patchid.repo_toplevel(cwd)
@@ -307,11 +339,11 @@ def install(cwd: Path, pre_commit: bool = False, pre_push: bool = False, chain: 
         if hooks_path is not None:
             raise HookError(
                 f"core.hooksPath is set ({hooks_path}); git would not run hooks from the common hooks directory",
-                "unset it (git config --unset core.hooksPath) or call `vr hook pre-commit|pre-push` "
+                "unset it (git config --unset core.hooksPath) or call `vr hook pre-commit|pre-push|post-commit` "
                 "from the hook manager that owns that directory",
             )
         hdir = hooks_dir(root)
-        names = _selected(pre_commit, pre_push)
+        names = _selected(pre_commit, pre_push, post_commit=post_commit, all_hooks=all_hooks)
         plan: List[Tuple[str, Path, bool]] = []  # (name, path, move existing to .local)
         problems: List[str] = []
         for name in names:
@@ -341,17 +373,26 @@ def install(cwd: Path, pre_commit: bool = False, pre_push: bool = False, chain: 
             print(f"vr hooks: installed {path} (interpreter {interpreter})")
     except (HookError, patchid.PatchIdError) as exc:
         return _config_exit("hooks install", exc)
-    print("vr hooks: pre-commit runs `vr gate --fast`; pre-push requires a valid PASS verdict for each pushed ref")
+    print(
+        "vr hooks: pre-commit runs `vr gate --fast`; pre-push requires a valid PASS verdict for each pushed ref; "
+        "optional post-commit records revert escapes and auto-links pushed PASS verdicts (never blocks)"
+    )
     _warn_chained_fast_overlaps(root)
     return EXIT_PASS
 
 
-def uninstall(cwd: Path, pre_commit: bool = False, pre_push: bool = False) -> int:
+def uninstall(
+    cwd: Path,
+    pre_commit: bool = False,
+    pre_push: bool = False,
+    post_commit: bool = False,
+    all_hooks: bool = False,
+) -> int:
     """`vr hooks uninstall`: remove our shims and restore a chained ``<name>.local``."""
     try:
         root = patchid.repo_toplevel(cwd)
         hdir = hooks_dir(root)
-        for name in _selected(pre_commit, pre_push):
+        for name in _selected(pre_commit, pre_push, post_commit=post_commit, all_hooks=all_hooks, for_uninstall=True):
             path = hdir / name
             local = hdir / (name + LOCAL_SUFFIX)
             if os.path.lexists(str(path)) and not is_shim(path):
@@ -378,7 +419,7 @@ def status(cwd: Path) -> int:
         return _config_exit("hooks status", exc)
     if hooks_path is not None:
         print(f"core.hooksPath: {hooks_path} (git ignores {hdir}; the verifyrig shims there do not run)")
-    for name in HOOK_NAMES:
+    for name in ALL_HOOK_NAMES:
         path = hdir / name
         local = hdir / (name + LOCAL_SUFFIX)
         if not os.path.lexists(str(path)):
@@ -389,7 +430,9 @@ def status(cwd: Path) -> int:
             state = "foreign hook (not verifyrig)"
         chained = f"; chained {local.name} runs first" if os.path.lexists(str(local)) else ""
         print(f"{name}: {state}{chained}")
-    print("hooks are opt-in: `vr hooks install [--pre-commit] [--pre-push] [--chain]`")
+    if not is_post_commit_shim(hdir / "post-commit"):
+        print("tip: install optional post-commit hook with `vr hooks install --post-commit` for automatic escape_detection and merge linking")
+    print("hooks are opt-in: `vr hooks install [--pre-commit] [--pre-push] [--post-commit] [--all] [--chain]`")
     _warn_chained_fast_overlaps(root)
     return EXIT_PASS
 
@@ -603,11 +646,41 @@ def _pre_push(root: Path, args: Sequence[str], stdin: bytes) -> int:
     return worst
 
 
+def _post_commit(root: Path) -> int:
+    """Best-effort post-commit telemetry hook (revert escape detection + safe local auto-link). Always exits 0."""
+    from . import routing
+
+    try:
+        recorded = routing.record_revert_escapes(root)
+        for cid, head_sha in recorded:
+            print(f"vr hook post-commit: recorded revert escape for {cid} ({head_sha[:12]})")
+    except Exception as exc:  # noqa: BLE001 - post-commit must never block commits
+        sys.stderr.write(f"vr hook post-commit: warning: revert escape check skipped: {type(exc).__name__}: {exc}\n")
+    try:
+        if routing.store_path(root).is_file() and verdict.load_config(root).storage == "local":
+            linked, _, cleared, _, _ = routing.link_merges(root, root, auto_only=True)
+            if linked:
+                print(f"vr hook post-commit: auto-linked {linked} merged PASS verdict(s)")
+            for branch, cid in cleared:
+                print(f"vr hook post-commit: cleared active assignment for {branch or '(detached)'} ({cid})")
+    except Exception as exc:  # noqa: BLE001 - post-commit must never block commits
+        sys.stderr.write(f"vr hook post-commit: warning: auto-link skipped: {type(exc).__name__}: {exc}\n")
+    return EXIT_PASS
+
+
 def run_hook(cwd: Path, name: str, args: Sequence[str]) -> int:
-    """`vr hook pre-commit|pre-push` (called by the shims): 0 pass, non-zero blocks."""
+    """`vr hook pre-commit|pre-push|post-commit` (called by the shims): post-commit never blocks."""
     try:
         root = patchid.repo_toplevel(cwd)
         stdin = sys.stdin.buffer.read() if name == "pre-push" else None
+        if name == "post-commit":
+            try:
+                rc = run_chained(root, name, args, None)
+                if rc != EXIT_PASS:
+                    sys.stderr.write(f"vr hook post-commit: warning: chained hook exited {rc} (continuing)\n")
+            except Exception as exc:  # noqa: BLE001 - post-commit must never block commits
+                sys.stderr.write(f"vr hook post-commit: warning: chained hook error: {type(exc).__name__}: {exc}\n")
+            return _post_commit(root)
         rc = run_chained(root, name, args, stdin)
         if rc != EXIT_PASS:
             return rc
@@ -617,8 +690,14 @@ def run_hook(cwd: Path, name: str, args: Sequence[str]) -> int:
             return _pre_push(root, args, stdin or b"")
         raise HookError(f"unknown hook {name!r}")
     except (HookError, patchid.PatchIdError, verdict.ConfigError) as exc:
+        if name == "post-commit":
+            sys.stderr.write(f"vr hook post-commit: warning: {getattr(exc, 'message', exc)}\n")
+            return EXIT_PASS
         return _config_exit(f"hook {name}", exc)
-    except Exception as exc:  # noqa: BLE001 - a crashing hook must still block, with a reason
+    except Exception as exc:  # noqa: BLE001 - a crashing hook must still block (except post-commit)
+        if name == "post-commit":
+            sys.stderr.write(f"vr hook post-commit: warning: internal error: {type(exc).__name__}: {exc}\n")
+            return EXIT_PASS
         sys.stderr.write(f"vr hook {name}: internal error, blocking: {type(exc).__name__}: {exc}\n")
         return EXIT_INCONCLUSIVE
 

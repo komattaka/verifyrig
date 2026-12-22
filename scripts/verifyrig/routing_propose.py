@@ -115,7 +115,8 @@ def build_proposals(
 ) -> Dict[str, Any]:
     """Compute raise-only routing proposals. Raises ``StoreError`` on broken store, ``RoutingError`` on bad config."""
     store = routing.load_store(root)
-    changes, _ = routing_report.assemble(root, store, now, window_days)
+    kit = routing_report.load_effective_kit(root, now)
+    changes, _ = routing_report.assemble(root, store, now, window_days, kit=kit)
     confounding = routing_report.assess_confounding(changes)
     params = {
         "window_days": window_days,
@@ -127,22 +128,6 @@ def build_proposals(
     }
     data_sha = _data_sha256(store, params, confounding)
     store_meta = {"exists": store.exists, "lines": len(store.records), "head": store.head}
-
-    try:
-        repo_profile = profiles.load(root)
-        raw_kit = profiles.load_kit_default(repo_profile.harness) if repo_profile is not None else None
-        if (
-            raw_kit is not None
-            and repo_profile is not None
-            and not profiles.override_problems(repo_profile, raw_kit, repo_root=root, now=now)
-        ):
-            kit: Optional[profiles.Profile] = profiles.effective_profile(
-                repo_profile, raw_kit, approved=profiles.has_approved_override(repo_profile, raw_kit, root, now=now)
-            )
-        else:
-            kit = raw_kit
-    except profiles.ProfileError:
-        kit = None
 
     def finish(action: str, reason: str, proposals: List[Dict[str, Any]], skipped: List[Dict[str, Any]]) -> Dict[str, Any]:
         doc: Dict[str, Any] = {

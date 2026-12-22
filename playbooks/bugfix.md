@@ -19,7 +19,7 @@ Fixing a reproducible defect with a clear expected behavior and localized scope.
 ## Pre-Flight Lease
 - Declare 2-line `Write Scope` and `Frozen Contracts` per [parallel-scope-lease.md](../principles/parallel-scope-lease.md).
 - If fix requires altering shared hub contracts, escalate to [feature-planned.md](feature-planned.md).
-- Optional routing telemetry: save the brief (with its `Scope` and, if known, `task_class`) and run `vr routing assign --brief FILE --role execution` to get the model, effort and `change_id` to dispatch with (see [verify](../skills/verify/SKILL.md)). It never blocks.
+- Optional routing telemetry: run `vr routing assign --brief FILE --role execution` (or `--goal TEXT --area PATH`) to get the model, effort and `change_id` to dispatch with (see [verify](../skills/verify/SKILL.md)). It never blocks.
 
 ## Steps
 1. Check `docs/decisions/decision-ledger.md` ([ledger-precedence.md](../principles/ledger-precedence.md)) to confirm the behavior isn't an intentional constraint.

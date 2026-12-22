@@ -228,7 +228,50 @@ def raise_state(kit: Optional[profiles.Profile], change: Change) -> Optional[boo
     return None if unknown else False
 
 
-def _verdict_meta(root: Path, change: Change) -> Tuple[str, Optional[Tuple[str, str]]]:
+def load_effective_kit(root: Path, now: datetime) -> Optional[profiles.Profile]:
+    """Load the effective kit profile for ``root`` at ``now``, or None if unavailable."""
+    try:
+        repo_profile = profiles.load(root)
+        raw_kit = profiles.load_kit_default(repo_profile.harness) if repo_profile is not None else None
+        if (
+            raw_kit is not None
+            and repo_profile is not None
+            and not profiles.override_problems(repo_profile, raw_kit, repo_root=root, now=now)
+        ):
+            return profiles.effective_profile(
+                repo_profile,
+                raw_kit,
+                approved=profiles.has_approved_override(repo_profile, raw_kit, root, now=now),
+            )
+        return raw_kit
+    except profiles.ProfileError:
+        return None
+
+
+def _canonical_model_for_effort(
+    kit: Optional[profiles.Profile],
+    model: str,
+    effort: Optional[str],
+    extra_models: Sequence[str] = (),
+) -> str:
+    """Resolve ``model`` to its declared base slug only when ``effort`` is explicit and matches."""
+    if kit is None or not effort or profiles.norm(effort) == UNKNOWN:
+        return model
+    known = list(kit.model_order or []) + list(extra_models)
+    if not known:
+        return model
+    canon = profiles.canonical_model(model, effort, known)
+    if canon is None:
+        return model
+    declared = {profiles.norm(m): m for m in known}
+    return declared.get(canon, model)
+
+
+def _verdict_meta(
+    root: Path,
+    change: Change,
+    kit: Optional[profiles.Profile] = None,
+) -> Tuple[str, Optional[Tuple[str, str]]]:
     if not change.rounds:
         return UNKNOWN, None
     rnd = change.rounds[-1]
@@ -239,7 +282,13 @@ def _verdict_meta(root: Path, change: Change) -> Tuple[str, Optional[Tuple[str, 
     ver = doc.get("verifier") if isinstance(doc.get("verifier"), dict) else {}
     v_model = ver.get("model")
     v_effort = ver.get("effort")
-    pair = (profiles.norm(v_model), profiles.norm(v_effort or UNKNOWN)) if isinstance(v_model, str) and v_model.strip() else None
+    v_eff_str = v_effort.strip() if isinstance(v_effort, str) and v_effort.strip() else None
+    if isinstance(v_model, str) and v_model.strip():
+        extra = list((kit.verifier_strength or {}).keys()) if kit is not None else []
+        canon_v_model = _canonical_model_for_effort(kit, v_model, v_eff_str, extra_models=extra)
+        pair: Optional[Tuple[str, str]] = (profiles.norm(canon_v_model), profiles.norm(v_eff_str or UNKNOWN))
+    else:
+        pair = None
     return (tier if tier in TIER_RANK else UNKNOWN), pair
 
 
@@ -265,49 +314,71 @@ def _expected_tier(votes: Dict[Tuple[str, str], Dict[str, int]], ch: Change) -> 
     return best or UNKNOWN
 
 
-def assemble(root: Path, store: routing.Store, now: datetime, window_days: int) -> Tuple[List[Change], Dict[str, int]]:
+def assemble(
+    root: Path,
+    store: routing.Store,
+    now: datetime,
+    window_days: int,
+    kit: Optional[profiles.Profile] = None,
+) -> Tuple[List[Change], Dict[str, int]]:
     assigns: Dict[str, Change] = {}
     outside = 0
     in_window = set()
-    for rec in store.records:
-        if rec["kind"] != "assign" or rec["change_id"] in assigns:
-            continue
-        ch = Change(rec)
-        assigns[rec["change_id"]] = ch
-        if ch.assigned_at < now - timedelta(days=window_days):
-            outside += 1
-        else:
-            in_window.add(ch.id)
     unassigned_rounds = 0
+    rounds_after_merge = 0
+    merged_cids = set()
+    post_merge_patches = set()
+    # Single pass in chain order so rounds/merges appended after a change's first merge are excluded
+    # without altering the append-only telemetry chain.
     for rec in store.records:
-        if rec["kind"] != "round":
-            continue
-        # every round line counts, in chain order: a re-run on the same patch-id is a round of its own, and the
-        # first line keeps its CONFIRMED findings even when a later line for the same patch passes
-        ch = assigns.get(rec["change_id"]) if rec["change_id"] else None
-        if ch is None:
-            unassigned_rounds += 1
-        else:
-            ch.rounds.append(rec)
-    for rec in store.records:
-        ch = assigns.get(rec["change_id"]) if rec.get("change_id") else None
-        if ch is None:
-            continue
-        if rec["kind"] == "merge":
+        kind = rec["kind"]
+        if kind == "assign":
+            cid = rec["change_id"]
+            if cid in assigns:
+                continue
+            ch = Change(rec)
+            ch.model = _canonical_model_for_effort(kit, ch.model, ch.effort)
+            assigns[cid] = ch
+            if ch.assigned_at < now - timedelta(days=window_days):
+                outside += 1
+            else:
+                in_window.add(ch.id)
+        elif kind == "round":
+            ch = assigns.get(rec["change_id"]) if rec["change_id"] else None
+            if ch is None:
+                unassigned_rounds += 1
+            elif ch.id in merged_cids:
+                rounds_after_merge += 1
+                post_merge_patches.add((ch.id, rec["patch_id"]))
+            else:
+                ch.rounds.append(rec)
+        elif kind == "merge":
+            ch = assigns.get(rec["change_id"]) if rec.get("change_id") else None
+            if ch is None:
+                continue
+            if (ch.id, rec["patch_id"]) in post_merge_patches:
+                continue
             ch.merges.append(rec)
-        elif rec["kind"] == "escape":
-            ch.escapes.append(rec)
+            merged_cids.add(ch.id)
+        elif kind == "escape":
+            ch = assigns.get(rec["change_id"]) if rec.get("change_id") else None
+            if ch is not None:
+                ch.escapes.append(rec)
     changes = [ch for ch in assigns.values() if ch.id in in_window]
     votes: Dict[Tuple[str, str], Dict[str, int]] = {}
     for ch in changes:
-        ch.final_tier, ch.verifier_pair = _verdict_meta(root, ch)
+        ch.final_tier, ch.verifier_pair = _verdict_meta(root, ch, kit=kit)
         if ch.final_tier != UNKNOWN:
             for area in ch.areas:
                 tally = votes.setdefault((ch.task_class, area), {})
                 tally[ch.final_tier] = tally.get(ch.final_tier, 0) + 1
     for ch in changes:
         ch.expected_tier = _expected_tier(votes, ch)
-    return changes, {"outside_window": outside, "rounds_without_assignment": unassigned_rounds}
+    return changes, {
+        "outside_window": outside,
+        "rounds_without_assignment": unassigned_rounds,
+        "rounds_after_merge": rounds_after_merge,
+    }
 
 
 # --------------------------------------------------------------------------- per-change facts
@@ -673,22 +744,8 @@ def build_report(
 ) -> Dict[str, Any]:
     """The report document. Raises ``StoreError`` for a broken chain or an invalid line, ``RoutingError`` if unreadable."""
     store = routing.load_store(root)
-    changes, excluded = assemble(root, store, now, window_days)
-    try:
-        repo_profile = profiles.load(root)
-        raw_kit = profiles.load_kit_default(repo_profile.harness) if repo_profile is not None else None
-        if (
-            raw_kit is not None
-            and repo_profile is not None
-            and not profiles.override_problems(repo_profile, raw_kit, repo_root=root, now=now)
-        ):
-            kit: Optional[profiles.Profile] = profiles.effective_profile(
-                repo_profile, raw_kit, approved=profiles.has_approved_override(repo_profile, raw_kit, root, now=now)
-            )
-        else:
-            kit = raw_kit
-    except profiles.ProfileError:
-        kit = None
+    kit = load_effective_kit(root, now)
+    changes, excluded = assemble(root, store, now, window_days, kit=kit)
     facts = [Facts(ch, kit, now, lag_days, abandon_days) for ch in changes]
     final_view = build_view(facts, lambda ch: ch.final_tier)
     expected_view = build_view(facts, lambda ch: ch.expected_tier)

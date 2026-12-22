@@ -507,7 +507,8 @@ class ReportCliTests(RoutingCase):
         self.assertEqual(doc["parameters"], {"abandon_days": 14, "lag_days": 30, "window_days": 90})
         self.assertEqual(sorted(doc["store"]), ["exists", "head", "lines"])
         self.assertEqual(sorted(doc["excluded"]),
-                         ["escape_unknown", "immature", "open", "outside_window", "rounds_without_assignment"])
+                         ["escape_unknown", "immature", "open", "outside_window",
+                          "rounds_after_merge", "rounds_without_assignment"])
         self.assertEqual(sorted(doc["views"]), ["expected_tier", "final_tier"])
         entry = doc["views"]["final_tier"][0]
         self.assertEqual(sorted(entry), ["abandonment", "cell", "changes", "confirmed_rate", "cost_per_merge", "escape_rate",
@@ -574,6 +575,97 @@ class ConfoundingGuardTests(Fixture):
         self.assertEqual(conf["harness_state"], "unknown")
         self.assertTrue(conf["confounded"])
         self.assertEqual(conf["proposal_action"], "NO_ENTRY")
+
+
+class PostMergeAndCanonicalModelTests(Fixture):
+    def test_assemble_excludes_rounds_and_duplicate_merges_after_first_merge(self) -> None:
+        self.change("a1", 50, [(0, SONNET, cost(1.0))], merged_days_ago=40, tier="standard", harness_sha256="1" * 64)
+        cid = ("a1" * 16)[:16]
+        # Append 2 unrelated post-merge rounds and a duplicate merge for the same change_id.
+        for idx, pid in enumerate(("e" * 40, "d" * 40), start=1):
+            vdir = self.root / ".verifyrig" / "verdicts"
+            vdir.mkdir(parents=True, exist_ok=True)
+            raw = json.dumps({"required_tier": "high", "verifier": {"model": "opus", "effort": "xhigh"}}).encode("utf-8")
+            (vdir / f"{pid}.json").write_bytes(raw)
+            self.put(
+                routing._base(
+                    "round", change_id=cid, round=idx, patch_id=pid,
+                    verdict_sha256=hashlib.sha256(raw).hexdigest(), verdict="FAIL",
+                    author={"model": "opus", "effort": "xhigh"}, attested_by="vr",
+                    confirmed=3, plausible=0, cost=UNKNOWN_COST, reviewed=True,
+                ),
+                10 - idx,
+            )
+            self.put(
+                routing._base(
+                    "merge", change_id=cid, patch_id=pid, merged_sha="c" * 40, escape_detection="active",
+                ),
+                5 - idx,
+            )
+        # Escape after merge must still be kept.
+        self.put(routing._base("escape", change_id=cid, source="revert", ref="r99"), 1)
+
+        rep = self.report()
+        self.assertEqual(rep["excluded"]["rounds_after_merge"], 2)
+        entry = self.entry(rep["views"]["final_tier"], area="src")
+        self.assertEqual(entry["rework"]["mean"], 0.0)
+        self.assertEqual(entry["escape_rate"]["k"], 1.0)
+        self.assertEqual(entry["tier"], "standard")
+        text = rr.render_text(rep)
+        self.assertIn("rounds_after_merge 2", text)
+
+    def test_canonical_model_merges_suffix_and_bare_slugs_for_cells_and_verifiers(self) -> None:
+        (self.root / ".verifyrig" / "profile.yaml").write_bytes((KIT_ROOT / "profiles" / "antigravity.yaml").read_bytes())
+        h1 = "a" * 64
+        vdir = self.root / ".verifyrig" / "verdicts"
+        vdir.mkdir(parents=True, exist_ok=True)
+        for idx, (cid, model, v_model, v_effort) in enumerate(
+            [
+                ("a1", "gemini-4-neon-medium", "gemini-4-neon-high", "high"),
+                ("a2", "gemini-4-neon", "gemini-4-neon", "high"),
+            ],
+            start=1,
+        ):
+            full_cid = (cid * 16)[:16]
+            self.put(
+                routing._base(
+                    "assign", change_id=full_cid, role="execution", task_class="feature", area=["src"],
+                    brief_sha256="b" * 64, base_sha=None, assigned={"model": model, "effort": "medium"},
+                    harness="antigravity", exploration=False, harness_sha256=h1,
+                ),
+                30 - idx,
+            )
+            pid = f"{idx:040x}"
+            raw = json.dumps({
+                "required_tier": "high",
+                "verifier": {"model": v_model, "effort": v_effort},
+            }).encode("utf-8")
+            (vdir / f"{pid}.json").write_bytes(raw)
+            self.put(
+                routing._base(
+                    "round", change_id=full_cid, round=1, patch_id=pid,
+                    verdict_sha256=hashlib.sha256(raw).hexdigest(), verdict="PASS",
+                    author={"model": model, "effort": "medium"}, attested_by="vr",
+                    confirmed=0, plausible=0, cost=UNKNOWN_COST, reviewed=True,
+                ),
+                29 - idx,
+            )
+
+        store = routing.load_store(self.root)
+        kit = rr.load_effective_kit(self.root, NOW)
+        changes, _ = rr.assemble(self.root, store, NOW, 365, kit=kit)
+        self.assertEqual({ch.model for ch in changes}, {"gemini-4-neon"})
+        self.assertEqual({ch.verifier_pair for ch in changes}, {("gemini-4-neon", "high")})
+        rep = self.report()
+        self.assertFalse(rep["confounding"]["model_effort_changed"])
+        self.assertEqual(len(rep["views"]["final_tier"]), 1)
+        self.assertEqual(rep["views"]["final_tier"][0]["cell"]["model"], "gemini-4-neon")
+
+        # Effort unknown must NOT strip a suffix fail-closed.
+        self.assertEqual(
+            rr._canonical_model_for_effort(kit, "gemini-4-neon-medium", rr.UNKNOWN),
+            "gemini-4-neon-medium",
+        )
 
 
 if __name__ == "__main__":

@@ -765,5 +765,106 @@ class WindowsNoBashTests(HookRepoCase):
         self.assertEqual(self.remote_sha("main"), head)
 
 
+class PostCommitHookTests(HookRepoCase):
+    def _assign_and_pass(self, base: str = "main", goal: str = "feature change") -> Tuple[str, str]:
+        asg = self.vr("routing", "assign", "--goal", goal, "--area", "src", "--role", "execution", "--base", base, "--json")
+        self.assertEqual(asg.returncode, 0, self.text(asg))
+        cid = json.loads(asg.stdout)["change_id"]
+        self.record_pass()
+        return cid, self.git("rev-parse", "HEAD")
+
+    def test_default_install_does_not_touch_existing_post_commit_and_opt_in_installs(self) -> None:
+        hdir = self.hooks_dir()
+        hdir.mkdir(parents=True, exist_ok=True)
+        existing = hdir / "post-commit"
+        existing.write_text("#!/bin/sh\necho custom-post-commit\n", encoding="utf-8")
+        if not IS_WINDOWS:
+            existing.chmod(0o755)
+
+        # Default install touches only pre-commit and pre-push (Option A).
+        self.ok(self.vr("hooks", "install"))
+        self.assertTrue((hdir / "pre-commit").is_file())
+        self.assertTrue((hdir / "pre-push").is_file())
+        self.assertEqual(existing.read_text(encoding="utf-8"), "#!/bin/sh\necho custom-post-commit\n")
+
+        # --post-commit without --chain refuses to overwrite a custom hook.
+        refused = self.vr("hooks", "install", "--post-commit")
+        self.assertEqual(refused.returncode, 3, self.text(refused))
+
+        # --post-commit --chain preserves it as post-commit.local and installs shim.
+        self.ok(self.vr("hooks", "install", "--post-commit", "--chain"))
+        self.assertTrue((hdir / "post-commit.local").is_file())
+        self.assertTrue(hooks.is_post_commit_shim(hdir / "post-commit"))
+        status_out = self.ok(self.vr("hooks", "status"))
+        self.assertIn("post-commit: verifyrig shim", status_out)
+        self.assertIn("chained post-commit.local", status_out)
+
+        # Uninstall restores post-commit.local.
+        self.ok(self.vr("hooks", "uninstall", "--post-commit"))
+        self.assertFalse((hdir / "post-commit.local").exists())
+        self.assertEqual(existing.read_text(encoding="utf-8"), "#!/bin/sh\necho custom-post-commit\n")
+
+    def test_post_commit_auto_links_only_remote_reached_pass_and_never_unpushed_head(self) -> None:
+        from verifyrig import routing
+
+        self.ok(self.vr("hooks", "install", "--post-commit"))
+        # Point origin/main at initial commit.
+        self.git("fetch", "-q", "origin")
+        # Create a commit on main with verdict.base == main (local checked-out branch) and record PASS.
+        self.write_gates(verdict={"enforce_at": "push", "storage": "local", "base": "main"})
+        self.write("src/app.py", b"x = 2\n")
+        self.commit("unpushed main change")
+        cid_local, _ = self._assign_and_pass(base="main", goal="unpushed local main")
+
+        # Running post-commit MUST NOT auto-link against checked-out local branch `main`!
+        proc = self.vr("hook", "post-commit")
+        self.assertEqual(proc.returncode, 0, self.text(proc))
+        store = self.repo / ".verifyrig" / "telemetry" / "routing.jsonl"
+        recs = [json.loads(line) for line in store.read_text(encoding="utf-8").splitlines()]
+        self.assertFalse(any(r["kind"] == "merge" for r in recs))
+        self.assertEqual(routing.read_active(self.repo).get("main"), cid_local)
+
+        # Now configure origin/main and push the commit so it truly reaches the remote base.
+        self.write_gates(verdict={"enforce_at": "push", "storage": "local"})
+        self.write("src/app.py", b"x = 3\n")
+        self.commit("to be pushed")
+        cid_remote, pushed_sha = self._assign_and_pass(base="origin/main", goal="pushed change")
+        self.git("push", "-q", "origin", "main")
+        self.assertEqual(self.remote_sha("main"), pushed_sha)
+
+        # Next post-commit safely auto-links the remote-reached PASS and clears active.
+        proc2 = self.vr("hook", "post-commit")
+        self.assertEqual(proc2.returncode, 0, self.text(proc2))
+        recs2 = [json.loads(line) for line in store.read_text(encoding="utf-8").splitlines()]
+        merges = [r for r in recs2 if r["kind"] == "merge" and r["change_id"] == cid_remote]
+        self.assertEqual(len(merges), 1)
+        self.assertEqual(merges[0]["escape_detection"], "active")
+        self.assertEqual(routing.read_active(self.repo), {})
+
+        # Revert the pushed commit and confirm post-commit records escape automatically.
+        self.git("revert", "--no-edit", pushed_sha)
+        revert_sha = self.git("rev-parse", "HEAD")
+        proc3 = self.vr("hook", "post-commit")
+        self.assertEqual(proc3.returncode, 0, self.text(proc3))
+        recs3 = [json.loads(line) for line in store.read_text(encoding="utf-8").splitlines()]
+        escapes = [r for r in recs3 if r["kind"] == "escape" and r["change_id"] == cid_remote]
+        self.assertEqual(len(escapes), 1)
+        self.assertEqual((escapes[0]["source"], escapes[0]["ref"]), ("revert", revert_sha))
+
+    def test_post_commit_skips_auto_link_when_storage_is_committed(self) -> None:
+        self.ok(self.vr("hooks", "install", "--post-commit"))
+        self.write_gates(verdict={"enforce_at": "push", "storage": "committed"})
+        self.write("src/app.py", b"x = 5\n")
+        self.commit("committed storage change")
+        self.git("fetch", "-q", "origin")
+        cid, _ = self._assign_and_pass(base="origin/main", goal="committed storage")
+        self.git("push", "-q", "origin", "main")
+        proc = self.vr("hook", "post-commit")
+        self.assertEqual(proc.returncode, 0, self.text(proc))
+        store = self.repo / ".verifyrig" / "telemetry" / "routing.jsonl"
+        recs = [json.loads(line) for line in store.read_text(encoding="utf-8").splitlines()]
+        self.assertFalse(any(r["kind"] == "merge" and r["change_id"] == cid for r in recs))
+
+
 if __name__ == "__main__":
     unittest.main()

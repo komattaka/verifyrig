@@ -20,7 +20,7 @@ Multi-module features, shared hub contract edits (schemas, global types, API con
 ## Pre-Flight Lease
 - Inspect [blast-radius](../skills/blast-radius/SKILL.md) first.
 - Freeze shared hub contract *before* fanning out parallel workers into separate `git worktree` instances.
-- Optional routing telemetry: save the brief (with its `Scope` and, if known, `task_class`) and run `vr routing assign --brief FILE --role execution` to get the model, effort and `change_id` to dispatch with (see [verify](../skills/verify/SKILL.md)). It never blocks.
+- Optional routing telemetry: run `vr routing assign --brief FILE --role execution` (or `--goal TEXT --area PATH`) to get the model, effort and `change_id` to dispatch with (see [verify](../skills/verify/SKILL.md)). It never blocks.
 
 ## Steps
 1. Read `docs/decisions/decision-ledger.md` and existing architecture specs.

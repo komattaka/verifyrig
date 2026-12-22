@@ -449,6 +449,30 @@ class ProposeCliAndNonDestructiveTests(RoutingCase):
         self.assertEqual(help_proc.returncode, 0, self.out_text(help_proc))
         self.assertIn("--base", help_proc.stdout.decode("utf-8"))
 
+    def test_propose_normalizes_verifier_suffix_and_keeps_true_effort_diff_mixed(self) -> None:
+        fx = ProposeFixture()
+        fx.setUp()
+        self.addCleanup(fx.doCleanups)
+        (fx.root / ".verifyrig" / "profile.yaml").write_bytes((KIT_ROOT / "profiles" / "antigravity.yaml").read_bytes())
+        # Same verifier effort with suffixed vs bare slug must NOT be flagged verifier_mixed.
+        for i in range(10):
+            fx.vchange(f"s{i}", 25, rounds=[(0, ("gemini-4-neon", "medium"), cost(0.5))],
+                       merged_days_ago=10, model="gemini-4-neon-medium", effort="medium",
+                       verifier=("gemini-4-neon-high", "high"))
+        for i in range(10):
+            fx.vchange(f"b{i}", 25, rounds=[(0, ("gemini-4-neon", "medium"), cost(0.5))],
+                       merged_days_ago=10, model="gemini-4-neon", effort="medium",
+                       verifier=("gemini-4-neon", "high"))
+        res = fx.propose()
+        self.assertFalse(any(s["reason"] == "verifier_mixed" for s in res["skipped"]), res["skipped"])
+
+        # True effort difference (high vs xhigh) must still be flagged verifier_mixed.
+        fx.vchange("x0", 25, rounds=[(0, ("gemini-4-neon", "medium"), cost(0.5))],
+                   merged_days_ago=10, model="gemini-4-neon", effort="medium",
+                   verifier=("gemini-4-neon", "xhigh"))
+        res2 = fx.propose()
+        self.assertTrue(any(s["reason"] == "verifier_mixed" for s in res2["skipped"]), res2["skipped"])
+
 
 if __name__ == "__main__":
     unittest.main()

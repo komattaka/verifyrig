@@ -3,6 +3,23 @@
 All notable changes to **verifyrig** are documented in this file.
 The project adopts [Semantic Versioning](https://semver.org/) starting at `0.8.0`.
 
+## [0.9.1] - 2026-12-22
+
+### Added
+- **`vr version [--json]` (`scripts/vr.py`)**: Prints `KIT_VERSION` alongside embedded `kit_tree_sha256` and `core_tree_sha256` digests.
+- **Opt-in cross-platform `post-commit` hook (`scripts/verifyrig/hooks.py`, `scripts/verifyrig/routing.py`, `scripts/vr.py`)**:
+  - Added `vr hooks install --post-commit` (and `--all` / `--chain` / `uninstall` / `status`; default `vr hooks install` remains `pre-commit` + `pre-push` only).
+  - `vr hook post-commit` automatically records `escape` (`source: "revert"`) from `This reverts commit <sha>` lines (activating `escape_detection`), and when `verdict.storage == "local"` auto-links `PASS` verdicts that have reached a remote-tracking base ref or a non-checked-out local branch (never marks unpushed commits on the active branch as merged; always exits `0`).
+- **Streamlined `vr routing assign` (`scripts/vr.py`, `scripts/verifyrig/routing.py`)**: Added `--goal TEXT` (hashed only, never stored in `routing.jsonl`), stdin `--brief -`, and repeatable `--area PATH` (strictly validated against wildcards and `..`).
+
+### Fixed
+- **Active routing assignment lifecycle & post-merge isolation (`scripts/verifyrig/routing.py`, `scripts/verifyrig/routing_report.py`)**:
+  - Protected `.verifyrig/run/routing-active.json` with `_decision_lock` and PID-scoped atomic writes, cleared merged `change_id` entries automatically during `vr routing link` (and printed a hint when `escape_detection` is inactive).
+  - Hardened `record_round()` to detach and clear stale active pointers for already-merged changes or changes whose prior `PASS` commit is already an ancestor of the new verdict's `base`, and emit a non-blocking reminder when an active store receives an unassigned round.
+  - Updated `routing_report.assemble()` to scan in chain order and exclude post-merge rounds and duplicate merges without mutating the append-only telemetry chain (`excluded.rounds_after_merge`).
+- **Base-model slug canonicalization in routing reports & proposals (`scripts/verifyrig/routing_report.py`, `scripts/verifyrig/routing_propose.py`)**: Extracted shared `load_effective_kit()` and canonicalized suffixed vs bare model slugs (e.g., `gemini-4-neon-medium/medium` vs `gemini-4-neon/medium`, and `verifier_pair`) whenever `effort` is explicit, eliminating cell splits and false `verifier_mixed` skips while keeping `effort=unknown` and real effort differences fail-closed.
+- **`brief_area()` parsing & noise filtering (`scripts/verifyrig/routing.py`)**: Supported `Write Scope:`, multi-line bullet lists, and `## Scope` / `## Write Scope` headings (excluding `Out of scope:`, `Frozen Contracts:`, and `Scope freeze:`), and rejected slashless bare tokens unless they exist at the repository root so code identifiers no longer fragment routing cells.
+
 ## [0.9.0] - 2026-12-21
 
 ### Added

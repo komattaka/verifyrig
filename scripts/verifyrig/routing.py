@@ -31,7 +31,7 @@ import re
 import shlex
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from . import decisions, findings, jsonschema_lite, patchid, profiles, verdict
 from .decisions import GENESIS, StoreError, canonical
@@ -229,35 +229,108 @@ def change_id_for(brief: str, base_sha: Optional[str]) -> str:
     return hashlib.sha256((normalise_brief(brief) + "\n" + (base_sha or "")).encode("utf-8")).hexdigest()[:CHANGE_ID_LEN]
 
 
-_SCOPE_LINE = re.compile(r"^\W*scope\W*:\s*(.+)$", re.IGNORECASE | re.MULTILINE)
+_SCOPE_HEADING = re.compile(r"^#{1,6}[ \t]+(?:write[ \t]+)?scope[ \t]*$", re.IGNORECASE)
+_SCOPE_LABEL = re.compile(
+    r"^([ \t]*(?:[-*+]|\d+\.)?[ \t]*)(?:\*{1,2}|_{1,2})?(?:write[ \t]+)?scope(?:\*{1,2}|_{1,2})?[ \t]*:[ \t]*(.*)$",
+    re.IGNORECASE,
+)
+_FIELD_LABEL = re.compile(
+    r"^[ \t]*(?:[-*+]|\d+\.)?[ \t]*(?:\*{1,2}|_{1,2})?[A-Za-z][A-Za-z0-9_ -]{0,40}(?:\*{1,2}|_{1,2})?[ \t]*:",
+)
+_BULLET_LINE = re.compile(r"^[ \t]*(?:[-*+]|\d+\.)[ \t]+")
 _CLASS_LINE = re.compile(r"^\W*task[_ ]class\W*:\s*([A-Za-z]+)", re.IGNORECASE | re.MULTILINE)
 _SCOPE_PATH_TOKEN = re.compile(r"^[A-Za-z0-9_.\-*]+(?:/[A-Za-z0-9_.\-*]+)*/?\Z")
+_REVERT_LINE = re.compile(r"^This reverts commit ([0-9a-f]{7,64})\b", re.IGNORECASE | re.MULTILINE)
 
 
-def _scope_top(raw: str) -> Optional[str]:
+def _indent_width(line: str) -> int:
+    expanded = line.expandtabs(4)
+    return len(expanded) - len(expanded.lstrip(" "))
+
+
+def _scope_chunks(brief: str) -> List[str]:
+    """Extract inline, multi-line bullet, and heading ``Scope`` / ``Write Scope`` sections.
+
+    Excludes unrelated headings/fields such as ``Out of scope:``, ``Frozen Contracts:``, or ``Scope freeze:``.
+    """
+    lines = brief.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    chunks: List[str] = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        stripped = line.strip()
+        if _SCOPE_HEADING.match(stripped):
+            i += 1
+            body: List[str] = []
+            while i < len(lines):
+                nxt = lines[i]
+                ns = nxt.strip()
+                if re.match(r"^#{1,6}[ \t]+", ns) or re.match(r"^-{3,}[ \t]*$", ns):
+                    break
+                if ns:
+                    body.append(nxt)
+                i += 1
+            if body:
+                chunks.append("\n".join(body))
+            continue
+        match = _SCOPE_LABEL.match(line)
+        if match:
+            base_indent = _indent_width(line)
+            inline = match.group(2).strip()
+            body = [inline] if inline else []
+            i += 1
+            while i < len(lines):
+                nxt = lines[i]
+                ns = nxt.strip()
+                if not ns:
+                    break
+                if re.match(r"^#{1,6}[ \t]+", ns) or re.match(r"^-{3,}[ \t]*$", ns):
+                    break
+                nxt_indent = _indent_width(nxt)
+                if nxt_indent > base_indent:
+                    body.append(nxt)
+                    i += 1
+                    continue
+                if not inline and _BULLET_LINE.match(nxt) and not _FIELD_LABEL.match(nxt):
+                    body.append(nxt)
+                    i += 1
+                    continue
+                break
+            if body:
+                chunks.append("\n".join(body))
+            continue
+        i += 1
+    return chunks
+
+
+def _scope_top(raw: str, root: Optional[Path] = None, *, allow_bare: bool = False) -> Optional[str]:
     cleaned = raw.strip().rstrip(",;")
     if not cleaned or cleaned.startswith("-"):
         return None
+    has_sep = ("/" in cleaned) or ("\\" in cleaned)
     path = findings.normalize_path(cleaned)
     if not path or not _SCOPE_PATH_TOKEN.match(path):
         return None
     top = path.split("/", 1)[0]
     if not top or top in (".", "..") or any(ch in top for ch in "*?["):
         return None
+    if not has_sep and not allow_bare:
+        if root is None or not (Path(root) / path).exists():
+            return None
     return top
 
 
-def brief_area(brief: str) -> List[str]:
-    """Top-level paths of the declared scope lease (the brief's ``Scope`` field), else ``['unknown']``."""
-    match = _SCOPE_LINE.search(brief)
-    if not match:
+def brief_area(brief: str, root: Optional[Path] = None) -> List[str]:
+    """Top-level paths of the declared scope lease (``Scope`` / ``Write Scope``), else ``['unknown']``."""
+    chunks = _scope_chunks(brief)
+    if not chunks:
         return ["unknown"]
-    text = match.group(1)
+    text = "\n".join(chunks)
     backticked = re.findall(r"`([^`]+)`", text)
     slash_paths = re.findall(r"[^\s,;]+/[^\s,;]*", text)
-    tops = {t for tok in backticked if (t := _scope_top(tok)) is not None}
+    tops = {t for tok in backticked if (t := _scope_top(tok, root=root)) is not None}
     if not tops:
-        tops = {t for tok in slash_paths if (t := _scope_top(tok)) is not None}
+        tops = {t for tok in slash_paths if (t := _scope_top(tok, root=root)) is not None}
     return sorted(tops)[:20] or ["unknown"]
 
 
@@ -293,14 +366,68 @@ def read_active(root: Path) -> Dict[str, str]:
     return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
 
 
-def set_active(root: Path, branch: Optional[str], change_id: str) -> None:
-    active = read_active(root)
-    active[branch or ""] = change_id
+def _write_active_locked(root: Path, active: Dict[str, str]) -> None:
     path = _active_path(root)
+    if not active:
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+        return
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(active, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8")
-    os.replace(str(tmp), str(path))
+    tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}")
+    try:
+        tmp.write_text(json.dumps(active, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8")
+        os.replace(str(tmp), str(path))
+    except Exception:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def set_active(root: Path, branch: Optional[str], change_id: str) -> None:
+    with decisions._decision_lock(root):
+        active = read_active(root)
+        active[branch or ""] = change_id
+        _write_active_locked(root, active)
+
+
+def clear_active(root: Path, change_ids: Iterable[str]) -> List[Tuple[str, str]]:
+    """Remove any active branch entries pointing at ``change_ids``; returns sorted ``(branch, change_id)`` removed."""
+    targets = set(change_ids)
+    if not targets or not _active_path(root).is_file():
+        return []
+    with decisions._decision_lock(root):
+        if not _active_path(root).is_file():
+            return []
+        active = read_active(root)
+        removed = sorted((b, cid) for b, cid in active.items() if cid in targets)
+        if not removed:
+            return []
+        for branch, _ in removed:
+            active.pop(branch, None)
+        _write_active_locked(root, active)
+        return removed
+
+
+def clear_active_branch(root: Path, branch: Optional[str], expected: Optional[str] = None) -> bool:
+    """Remove one branch entry from ``routing-active.json`` (optionally only when matching ``expected``)."""
+    if not _active_path(root).is_file():
+        return False
+    key = branch or ""
+    with decisions._decision_lock(root):
+        if not _active_path(root).is_file():
+            return False
+        active = read_active(root)
+        if key not in active:
+            return False
+        if expected is not None and active[key] != expected:
+            return False
+        del active[key]
+        _write_active_locked(root, active)
+        return True
 
 
 def harness_digest(root: Path) -> str:
@@ -333,8 +460,35 @@ def _assignment_view(rec: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _areas_from_flag(raw_areas: Sequence[str]) -> List[str]:
+    tops = set()
+    for raw in raw_areas:
+        top = _scope_top(raw, allow_bare=True)
+        if top is None:
+            raise RoutingError(f"--area {raw!r} must be a repository-relative path without wildcards or '..'")
+        tops.add(top)
+    return sorted(tops)[:20] or ["unknown"]
+
+
 def cmd_assign(root: Path, cwd: Path, args: Any) -> int:
-    brief = _read_brief(cwd, args.brief)
+    brief_arg = getattr(args, "brief", None)
+    goal_arg = getattr(args, "goal", None)
+    area_args = getattr(args, "area", None) or []
+    if (brief_arg is None) == (goal_arg is None):
+        raise RoutingError("pass exactly one of --brief FILE (or '-') or --goal TEXT")
+    if goal_arg is not None:
+        goal_text = goal_arg.strip()
+        if not goal_text:
+            raise RoutingError("--goal must not be empty")
+        brief = f"# Brief\n- **Goal**: {goal_text}\n"
+    elif brief_arg == "-":
+        try:
+            brief = sys.stdin.buffer.read().decode("utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise RoutingError(f"cannot read brief from stdin: {getattr(exc, 'strerror', None) or exc}") from exc
+    else:
+        brief = _read_brief(cwd, brief_arg)
+    areas = _areas_from_flag(area_args) if area_args else brief_area(brief, root=root)
     profile = profiles.load(root)
     if profile is None:
         raise RoutingError("no installed profile (.verifyrig/profile.yaml): the assignment is the profile's mapping")
@@ -351,7 +505,7 @@ def cmd_assign(root: Path, cwd: Path, args: Any) -> int:
             change_id=change_id,
             role=args.role,
             task_class=brief_task_class(brief, args.task_class),
-            area=brief_area(brief),
+            area=areas,
             brief_sha256=hashlib.sha256(normalise_brief(brief).encode("utf-8")).hexdigest(),
             harness_sha256=harness_digest(root),
             base_sha=binding.base_sha,
@@ -386,6 +540,29 @@ def storage_ignored(root: Path) -> bool:
     return any(line.strip().rstrip("/") == "telemetry" for line in text.splitlines())
 
 
+def _prior_pass_on_base(root: Path, store: Store, change_id: str, doc: Dict[str, Any]) -> bool:
+    """True when an earlier PASS round for ``change_id`` is already an ancestor of the new verdict's base."""
+    if doc.get("scope") != "range":
+        return False
+    cur_base = (doc.get("base") or {}).get("sha")
+    cur_patch = doc.get("patch_id")
+    if not cur_base:
+        return False
+    for rec in store.records:
+        if rec["kind"] != "round" or rec.get("change_id") != change_id:
+            continue
+        if rec["verdict"] != "PASS" or rec["patch_id"] == cur_patch or rec["patch_id"] == patchid.EMPTY:
+            continue
+        raw, prev_doc = _stored_verdict(root, rec["patch_id"])
+        if raw is None or prev_doc is None or hashlib.sha256(raw).hexdigest() != rec["verdict_sha256"]:
+            continue
+        prev_head = prev_doc.get("head")
+        if prev_doc.get("scope") == "range" and prev_head:
+            if _git(root, "merge-base", "--is-ancestor", prev_head, cur_base)[0] == 0:
+                return True
+    return False
+
+
 def record_round(root: Path, doc: Dict[str, Any], cost: Optional[Dict[str, Any]] = None) -> List[str]:
     """Append the ``round`` line for a verdict just written. Returns warnings; never raises, never changes the verdict."""
     if (doc.get("verifier") or {}).get("attested_by") == "kit-manifest":
@@ -395,14 +572,42 @@ def record_round(root: Path, doc: Dict[str, Any], cost: Optional[Dict[str, Any]]
         raw = verdict.verdict_path(root, doc["patch_id"]).read_bytes()
         store = load_store(root)
         known = {r["change_id"] for r in store.records if r["kind"] == "assign"}
-        change_id = read_active(root).get(doc.get("branch") or "")
+        merged_cids = {r["change_id"] for r in store.records if r["kind"] == "merge" and r.get("change_id")}
+        branch_key = doc.get("branch") or ""
+        branch_label = branch_key or "(detached)"
+        raw_active = read_active(root).get(branch_key)
+        change_id = raw_active if raw_active in known else None
+        detached_warn = False
+        if change_id is not None and change_id in merged_cids:
+            stale = change_id
+            change_id = None
+            detached_warn = True
+            clear_active_branch(root, branch_key, expected=stale)
+            warnings.append(
+                f"active routing assignment {stale} on branch {branch_label} is already merged; "
+                "cleared active pointer and recorded round as unassigned (run `vr routing assign` for the new task)"
+            )
+        elif change_id is not None and _prior_pass_on_base(root, store, change_id, doc):
+            stale = change_id
+            change_id = None
+            detached_warn = True
+            clear_active_branch(root, branch_key, expected=stale)
+            warnings.append(
+                f"active routing assignment {stale} on branch {branch_label} already landed on base; "
+                "cleared active pointer and recorded round as unassigned (run `vr routing link` and `vr routing assign`)"
+            )
+        elif not detached_warn and change_id is None and store.exists and known:
+            warnings.append(
+                f"no active routing assignment on branch {branch_label}; "
+                "round recorded as unassigned (run `vr routing assign` at task start)"
+            )
         finals = [f.get("final") for f in doc.get("findings", [])]
         author = doc.get("author") or {}
         append_record(
             root,
             _base(
                 "round",
-                change_id=change_id if change_id in known else None,
+                change_id=change_id,
                 round=doc["round"],
                 patch_id=doc["patch_id"],
                 verdict_sha256=hashlib.sha256(raw).hexdigest(),
@@ -499,16 +704,21 @@ def runs_vs_command(line: str, words: Sequence[str], required_flags: Sequence[st
 
 
 def escape_detection_active(root: Path) -> bool:
-    """An escape writer is configured: a git ``post-merge``/``post-commit`` hook or a CI file has a command line
-    that runs ``vr routing escape`` with ``--change-id`` and ``--source`` and without ``--help`` (see
-    ``runs_vs_command``). Nothing else counts, and nothing is inferred: without one, a merged change's escape status is
-    unknown (``inactive``), never clean. Known limit: this is a static reading of the files; it does not prove the step
-    runs, is reachable, or passes real values.
+    """An escape writer is configured: the verifyrig ``post-commit`` shim, or a git ``post-merge``/``post-commit``
+    hook or CI file line running ``vr routing escape`` with ``--change-id`` and ``--source`` and without ``--help``
+    (see ``runs_vs_command``). Nothing else counts, and nothing is inferred: without one, a merged change's escape
+    status is unknown (``inactive``), never clean. Known limit: this is a static reading of the files; it does not
+    prove the step runs, is reachable, or passes real values.
     """
+    from . import hooks
+
     paths: List[Path] = []
     rc, hooks_dir = _git(root, "rev-parse", "--git-path", "hooks")
     if rc == 0 and hooks_dir:
-        paths += [Path(root) / hooks_dir / name for name in ESCAPE_HOOKS]
+        hdir = Path(root) / hooks_dir
+        if hooks.is_post_commit_shim(hdir / "post-commit"):
+            return True
+        paths += [hdir / name for name in ESCAPE_HOOKS]
     paths += sorted((Path(root) / ".github" / "workflows").glob("*.y*ml"))
     paths += [Path(root) / name for name in ESCAPE_CI_FILES]
     for path in paths:
@@ -572,18 +782,66 @@ def _stored_verdict(root: Path, patch_id: str) -> Tuple[Optional[bytes], Optiona
     return raw, doc if isinstance(doc, dict) else None
 
 
-def cmd_link(root: Path, cwd: Path, args: Any) -> int:
+def _is_safe_auto_link_base(root: Path, base_ref: str, base_sha: str) -> bool:
+    """Only auto-link against a remote-tracking ref or a local branch other than the checked-out branch."""
+    rc, sym = _git(root, "rev-parse", "--symbolic-full-name", base_ref)
+    if rc != 0 or not sym:
+        return False
+    if sym.startswith("refs/remotes/"):
+        return True
+    if sym.startswith("refs/heads/"):
+        rc_h, head_sym = _git(root, "symbolic-ref", "--quiet", "HEAD")
+        if rc_h == 0 and head_sym:
+            return sym != head_sym
+        rc_hs, head_sha = _git(root, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+        return rc_hs == 0 and head_sha != base_sha
+    return False
+
+
+def link_merges(
+    root: Path,
+    cwd: Path,
+    base: Optional[str] = None,
+    *,
+    auto_only: bool = False,
+    emit: Optional[Any] = None,
+) -> Tuple[int, int, List[Tuple[str, str]], bool, Optional[str]]:
+    """Link PASS rounds that reached ``base`` and clear merged active pointers.
+
+    Returns ``(linked, pending, cleared_active, escape_active, base_ref)``.
+    With ``auto_only=True``, skips git work when no unlinked PASS exists and refuses to link
+    against the currently checked-out local branch (so unpushed commits are never marked merged).
+    """
+    if auto_only and not store_path(root).is_file():
+        return 0, 0, [], False, None
     store = load_store(root)
-    merged = {r["patch_id"] for r in store.records if r["kind"] == "merge"}
-    base_ref, _ = patchid.resolve_base_ref(Path(cwd), base=args.base)
+    merged_records = [r for r in store.records if r["kind"] == "merge"]
+    merged = {r["patch_id"] for r in merged_records}
+    merged_cids = {r["change_id"] for r in merged_records if r.get("change_id")}
+    cleared = clear_active(root, merged_cids) if merged_cids else []
+    candidates = [
+        (patch_id, rec)
+        for patch_id, rec in _latest_rounds(store.records).items()
+        if rec["verdict"] == "PASS" and patch_id not in merged and patch_id != patchid.EMPTY
+    ]
+    if auto_only and not candidates:
+        return 0, 0, cleared, False, None
+    try:
+        base_ref, base_sha = patchid.resolve_base_ref(Path(cwd), base=base)
+    except patchid.PatchIdError:
+        if auto_only:
+            return 0, 0, cleared, False, None
+        raise
+    if auto_only and not _is_safe_auto_link_base(root, base_ref, base_sha):
+        return 0, len(candidates), cleared, False, base_ref
     active = escape_detection_active(root)
     linked, pending = 0, 0
-    for patch_id, rec in _latest_rounds(store.records).items():
-        if rec["verdict"] != "PASS" or patch_id in merged or patch_id == patchid.EMPTY:
-            continue  # an empty patch has no content to find on the base branch
+    new_merged_cids: List[str] = []
+    for patch_id, rec in candidates:
         raw, doc = _stored_verdict(root, patch_id)
         if raw is None or doc is None or hashlib.sha256(raw).hexdigest() != rec["verdict_sha256"]:
-            print(f"routing link: skipped {patch_id[:12]}: its stored verdict is missing or differs from the telemetry line")
+            if emit is not None:
+                emit(f"routing link: skipped {patch_id[:12]}: its stored verdict is missing or differs from the telemetry line")
             pending += 1
             continue
         merged_sha = find_merge(root, doc, base_ref) if doc.get("scope") == "range" else None
@@ -603,9 +861,71 @@ def cmd_link(root: Path, cwd: Path, args: Any) -> int:
         if not created:  # another `vr routing link` got there first
             continue
         linked += 1
-        print(f"routing link: {patch_id[:12]} merged as {merged_sha[:12]} (escape detection {'active' if active else 'inactive'})")
+        if rec.get("change_id"):
+            new_merged_cids.append(rec["change_id"])
+        if emit is not None:
+            emit(
+                f"routing link: {patch_id[:12]} merged as {merged_sha[:12]} "
+                f"(escape detection {'active' if active else 'inactive'})"
+            )
+    if new_merged_cids:
+        cleared.extend(clear_active(root, new_merged_cids))
+    return linked, pending, cleared, active, base_ref
+
+
+def cmd_link(root: Path, cwd: Path, args: Any) -> int:
+    linked, pending, cleared, active, base_ref = link_merges(root, cwd, base=args.base, emit=print)
+    for branch, cid in cleared:
+        print(f"routing link: cleared active assignment for {branch or '(detached)'} ({cid})")
     print(f"routing link: {linked} linked, {pending} PASS not on {base_ref} yet")
+    if not active and (linked > 0 or pending > 0 or store_path(root).is_file()):
+        print(
+            "routing link: hint: escape_detection is inactive; run `vr hooks install --post-commit` "
+            "(or configure `vr routing escape` in CI) so merged changes mature for escape_rate"
+        )
     return EXIT_OK
+
+
+def record_revert_escapes(root: Path) -> List[Tuple[str, str]]:
+    """Record ``escape`` (``source='revert'``) for any ``This reverts commit <sha>`` in ``HEAD``."""
+    if not store_path(root).is_file():
+        return []
+    rc_h, head_sha = _git(root, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+    if rc_h != 0 or not head_sha:
+        return []
+    rc_m, msg = _git(root, "log", "-1", "--pretty=%B", head_sha)
+    if rc_m != 0 or not msg:
+        return []
+    targets = _REVERT_LINE.findall(msg)
+    if not targets:
+        return []
+    store = load_store(root)
+    merges = [r for r in store.records if r["kind"] == "merge" and r.get("change_id")]
+    if not merges:
+        return []
+    recorded: List[Tuple[str, str]] = []
+    seen_cids = set()
+    for target in targets:
+        t_low = target.lower()
+        rc_r, full_sha = _git(root, "rev-parse", "--verify", "--quiet", f"{t_low}^{{commit}}")
+        if rc_r == 0 and full_sha:
+            hits = [r["change_id"] for r in merges if str(r.get("merged_sha", "")).lower() == full_sha.lower()]
+        else:
+            matched_shas = {str(r.get("merged_sha", "")).lower() for r in merges if str(r.get("merged_sha", "")).lower().startswith(t_low)}
+            if len(matched_shas) != 1:
+                continue
+            only_sha = next(iter(matched_shas))
+            hits = [r["change_id"] for r in merges if str(r.get("merged_sha", "")).lower() == only_sha]
+        if not hits:
+            continue
+        cid = hits[-1]
+        if cid in seen_cids:
+            continue
+        seen_cids.add(cid)
+        _, created = append_record(root, _base("escape", change_id=cid, source="revert", ref=head_sha))
+        if created:
+            recorded.append((cid, head_sha))
+    return recorded
 
 
 # --------------------------------------------------------------------------- escape
