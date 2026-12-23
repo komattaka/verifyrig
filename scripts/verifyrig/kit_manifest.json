@@ -91,7 +91,7 @@
     "templates/quality_gate.template.py",
     "templates/verifier-brief.md"
   ],
-  "core_tree_sha256": "ad792390458e145e94f389241541a99b56c78081f490960092c624b4d774424f",
+  "core_tree_sha256": "efd7c0b1c6b309d6920dffdbbe0e81474c8bc4c24eea7470bed5e3d4e67a1f46",
   "files": {
     "AGENTS.md": "7e95cb3d44d66ae023fa46f3759b4135ff7fc544466bdb2a66f209c18d3c5e60",
     "adapters/README.md": "b15e1ce0e25d141129e8da48c35deafcfeb5a3d9bd576e5c37c1a7e545fb0394",
@@ -150,7 +150,7 @@
     "scripts/verifyrig/__init__.py": "020907a3b86b8c75aba69232b0e668a9d75001a518b2a9856087908acde85d31",
     "scripts/verifyrig/decisions.py": "c9fe074636a7d913fb638ca111c5ec9a649b5c7a0f2bb31d70579130b67f6079",
     "scripts/verifyrig/findings.py": "712fd868b8af5e5bb6d2621096920e6626ec93644628280df6bfb21def646888",
-    "scripts/verifyrig/gates.py": "cedfeeb73a4544187a8c7a676f886ae00bc94707311c23dcb5a8b3cc0794f0d5",
+    "scripts/verifyrig/gates.py": "2ab0c5a70334635cfec162ea04b2625fe774bf0b1e4e7ff7518f63ed78b737a8",
     "scripts/verifyrig/hooks.py": "c2d12bc7512d67e7e2751089b743b9876e9ed32a792f8b4c1fd37b1fc411d9d7",
     "scripts/verifyrig/jsonschema_lite.py": "3d164ede1c56a30b1726717cb43b4a5c4d1aab8b70804141562b4060291a9638",
     "scripts/verifyrig/kit_manifest.py": "3c19ee1fadc20b4c65f79ab462dca34ae293ed4087181807317a433ec7ac1240",
@@ -164,7 +164,7 @@
     "scripts/verifyrig/routing.py": "9798101f9d80d764125b4cbfcd90cd28d8d309609ea0670ebcdfbf1de864b3c1",
     "scripts/verifyrig/routing_propose.py": "3e6d69c7dae2212553fdde8dab525d3f10df86fa1a0b9935424dce5db99d33e2",
     "scripts/verifyrig/routing_report.py": "3e5aafa41d7d3c4139669b2c18db6f3ff8b10808d9c5f03ecec6a774bc9e160b",
-    "scripts/verifyrig/runner.py": "032fc67bfdfbc567b6f4c729b56dbf11a697f34c8b194b166ac4b1862a1d27bc",
+    "scripts/verifyrig/runner.py": "0cd45c432b73f7c65cd6521d4a38dd1f912d14a044727581c763e9b2c8018941",
     "scripts/verifyrig/status.py": "57c52ae66b2444d9442dfce306b04031a350855fb1ab45b0780c1a8e10ce4e4e",
     "scripts/verifyrig/verdict.py": "e566a0ea8b73ebe08d03aed38dc6a2dd808140b3d18b388d953b21fc253410e0",
     "scripts/vr.py": "2701bf07ad00f35254b16712f7b34e78282c4c5b8aa45dea87485a198ddda88b",
@@ -187,7 +187,7 @@
     "templates/quality_gate.template.py": "7370419007baf40bf3ea4debf18a88566002cbd70fde19657ba44dd6a0d5a550",
     "templates/verifier-brief.md": "5982856d5a941495b45b1fa4bf9c3f42d0667a9eda97e83c086ac467b7556cc8"
   },
-  "kit_tree_sha256": "541f544abdad1af29fd0230fa4b2e6c7018497142cadbda678d9c12f504b6c7d",
+  "kit_tree_sha256": "5b80ad463bdee1b553e1a821f255a5d9781d7872d36427bcc8055b750ff9b843",
   "kit_version": "0.9.1",
   "optional_files": [
     "scripts/replay_report.py",

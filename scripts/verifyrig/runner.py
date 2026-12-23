@@ -101,6 +101,8 @@ _TOOL_ENV_ALLOW = {
     "grok-build": ("XAI_API_KEY", "GROK_API_KEY"),
 }
 VR_RELPATH = Path(".verifyrig") / "scripts" / "vr.py"
+_LOCAL_STAGE_SKIP_DIRS = frozenset(("run", "verdicts", "telemetry", "__pycache__"))
+_LOCAL_STAGE_SKIP_SUFFIXES = frozenset((".pyc", ".pyo"))
 
 
 # --------------------------------------------------------------------------- configuration
@@ -777,12 +779,104 @@ def _git_admin_digest(root: Path) -> List[bytes]:
     return parts
 
 
+def _harness_digest(root: Path) -> List[bytes]:
+    """Digest non-runtime files under `.verifyrig/` so excluded local-mode config/scripts stay tamper-checked."""
+    base = root / ".verifyrig"
+    if base.is_symlink():
+        return [b".verifyrig\0" + _file_digest(base)]
+    if not base.is_dir():
+        return [b".verifyrig\0<absent>"]
+    parts: List[bytes] = []
+    for dirpath, dirnames, filenames in os.walk(str(base), followlinks=False):
+        here = Path(dirpath)
+        rel_dir = here.relative_to(root).as_posix()
+        kept_dirs: List[str] = []
+        symlink_dirs: List[str] = []
+        for name in sorted(dirnames):
+            child = here / name
+            if here == base and name in _LOCAL_STAGE_SKIP_DIRS:
+                continue
+            if name.lower() == "__pycache__":
+                continue
+            if child.is_symlink():
+                symlink_dirs.append(name)
+                continue
+            kept_dirs.append(name)
+        dirnames[:] = kept_dirs
+        parts.append(rel_dir.encode("utf-8", "surrogateescape") + b"/")
+        for name in sorted(filenames + symlink_dirs):
+            path = here / name
+            if path.suffix.lower() in _LOCAL_STAGE_SKIP_SUFFIXES:
+                continue
+            rel = path.relative_to(root).as_posix().encode("utf-8", "surrogateescape")
+            parts.append(rel + b"\0" + _file_digest(path))
+    return parts
+
+
+def _is_local_only_harness(root: Path) -> bool:
+    """True when `.verifyrig/` exists locally, has zero git-tracked entries, and is git-ignored/excluded."""
+    vr_dir = root / ".verifyrig"
+    if not vr_dir.is_dir() or vr_dir.is_symlink():
+        return False
+    tracked = _git(root, "ls-files", "--", ".verifyrig")
+    if tracked.returncode != 0 or tracked.stdout.strip():
+        return False
+    ignored = _git(root, "check-ignore", "-q", "--", ".verifyrig")
+    return ignored.returncode == 0
+
+
+def _stage_local_harness(root: Path, wt_path: Path, *, write_clone_exclude: bool) -> bool:
+    """Copy a local-only `.verifyrig/` harness into an isolated checkout without touching tracked state."""
+    if not _is_local_only_harness(root):
+        return False
+    dst_vr = wt_path / ".verifyrig"
+    if dst_vr.exists() or dst_vr.is_symlink():
+        return False
+    src_vr = root / ".verifyrig"
+    dst_vr.mkdir(parents=True, exist_ok=True)
+    for dirpath, dirnames, filenames in os.walk(str(src_vr), followlinks=False):
+        here = Path(dirpath)
+        rel_dir = here.relative_to(src_vr)
+        kept_dirs: List[str] = []
+        for name in sorted(dirnames):
+            child = here / name
+            if here == src_vr and name in _LOCAL_STAGE_SKIP_DIRS:
+                continue
+            if name.lower() == "__pycache__" or child.is_symlink():
+                continue
+            kept_dirs.append(name)
+        dirnames[:] = kept_dirs
+        target_dir = dst_vr if str(rel_dir) == "." else dst_vr / rel_dir
+        target_dir.mkdir(parents=True, exist_ok=True)
+        for name in sorted(filenames):
+            src_file = here / name
+            if src_file.is_symlink() or src_file.suffix.lower() in _LOCAL_STAGE_SKIP_SUFFIXES:
+                continue
+            shutil.copy2(src_file, target_dir / name)
+    if write_clone_exclude:
+        exclude_path = wt_path / ".git" / "info" / "exclude"
+        existing = exclude_path.read_text(encoding="utf-8", errors="replace") if exclude_path.is_file() else ""
+        has_entry = any(
+            (stripped := line.strip())
+            and not stripped.startswith("#")
+            and stripped in (".verifyrig", ".verifyrig/", "/.verifyrig", "/.verifyrig/")
+            for line in existing.splitlines()
+        )
+        if not has_entry:
+            exclude_path.parent.mkdir(parents=True, exist_ok=True)
+            prefix = existing if (not existing or existing.endswith("\n")) else existing + "\n"
+            with open(str(exclude_path), "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(prefix + "# verifyrig local-only mode\n.verifyrig/\n")
+    return True
+
+
 def tree_snapshot(root: Path) -> str:
     """A digest of the author tree and of what can change its verdicts or enforcement (R3, D14).
 
     Covered: HEAD, the index, the content of every changed or untracked (non-ignored) path,
     every file under ``.verifyrig/run/`` and ``.verifyrig/verdicts/`` (ignored or not), the
-    local branches, the shared git config and the hooks directory. Not covered, by design: other
+    non-runtime files under ``.verifyrig/`` (so excluded local-mode config/scripts stay covered),
+    the local branches, the shared git config and the hooks directory. Not covered, by design: other
     ignored files (build outputs, caches, ``.env``, IDE state): they are in no commit, so they
     cannot change the patch-id-bound code, and covering them would let any IDE or dev server
     void a review. Also not covered: writes outside the repository, the network, other worktrees,
@@ -808,6 +902,7 @@ def tree_snapshot(root: Path) -> str:
                     content = b"<unreadable>"
                 parts.append(entry + b"\0" + _sha(content).encode())
     parts.extend(_evidence_digest(root))
+    parts.extend(_harness_digest(root))
     parts.extend(_git_admin_digest(root))
     return _sha(b"\n".join(parts))
 
@@ -851,6 +946,7 @@ class DisposableWorktree:
                 raise verdict.ConfigError(
                     "cannot check out the bound tree in the worktree: " + proc.stderr.decode("utf-8", "replace").strip()
                 )
+            _stage_local_harness(root, self.path, write_clone_exclude=False)
         except BaseException:
             self.close()
             raise
@@ -936,6 +1032,7 @@ class DisposableClone:
             raise verdict.ConfigError(
                 f"the disposable clone does not match the bound state (HEAD {head}, tree {written})"
             )
+        _stage_local_harness(self.root, self.path, write_clone_exclude=True)
 
     def close(self) -> List[str]:
         """Remove our own temp dir (the clone lives in it). Returns warnings."""
