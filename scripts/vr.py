@@ -113,6 +113,13 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="do not bind the default .verifyrig/threat-model.md",
     )
+    p_review.add_argument(
+        "--focus",
+        action="append",
+        default=[],
+        metavar="GLOB",
+        help="spot audit only matching diff paths (repeatable; never writes a formal verdict)",
+    )
     p_review.add_argument("--tier", default=None, choices=("light", "standard", "high"), help="--runner: verifier tier (default: required)")
     _add_author(p_review, required=False)
     _add_cost(p_review)
@@ -398,13 +405,14 @@ def main(argv: Optional[List[str]] = None) -> int:
             from verifyrig import runner
 
             return runner.run(Path.cwd(), _author(args), staged=args.staged, base=args.base, tier=args.tier,
-                              threat_model=args.threat_model, cost=_cost(args), no_threat_model=args.no_threat_model)
+                              threat_model=args.threat_model, cost=_cost(args),
+                              no_threat_model=args.no_threat_model, focus=args.focus)
         if args.tier:
             _build_parser().error("--tier applies to --runner only")
         from verifyrig import review
 
         return review.prepare(Path.cwd(), staged=args.staged, base=args.base, threat_model=args.threat_model,
-                              no_threat_model=args.no_threat_model)
+                              no_threat_model=args.no_threat_model, focus=args.focus)
     if args.command == "version":
         from verifyrig import KIT_VERSION, kit_manifest
 

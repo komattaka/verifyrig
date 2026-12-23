@@ -51,6 +51,10 @@
             "enum": ["CONFIRMED", "PLAUSIBLE"]
           },
           "category": {"enum": ["correctness", "contract", "decision", "test_integrity", "hygiene_security"]},
+          "severity": {
+            "description": "Optional impact level for CONFIRMED findings: 'blocking' (spec violation, crash, data corruption, security, test integrity; default when omitted) or 'advisory' (minor edge-case polish).",
+            "enum": ["blocking", "advisory"]
+          },
           "root_cause": {"type": "string", "maxLength": 64, "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"},
           "path": {"type": ["string", "null"], "maxLength": 4096},
           "line": {"type": ["integer", "null"], "minimum": 1},

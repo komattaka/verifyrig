@@ -37,14 +37,8 @@ Base, head, scope, `vr diff` command, evidence paths, required tier, optional th
    `test_integrity` (tests fail when the logic is broken; nothing weakened or skipped),
    `hygiene_security` (dead code, debug leftovers, secrets).
 6. Classify:
-   - **CONFIRMED**: only with a reproduction you ran that shows the wrong outcome. `path` (in
-     the diff or the evidence paths), `line` (exists at the head; at the base for a deleted
-     file), `scenario` of at least 20 characters stating input then wrong outcome, and `repro`
-     (required: the `command` you ran, its `exit`, and a non-empty `output_excerpt` of 20 lines
-     or fewer showing the wrong outcome). A defect you reproduced is CONFIRMED; do not soften
-     it to PLAUSIBLE. Code downgrades a CONFIRMED without a `repro`, or one it cannot trace,
-     to INCONCLUSIVE: if you could not reproduce it, report PLAUSIBLE.
-   - **PLAUSIBLE**: a suspicion you could not reproduce. Recorded, never blocking.
+   - **CONFIRMED**: only with a reproduction you ran showing the wrong outcome. Needs `path` (diff or evidence), `line` (at head; base if deleted), `scenario` (>= 20 chars: input then wrong outcome), and `repro` (`command`, `exit`, non-empty `output_excerpt`, <= 20 lines). Do not soften to PLAUSIBLE. Without traceable `repro`, code downgrades to INCONCLUSIVE. Optional `severity`: `blocking` (spec violation, crash, data corruption, security, test integrity; default) or `advisory` (minor edge-case polish).
+   - **PLAUSIBLE**: un-reproduced suspicion. Recorded, never blocking.
    - With a threat model, set `in_threat_model: false` on findings outside it.
 7. One `root_cause` slug per finding (`input-dict-aliased`): repeated slugs drive the
    escalation ladder.
@@ -60,7 +54,7 @@ Print exactly one JSON document valid against `schemas/findings.schema.json`, no
   "coverage": {"paths_reviewed": ["src/rate.py"],
                "categories_checked": ["correctness", "contract", "decision", "test_integrity", "hygiene_security"]},
   "findings": [
-    {"id": "F1", "status": "CONFIRMED", "category": "correctness", "root_cause": "negative-rate-rounding",
+    {"id": "F1", "status": "CONFIRMED", "category": "correctness", "severity": "blocking", "root_cause": "negative-rate-rounding",
      "path": "src/rate.py", "line": 41, "scenario": "rate=-0.005 returns 0.00; expected -0.01",
      "repro": {"command": "python -c \"...\"", "exit": 1, "output_excerpt": "AssertionError"}}
   ],

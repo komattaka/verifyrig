@@ -22,9 +22,10 @@ VERDICT_SCHEMA_FILE = "verdict.schema.json"
 ATTESTATION_SCHEMA_FILE = "runner-attestation.schema.json"
 ATTESTATION_SCHEMA_ID = "verifyrig/runner-attestation@1"
 CATEGORIES = ("correctness", "contract", "decision", "test_integrity", "hygiene_security")
+SEVERITIES = ("blocking", "advisory")
 MIN_SCENARIO_CHARS = 20
 MAX_EXCERPT_LINES = 20
-CLAIMED_KEYS = ("id", "status", "category", "root_cause", "path", "line", "scenario", "repro", "in_threat_model")
+CLAIMED_KEYS = ("id", "status", "category", "severity", "root_cause", "path", "line", "scenario", "repro", "in_threat_model")
 _DRIVE = re.compile(r"^[A-Za-z]:")
 
 
