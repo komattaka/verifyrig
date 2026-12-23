@@ -17,6 +17,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 if __name__ == "__main__":
     sys.dont_write_bytecode = True
@@ -194,6 +195,69 @@ def _preserved_profile_warning(
     )
 
 
+def _git_common_dir(target_repo: Path) -> Path:
+    """Resolve the repository's common git directory (supports linked worktrees)."""
+    try:
+        proc = subprocess.run(
+            ["git", "rev-parse", "--git-common-dir"],
+            cwd=str(target_repo),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+    except OSError as exc:
+        raise ValueError(f"--local requires a git repository to configure .git/info/exclude ({exc})") from exc
+    if proc.returncode != 0:
+        raise ValueError("--local requires a git repository to configure .git/info/exclude")
+    raw = proc.stdout.decode("utf-8", "replace").strip()
+    if not raw:
+        raise ValueError("--local requires a git repository to configure .git/info/exclude")
+    common = Path(raw)
+    return common if common.is_absolute() else (target_repo / common).resolve()
+
+
+def _tracked_verifyrig_files(target_repo: Path) -> list[str]:
+    """Return tracked paths under `.verifyrig/` (empty list if none or git fails)."""
+    try:
+        proc = subprocess.run(
+            ["git", "-c", "core.quotePath=false", "ls-files", "--", ".verifyrig"],
+            cwd=str(target_repo),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+    except OSError:
+        return []
+    if proc.returncode != 0:
+        return []
+    return [line for line in proc.stdout.decode("utf-8", "replace").splitlines() if line.strip()]
+
+
+def _ensure_local_exclude(target_repo: Path, dry_run: bool = False) -> tuple[bool, Path]:
+    """Idempotently add `.verifyrig/` to the repository's common `.git/info/exclude`."""
+    exclude_path = _git_common_dir(target_repo) / "info" / "exclude"
+    existing = ""
+    if exclude_path.is_file():
+        existing = exclude_path.read_text(encoding="utf-8", errors="replace")
+    has_entry = any(
+        (stripped := line.strip())
+        and not stripped.startswith("#")
+        and stripped in (".verifyrig", ".verifyrig/", "/.verifyrig", "/.verifyrig/")
+        for line in existing.splitlines()
+    )
+    if has_entry:
+        return False, exclude_path
+    if not dry_run:
+        exclude_path.parent.mkdir(parents=True, exist_ok=True)
+        prefix = existing
+        if prefix and not prefix.endswith("\n"):
+            prefix += "\n"
+        updated = prefix + "# verifyrig local-only mode\n.verifyrig/\n"
+        with open(str(exclude_path), "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(updated)
+    return True, exclude_path
+
+
 def install_into_repo(
     kit_root: Path,
     target_repo: Path,
@@ -204,6 +268,7 @@ def install_into_repo(
     preserve_profile: bool = False,
     with_bench: bool = False,
     with_sync: bool = False,
+    local: bool = False,
 ) -> dict[str, list[str]]:
     kit_root = kit_root.resolve()
     target_repo = target_repo.resolve()
@@ -215,6 +280,8 @@ def install_into_repo(
 
     if not target_repo.exists():
         raise FileNotFoundError(f"Target repository does not exist: {target_repo}")
+    if local and skills_dir:
+        raise ValueError("--local cannot be combined with --skills-dir (keep everything under .verifyrig/)")
 
     plan: dict[str, list[str]] = {
         "copied": [],
@@ -224,8 +291,18 @@ def install_into_repo(
         "removed_optional_scripts": [],
         "removed_legacy_files": [],
         "removed_bytecode": [],
+        "excluded": [],
         "warnings": [],
     }
+    if local:
+        _ensure_local_exclude(target_repo, dry_run=dry_run)
+        plan["excluded"].append(".verifyrig/")
+        tracked_vr = _tracked_verifyrig_files(target_repo)
+        if tracked_vr:
+            plan["warnings"].append(
+                f"{len(tracked_vr)} tracked file(s) already exist under .verifyrig/ "
+                "(not removed automatically; run `git rm --cached -r .verifyrig` if moving to local-only mode)"
+            )
     vr_dir = target_repo / ".verifyrig"
 
     def record_copy(src: Path, dst: Path) -> None:
@@ -393,14 +470,35 @@ def install_into_repo(
                 dst_skill.write_text(rewritten, encoding="utf-8")
 
     # Seed project-owned ledger and gates ONLY if absent (never overwrite project decisions)
-    ledger_dst = target_repo / "docs" / "decisions" / "decision-ledger.md"
-    if ledger_dst.exists():
-        plan["preserved"].append(ledger_dst.relative_to(target_repo).as_posix())
+    if local:
+        existing_ledger = next(
+            (
+                target_repo / rel
+                for rel in ("docs/decisions/decision-ledger.md", "decision-ledger.md")
+                if (target_repo / rel).exists()
+            ),
+            None,
+        )
+        if existing_ledger is not None:
+            plan["preserved"].append(existing_ledger.relative_to(target_repo).as_posix())
+        else:
+            ledger_dst = vr_dir / "decision-ledger.md"
+            if ledger_dst.exists():
+                plan["preserved"].append(ledger_dst.relative_to(target_repo).as_posix())
+            else:
+                plan["created_templates"].append(ledger_dst.relative_to(target_repo).as_posix())
+                if not dry_run:
+                    ledger_dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(kit_root / "templates" / "decision-ledger.md", ledger_dst)
     else:
-        plan["created_templates"].append(ledger_dst.relative_to(target_repo).as_posix())
-        if not dry_run:
-            ledger_dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(kit_root / "templates" / "decision-ledger.md", ledger_dst)
+        ledger_dst = target_repo / "docs" / "decisions" / "decision-ledger.md"
+        if ledger_dst.exists():
+            plan["preserved"].append(ledger_dst.relative_to(target_repo).as_posix())
+        else:
+            plan["created_templates"].append(ledger_dst.relative_to(target_repo).as_posix())
+            if not dry_run:
+                ledger_dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(kit_root / "templates" / "decision-ledger.md", ledger_dst)
 
     existing_gate = next((rel for rel in EXISTING_GATE_CANDIDATES if (target_repo / rel).is_file()), None)
     qgate_dst = vr_dir / "quality_gate.py"
@@ -448,26 +546,38 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Also install optional model catalog sync script (sync_models.py)",
     )
+    parser.add_argument(
+        "--local",
+        action="store_true",
+        help="Personal/stealth mode: exclude .verifyrig/ via .git/info/exclude and keep all generated files inside .verifyrig/",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Print planned changes without writing")
     args = parser.parse_args(argv)
 
     kit_root = Path(__file__).resolve().parent.parent
-    result = install_into_repo(
-        kit_root=kit_root,
-        target_repo=args.target.resolve(),
-        profile=args.profile,
-        skills_dir=args.skills_dir,
-        dry_run=args.dry_run,
-        skip_starter_gate=args.skip_starter_gate,
-        preserve_profile=args.preserve_profile,
-        with_bench=args.with_bench,
-        with_sync=args.with_sync,
-    )
+    try:
+        result = install_into_repo(
+            kit_root=kit_root,
+            target_repo=args.target.resolve(),
+            profile=args.profile,
+            skills_dir=args.skills_dir,
+            dry_run=args.dry_run,
+            skip_starter_gate=args.skip_starter_gate,
+            preserve_profile=args.preserve_profile,
+            with_bench=args.with_bench,
+            with_sync=args.with_sync,
+            local=args.local,
+        )
+    except (ValueError, FileNotFoundError) as exc:
+        sys.stderr.write(f"install_into_repo: error: {exc}\n")
+        return 3
     mode = "DRY-RUN" if args.dry_run else "INSTALLED"
     print(f"[verifyrig:{mode}] profile={args.profile} target={args.target.resolve()}")
     print(f"  Copied/updated generic files: {len(result['copied'])}")
     print(f"  Created starter templates:    {len(result['created_templates'])} -> {result['created_templates']}")
     print(f"  Preserved existing project:   {len(result['preserved'])} -> {result['preserved']}")
+    if result.get("excluded"):
+        print(f"  Local git exclude entries:    {result['excluded']}")
     if result.get("removed_optional_scripts"):
         items = result["removed_optional_scripts"]
         print(f"  Removed stale optional scripts: {len(items)} -> {items}")

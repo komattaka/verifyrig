@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from . import findings, jsonschema_lite, patchid, verdict
 
 BRIEF_SCHEMA = "verifyrig/brief@1"
+DEFAULT_THREAT_MODEL = Path(".verifyrig") / "threat-model.md"
 
 
 def _display(path: Path, root: Path) -> str:
@@ -28,22 +29,82 @@ def _display(path: Path, root: Path) -> str:
         return path.resolve().as_posix()
 
 
-def read_threat_model(cwd: Path, threat_model: Optional[str]) -> Tuple[Optional[str], Optional[str]]:
-    """(text, sha256) of the threat model file, or (None, None) when none is bound."""
-    if threat_model is None:
+def read_threat_model(
+    cwd: Path,
+    threat_model: Optional[str],
+    *,
+    repo_root: Optional[Path] = None,
+    no_threat_model: bool = False,
+) -> Tuple[Optional[str], Optional[str]]:
+    """(text, sha256) of the bound threat model, or (None, None) when none is bound."""
+    if threat_model is not None and no_threat_model:
+        raise verdict.ConfigError("--threat-model and --no-threat-model are mutually exclusive")
+    if no_threat_model:
         return None, None
-    tm_path = Path(threat_model)
-    if not tm_path.is_absolute():
-        tm_path = Path(cwd) / tm_path
+    if threat_model is not None:
+        if not threat_model.strip():
+            raise verdict.ConfigError("threat model path must not be empty")
+        tm_path = Path(threat_model)
+        if not tm_path.is_absolute():
+            tm_path = Path(cwd) / tm_path
+        label = threat_model
+    elif repo_root is not None:
+        tm_path = Path(repo_root) / DEFAULT_THREAT_MODEL
+        if not tm_path.exists() and not tm_path.is_symlink():
+            return None, None
+        label = DEFAULT_THREAT_MODEL.as_posix()
+    else:
+        return None, None
     try:
         raw = tm_path.read_bytes()
     except OSError as exc:
-        raise verdict.ConfigError(f"cannot read threat model {threat_model}: {exc.strerror or exc}") from exc
-    return raw.decode("utf-8", "replace").strip(), hashlib.sha256(raw).hexdigest()
+        raise verdict.ConfigError(f"cannot read threat model {label}: {exc.strerror or exc}") from exc
+    text = raw.decode("utf-8-sig", "replace").strip()
+    if not text:
+        raise verdict.ConfigError(f"threat model {label} is empty")
+    return text, hashlib.sha256(raw).hexdigest()
 
 
 def scope_arg(binding: patchid.Binding) -> str:
     return "--staged" if binding.scope == "staged" else f"--base {binding.base_sha}"
+
+
+def resolve_focus_paths(diff_paths: Sequence[str], patterns: Sequence[str]) -> Tuple[List[str], List[str]]:
+    """Resolve ``--focus`` globs against ``diff_paths`` (fail-closed on invalid or unmatched patterns)."""
+    norm_patterns: List[str] = []
+    for raw in patterns:
+        norm = findings.normalize_path(raw)
+        if norm is None:
+            raise verdict.ConfigError(f"--focus pattern {raw!r} must be a repository-relative path or glob")
+        norm_patterns.append(norm)
+    matched = sorted({p for p in diff_paths if any(patchid.glob_match(p, pat) for pat in norm_patterns)})
+    if not matched:
+        raise verdict.ConfigError(f"no diff paths match --focus pattern(s): {', '.join(norm_patterns)}")
+    return matched, norm_patterns
+
+
+def spot_id(patterns: Sequence[str], matched_paths: Sequence[str]) -> str:
+    """Deterministic 12-hex identifier for a ``--focus`` spot review."""
+    payload = json.dumps(
+        {"patterns": list(patterns), "paths": list(matched_paths)},
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()[:12]
+
+
+def write_spot_brief(root: Path, binding: patchid.Binding, sid: str, text: str, meta: Dict[str, Any]) -> Path:
+    run = verdict.run_dir(root, binding.patch_id)
+    run.mkdir(parents=True, exist_ok=True)
+    brief_md = run / f"spot-{sid}-brief.md"
+    with open(str(brief_md), "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(text)
+    tmp = run / f"spot-{sid}-brief.json.tmp"
+    with open(str(tmp), "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(json.dumps(meta, indent=2, sort_keys=True, allow_nan=False) + "\n")
+    os.replace(str(tmp), str(run / f"spot-{sid}-brief.json"))
+    return brief_md
 
 
 def render_brief(
@@ -57,6 +118,7 @@ def render_brief(
     tm_text: Optional[str],
     tm_sha: Optional[str],
     exempt_paths: Optional[List[str]] = None,
+    focus_paths: Optional[List[str]] = None,
 ) -> str:
     scope = scope_arg(binding)
     lines = [
@@ -80,6 +142,11 @@ def render_brief(
         lines.append(
             f"- verified upstream kit paths (D16-approved, exempt from manual audit; focus on the remaining diff paths): "
             f"{len(exempt_paths)} file(s) under `.verifyrig/`"
+        )
+    if focus_paths:
+        lines.append(
+            f"- spot focus paths (review ONLY these paths; spot audit does not produce a formal verdict): "
+            f"{', '.join(focus_paths)}"
         )
     if tm_text is not None:
         lines += [
@@ -117,6 +184,8 @@ def brief_meta(
     evidence: List[str],
     tm_sha: Optional[str],
     exempt_paths: Optional[List[str]] = None,
+    focus_paths: Optional[List[str]] = None,
+    focus_patterns: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     meta: Dict[str, Any] = {
         "schema": BRIEF_SCHEMA,
@@ -132,20 +201,40 @@ def brief_meta(
     }
     if exempt_paths:
         meta["exempt_paths"] = list(exempt_paths)
+    if focus_paths:
+        meta["focus_paths"] = list(focus_paths)
+        meta["formal_verdict"] = False
+    if focus_patterns:
+        meta["focus_patterns"] = list(focus_patterns)
     return meta
 
 
-def prepare(cwd: Path, staged: bool = False, base: Optional[str] = None, threat_model: Optional[str] = None) -> int:
+def prepare(
+    cwd: Path,
+    staged: bool = False,
+    base: Optional[str] = None,
+    threat_model: Optional[str] = None,
+    no_threat_model: bool = False,
+    focus: Optional[Sequence[str]] = None,
+) -> int:
     try:
         root = patchid.repo_toplevel(cwd)
         binding, _ = patchid.compute(root, staged=staged, base=base)
         cfg = verdict.load_config(root)
         findings.load_schema(findings.SCHEMA_FILE)  # the brief points at it: it must be usable
         stats = verdict.diff_stats(root, binding)
-        _review_paths, exempt_paths, _dec_id, _ = verdict.effective_review_paths(root, binding, stats.paths)
-        eff_stats = verdict.diff_stats(root, binding, exclude_paths=exempt_paths) if exempt_paths else stats
+        review_paths, exempt_paths, _dec_id, _ = verdict.effective_review_paths(root, binding, stats.paths)
+        focus_paths: Optional[List[str]] = None
+        focus_patterns: Optional[List[str]] = None
+        if focus:
+            focus_paths, focus_patterns = resolve_focus_paths(review_paths, focus)
+            focus_set = set(focus_paths)
+            exclude = [p for p in stats.paths if p not in focus_set]
+            eff_stats = verdict.diff_stats(root, binding, exclude_paths=exclude)
+        else:
+            eff_stats = verdict.diff_stats(root, binding, exclude_paths=exempt_paths) if exempt_paths else stats
         tier, tier_reasons = verdict.required_tier(eff_stats, cfg)
-        tm_text, tm_sha = read_threat_model(cwd, threat_model)
+        tm_text, tm_sha = read_threat_model(cwd, threat_model, repo_root=root, no_threat_model=no_threat_model)
     except (patchid.PatchIdError, verdict.ConfigError, jsonschema_lite.SchemaError) as exc:
         sys.stderr.write(f"vr review: config error: {getattr(exc, 'message', exc)}\n")
         hint = getattr(exc, "hint", "")
@@ -167,11 +256,28 @@ def prepare(cwd: Path, staged: bool = False, base: Optional[str] = None, threat_
         tm_text,
         tm_sha,
         exempt_paths=exempt_paths or None,
+        focus_paths=focus_paths,
     )
-    brief_md = write_brief(
-        root, binding, text, brief_meta(binding, tier, tier_reasons, evidence, tm_sha, exempt_paths=exempt_paths or None)
+    meta = brief_meta(
+        binding,
+        tier,
+        tier_reasons,
+        evidence,
+        tm_sha,
+        exempt_paths=exempt_paths or None,
+        focus_paths=focus_paths,
+        focus_patterns=focus_patterns,
     )
-    print(f"brief: {brief_md.relative_to(root).as_posix()}")
+    if focus_paths and focus_patterns:
+        sid = spot_id(focus_patterns, focus_paths)
+        brief_md = write_spot_brief(root, binding, sid, text, meta)
+        print(f"spot brief: {brief_md.relative_to(root).as_posix()} (formal_verdict=false)")
+        print(f"focus paths: {', '.join(focus_paths)}")
+    else:
+        brief_md = write_brief(root, binding, text, meta)
+        print(f"brief: {brief_md.relative_to(root).as_posix()}")
     print(f"patch-id: {binding.patch_id}")
     print(f"required tier: {tier}")
+    if tm_sha is not None:
+        print(f"threat model: {threat_model or DEFAULT_THREAT_MODEL.as_posix()} (sha256 {tm_sha[:12]})")
     return verdict.EXIT_PASS

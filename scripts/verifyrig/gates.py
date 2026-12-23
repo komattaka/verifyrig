@@ -363,6 +363,7 @@ def check_decision_ledger(repo_root: Path) -> CheckResult:
     candidates = [
         repo_root / "docs" / "decisions" / "decision-ledger.md",
         repo_root / "decision-ledger.md",
+        repo_root / ".verifyrig" / "decision-ledger.md",
     ]
     found = next((p for p in candidates if p.is_file()), None)
     if not found:

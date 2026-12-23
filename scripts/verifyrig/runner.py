@@ -101,6 +101,8 @@ _TOOL_ENV_ALLOW = {
     "grok-build": ("XAI_API_KEY", "GROK_API_KEY"),
 }
 VR_RELPATH = Path(".verifyrig") / "scripts" / "vr.py"
+_LOCAL_STAGE_SKIP_DIRS = frozenset(("run", "verdicts", "telemetry", "__pycache__"))
+_LOCAL_STAGE_SKIP_SUFFIXES = frozenset((".pyc", ".pyo"))
 
 
 # --------------------------------------------------------------------------- configuration
@@ -777,12 +779,104 @@ def _git_admin_digest(root: Path) -> List[bytes]:
     return parts
 
 
+def _harness_digest(root: Path) -> List[bytes]:
+    """Digest non-runtime files under `.verifyrig/` so excluded local-mode config/scripts stay tamper-checked."""
+    base = root / ".verifyrig"
+    if base.is_symlink():
+        return [b".verifyrig\0" + _file_digest(base)]
+    if not base.is_dir():
+        return [b".verifyrig\0<absent>"]
+    parts: List[bytes] = []
+    for dirpath, dirnames, filenames in os.walk(str(base), followlinks=False):
+        here = Path(dirpath)
+        rel_dir = here.relative_to(root).as_posix()
+        kept_dirs: List[str] = []
+        symlink_dirs: List[str] = []
+        for name in sorted(dirnames):
+            child = here / name
+            if here == base and name in _LOCAL_STAGE_SKIP_DIRS:
+                continue
+            if name.lower() == "__pycache__":
+                continue
+            if child.is_symlink():
+                symlink_dirs.append(name)
+                continue
+            kept_dirs.append(name)
+        dirnames[:] = kept_dirs
+        parts.append(rel_dir.encode("utf-8", "surrogateescape") + b"/")
+        for name in sorted(filenames + symlink_dirs):
+            path = here / name
+            if path.suffix.lower() in _LOCAL_STAGE_SKIP_SUFFIXES:
+                continue
+            rel = path.relative_to(root).as_posix().encode("utf-8", "surrogateescape")
+            parts.append(rel + b"\0" + _file_digest(path))
+    return parts
+
+
+def _is_local_only_harness(root: Path) -> bool:
+    """True when `.verifyrig/` exists locally, has zero git-tracked entries, and is git-ignored/excluded."""
+    vr_dir = root / ".verifyrig"
+    if not vr_dir.is_dir() or vr_dir.is_symlink():
+        return False
+    tracked = _git(root, "ls-files", "--", ".verifyrig")
+    if tracked.returncode != 0 or tracked.stdout.strip():
+        return False
+    ignored = _git(root, "check-ignore", "-q", "--", ".verifyrig")
+    return ignored.returncode == 0
+
+
+def _stage_local_harness(root: Path, wt_path: Path, *, write_clone_exclude: bool) -> bool:
+    """Copy a local-only `.verifyrig/` harness into an isolated checkout without touching tracked state."""
+    if not _is_local_only_harness(root):
+        return False
+    dst_vr = wt_path / ".verifyrig"
+    if dst_vr.exists() or dst_vr.is_symlink():
+        return False
+    src_vr = root / ".verifyrig"
+    dst_vr.mkdir(parents=True, exist_ok=True)
+    for dirpath, dirnames, filenames in os.walk(str(src_vr), followlinks=False):
+        here = Path(dirpath)
+        rel_dir = here.relative_to(src_vr)
+        kept_dirs: List[str] = []
+        for name in sorted(dirnames):
+            child = here / name
+            if here == src_vr and name in _LOCAL_STAGE_SKIP_DIRS:
+                continue
+            if name.lower() == "__pycache__" or child.is_symlink():
+                continue
+            kept_dirs.append(name)
+        dirnames[:] = kept_dirs
+        target_dir = dst_vr if str(rel_dir) == "." else dst_vr / rel_dir
+        target_dir.mkdir(parents=True, exist_ok=True)
+        for name in sorted(filenames):
+            src_file = here / name
+            if src_file.is_symlink() or src_file.suffix.lower() in _LOCAL_STAGE_SKIP_SUFFIXES:
+                continue
+            shutil.copy2(src_file, target_dir / name)
+    if write_clone_exclude:
+        exclude_path = wt_path / ".git" / "info" / "exclude"
+        existing = exclude_path.read_text(encoding="utf-8", errors="replace") if exclude_path.is_file() else ""
+        has_entry = any(
+            (stripped := line.strip())
+            and not stripped.startswith("#")
+            and stripped in (".verifyrig", ".verifyrig/", "/.verifyrig", "/.verifyrig/")
+            for line in existing.splitlines()
+        )
+        if not has_entry:
+            exclude_path.parent.mkdir(parents=True, exist_ok=True)
+            prefix = existing if (not existing or existing.endswith("\n")) else existing + "\n"
+            with open(str(exclude_path), "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(prefix + "# verifyrig local-only mode\n.verifyrig/\n")
+    return True
+
+
 def tree_snapshot(root: Path) -> str:
     """A digest of the author tree and of what can change its verdicts or enforcement (R3, D14).
 
     Covered: HEAD, the index, the content of every changed or untracked (non-ignored) path,
     every file under ``.verifyrig/run/`` and ``.verifyrig/verdicts/`` (ignored or not), the
-    local branches, the shared git config and the hooks directory. Not covered, by design: other
+    non-runtime files under ``.verifyrig/`` (so excluded local-mode config/scripts stay covered),
+    the local branches, the shared git config and the hooks directory. Not covered, by design: other
     ignored files (build outputs, caches, ``.env``, IDE state): they are in no commit, so they
     cannot change the patch-id-bound code, and covering them would let any IDE or dev server
     void a review. Also not covered: writes outside the repository, the network, other worktrees,
@@ -808,6 +902,7 @@ def tree_snapshot(root: Path) -> str:
                     content = b"<unreadable>"
                 parts.append(entry + b"\0" + _sha(content).encode())
     parts.extend(_evidence_digest(root))
+    parts.extend(_harness_digest(root))
     parts.extend(_git_admin_digest(root))
     return _sha(b"\n".join(parts))
 
@@ -851,6 +946,7 @@ class DisposableWorktree:
                 raise verdict.ConfigError(
                     "cannot check out the bound tree in the worktree: " + proc.stderr.decode("utf-8", "replace").strip()
                 )
+            _stage_local_harness(root, self.path, write_clone_exclude=False)
         except BaseException:
             self.close()
             raise
@@ -936,6 +1032,7 @@ class DisposableClone:
             raise verdict.ConfigError(
                 f"the disposable clone does not match the bound state (HEAD {head}, tree {written})"
             )
+        _stage_local_harness(self.root, self.path, write_clone_exclude=True)
 
     def close(self) -> List[str]:
         """Remove our own temp dir (the clone lives in it). Returns warnings."""
@@ -1048,6 +1145,8 @@ def _brief_text(
     root: Path, wt: Path, binding: patchid.Binding, cfg: verdict.VerdictConfig, tier: str, reasons: List[str],
     tm_text: Optional[str], tm_sha: Optional[str], kind: str = "worktree",
     exempt_paths: Optional[List[str]] = None,
+    focus_paths: Optional[List[str]] = None,
+    focus_patterns: Optional[List[str]] = None,
 ) -> Tuple[str, Dict[str, Any]]:
     """The brief plus the kit's verifier procedure, so the verifier needs no file outside its tree."""
     kit = findings.kit_dir()
@@ -1056,7 +1155,7 @@ def _brief_text(
     text = review.render_brief(
         binding, evidence, tier, reasons, vr_cmd,
         "the section below", "the findings schema the runner passed (or the contract below)",
-        tm_text, tm_sha, exempt_paths=exempt_paths,
+        tm_text, tm_sha, exempt_paths=exempt_paths, focus_paths=focus_paths,
     )
     procedure = (kit / "templates" / "verifier-brief.md").read_text(encoding="utf-8")
     text += "\n---\n\n" + procedure.strip() + "\n"
@@ -1066,7 +1165,10 @@ def _brief_text(
         " `.verifyrig-probe/` and run each with one plain command (step 4); run `vr gate --full` (a valid gate needs `--fast` or `--full`; add the scope flags of the `vr diff`"
         " command) before you write any, since they make the tree dirty. Never edit the changed files.\n"
     )
-    return text, review.brief_meta(binding, tier, reasons, evidence, tm_sha, exempt_paths=exempt_paths)
+    return text, review.brief_meta(
+        binding, tier, reasons, evidence, tm_sha,
+        exempt_paths=exempt_paths, focus_paths=focus_paths, focus_patterns=focus_patterns,
+    )
 
 
 def _apply_launch_facts(raw: bytes, rcfg: RunnerConfig, tier: Optional[str], model: Optional[str]) -> bytes:
@@ -1132,6 +1234,102 @@ def write_attestation(
     return _sha(raw)
 
 
+def _evaluate_spot_findings(
+    root: Path,
+    binding: patchid.Binding,
+    cfg: verdict.VerdictConfig,
+    rcfg: RunnerConfig,
+    fdoc: findings.FindingsDoc,
+    author: Dict[str, str],
+    required: str,
+    focus_paths: List[str],
+    ext: Extraction,
+    record: Dict[str, Any],
+    tm_sha: Optional[str],
+    rec_tier: Optional[str],
+    rec_model: Optional[str],
+    rec_effort: Optional[str],
+) -> Tuple[str, List[str], List[Dict[str, Any]], List[str]]:
+    """Evaluate a `--focus` spot review without creating or modifying a formal verdict."""
+    reasons: List[Tuple[str, str]] = []
+    warnings: List[str] = [
+        "spot review (--focus): formal_verdict=false; run `vr gate --full` and a full review before shipping"
+    ]
+    out: List[Dict[str, Any]] = []
+    if ext.outcome == "recovered":
+        warnings.append(
+            f"verifier runner recovered from {ext.denials} denied tool call(s); some probes did not run"
+        )
+    elif ext.outcome != "ok":
+        reasons.append(("INCONCLUSIVE", f"verifier runner {ext.outcome}: {ext.detail}"))
+
+    citer = verdict.Citations(root, binding, focus_paths, cfg)
+    data = fdoc.data or {}
+    if not fdoc.valid:
+        errors = fdoc.errors or ["findings document invalid"]
+        reasons.append(("INCONCLUSIVE", "findings document missing, unparseable, or schema-invalid: " + "; ".join(errors[:3])))
+    else:
+        threat_bound = tm_sha is not None
+        for item in verdict.claimed_findings(data.get("findings", [])):
+            final, why = verdict.classify(item, citer, threat_bound)
+            entry = dict(item)
+            entry["final"] = final
+            entry["downgrade_reason"] = why
+            out.append(entry)
+        advisory_ids: List[str] = []
+        for f in out:
+            if f["final"] == "CONFIRMED":
+                eff_sev, forced_note = verdict.effective_severity(f, cfg.high_risk_paths)
+                if cfg.severity_policy == "balanced" and eff_sev == "advisory":
+                    advisory_ids.append(f["id"])
+                    continue
+                suffix = f" ({forced_note})" if forced_note else ""
+                reasons.append(("FAIL", f"finding {f['id']} CONFIRMED at {f['path']}:{f['line']} [{f['category']}]{suffix}"))
+            elif f["final"] == "INCONCLUSIVE":
+                reasons.append(("INCONCLUSIVE", f"finding {f['id']} INCONCLUSIVE: {f['downgrade_reason']}"))
+        if data.get("patch_id") != binding.patch_id:
+            reasons.append(("INCONCLUSIVE", f"the verifier reviewed patch-id {data.get('patch_id')}, not {binding.patch_id}"))
+        coverage = data.get("coverage") or {}
+        reviewed = {findings.normalize_path(p) for p in coverage.get("paths_reviewed", [])}
+        missing = [p for p in focus_paths if p not in reviewed]
+        if missing:
+            reasons.append(("INCONCLUSIVE", f"coverage.paths_reviewed misses focus path(s): {', '.join(missing[:5])}"))
+        checked = set(coverage.get("categories_checked", [])) & set(findings.CATEGORIES)
+        if len(checked) < len(findings.CATEGORIES):
+            absent = [c for c in findings.CATEGORIES if c not in checked]
+            reasons.append(("INCONCLUSIVE", f"categories not checked: {', '.join(absent)}"))
+        if verdict.TIER_RANK.get(rec_tier, -1) < verdict.TIER_RANK.get(required, len(verdict.TIERS)):
+            reasons.append(("INCONCLUSIVE", f"verifier tier {rec_tier} is below the required tier {required}"))
+        synth = {
+            "required_tier": required,
+            "author": dict(author),
+            "earlier_authors": [],
+            "verifier": {
+                "tool": rcfg.tool,
+                "model": rec_model,
+                "model_family": rcfg.model_family,
+                "tier": rec_tier,
+                "effort": rec_effort,
+                "attested_by": "vr",
+            },
+            "runner": dict(record),
+        }
+        for prob in verdict.strength_problems(root, synth, {"model": rec_model, "effort": rec_effort}):
+            reasons.append(("INCONCLUSIVE", prob))
+        plausible = [f["id"] for f in out if f["final"] == "PLAUSIBLE"]
+        if plausible:
+            warnings.append(f"non-blocking PLAUSIBLE finding(s): {', '.join(plausible)}")
+        if advisory_ids:
+            warnings.append(f"non-blocking advisory CONFIRMED finding(s): {', '.join(advisory_ids)}")
+
+    outcome = "PASS"
+    for sev, _ in reasons:
+        if verdict.SEVERITY[sev] > verdict.SEVERITY[outcome]:
+            outcome = sev
+    ordered = [m for s, m in reasons if s == "FAIL"] + [m for s, m in reasons if s == "INCONCLUSIVE"]
+    return outcome, ordered, out, warnings
+
+
 def run(
     cwd: Path,
     author: Dict[str, str],
@@ -1140,8 +1338,10 @@ def run(
     tier: Optional[str] = None,
     threat_model: Optional[str] = None,
     cost: Optional[Dict[str, Any]] = None,
+    no_threat_model: bool = False,
+    focus: Optional[Sequence[str]] = None,
 ) -> int:
-    """`vr review --runner`: launch the verifier, extract, compute and write the verdict."""
+    """`vr review --runner`: launch the verifier, extract, compute and write the verdict (or spot JSON)."""
     try:
         root = patchid.repo_toplevel(cwd)
         binding, _ = patchid.compute(root, staged=staged, base=base)
@@ -1153,8 +1353,18 @@ def run(
         fschema = findings.load_schema(findings.SCHEMA_FILE)
         vschema = findings.load_schema(findings.VERDICT_SCHEMA_FILE)
         stats = verdict.diff_stats(root, binding)
-        _review_paths, exempt_paths, _dec_id, _ = verdict.effective_review_paths(root, binding, stats.paths)
-        eff_stats = verdict.diff_stats(root, binding, exclude_paths=exempt_paths) if exempt_paths else stats
+        review_paths, exempt_paths, _dec_id, _ = verdict.effective_review_paths(root, binding, stats.paths)
+        focus_paths: Optional[List[str]] = None
+        focus_patterns: Optional[List[str]] = None
+        sid: Optional[str] = None
+        if focus:
+            focus_paths, focus_patterns = review.resolve_focus_paths(review_paths, focus)
+            sid = review.spot_id(focus_patterns, focus_paths)
+            focus_set = set(focus_paths)
+            exclude = [p for p in stats.paths if p not in focus_set]
+            eff_stats = verdict.diff_stats(root, binding, exclude_paths=exclude)
+        else:
+            eff_stats = verdict.diff_stats(root, binding, exclude_paths=exempt_paths) if exempt_paths else stats
         required, reasons = verdict.required_tier(eff_stats, cfg)
         tiers = launch_tiers(root, rcfg)
         if tier is not None and not tiers:
@@ -1195,7 +1405,7 @@ def run(
         slug_effort = bool(rcfg.effort_from_slug and rec_model and profiles.split_effort_suffix(rec_model)[1] is not None)
         rec_effort = launch_effort if spec and ("effort" in used or slug_effort) else None
         rec_tier = launch_tier if rec_model else None
-        tm_text, tm_sha = review.read_threat_model(cwd, threat_model)
+        tm_text, tm_sha = review.read_threat_model(cwd, threat_model, repo_root=root, no_threat_model=no_threat_model)
         commit = binding.head if binding.scope == "range" else binding.base_sha
         if not commit:
             raise verdict.ConfigError(
@@ -1210,12 +1420,21 @@ def run(
         return verdict.EXIT_CONFIG
 
     rdir = verdict.run_dir(root, binding.patch_id)
-    stored = rdir / "findings.json"
+    is_spot = bool(sid and focus_paths and focus_patterns)
+    stored = rdir / (f"spot-{sid}-findings.json" if is_spot else "findings.json")
     try:
         with open_isolated(isolation_kind(rcfg.isolation), root, commit, binding.head_tree) as wt:
-            brief, meta = _brief_text(root, wt.path, binding, cfg, required, reasons, tm_text, tm_sha,
-                                      isolation_kind(rcfg.isolation), exempt_paths=exempt_paths or None)
-            review.write_brief(root, binding, brief, meta)
+            brief, meta = _brief_text(
+                root, wt.path, binding, cfg, required, reasons, tm_text, tm_sha,
+                isolation_kind(rcfg.isolation),
+                exempt_paths=exempt_paths or None,
+                focus_paths=focus_paths,
+                focus_patterns=focus_patterns,
+            )
+            if is_spot and sid:
+                review.write_spot_brief(root, binding, sid, brief, meta)
+            else:
+                review.write_brief(root, binding, brief, meta)
             transport = gemini_schema(fschema) if rcfg.schema_dialect == "gemini" else runner_schema(fschema)
             schema_json = json.dumps(transport, separators=(",", ":"), allow_nan=False)
             probe_dir = wt.path / ".verifyrig-probe"
@@ -1237,6 +1456,11 @@ def run(
             before = tree_snapshot(root)
             if r4_note:
                 print(r4_note)
+            if tm_sha is not None:
+                print(
+                    f"vr review --runner: threat model {threat_model or review.DEFAULT_THREAT_MODEL.as_posix()} "
+                    f"(sha256 {tm_sha[:12]})"
+                )
             print(f"vr review --runner: launching {rcfg.tool} ({rcfg.extract}) in a disposable "
                   f"{isolation_kind(rcfg.isolation)}, tier {launch_tier}")
             result = launch(
@@ -1273,8 +1497,10 @@ def run(
         ext = Extraction(None, "author-tree-changed", "error", "the author tree changed during the review (R3)")
 
     rdir.mkdir(parents=True, exist_ok=True)
-    (rdir / "runner.stdout").write_bytes(result.stdout)
-    (rdir / "runner.stderr").write_bytes(result.stderr)
+    stdout_name = f"spot-{sid}-runner.stdout" if is_spot else "runner.stdout"
+    stderr_name = f"spot-{sid}-runner.stderr" if is_spot else "runner.stderr"
+    (rdir / stdout_name).write_bytes(result.stdout)
+    (rdir / stderr_name).write_bytes(result.stderr)
     if ext.findings_raw is not None:
         raw = _apply_launch_facts(ext.findings_raw, rcfg, rec_tier, rec_model)
         stored.write_bytes(raw)
@@ -1294,6 +1520,43 @@ def run(
     }
     if ext.outcome == "recovered":
         record["denials"] = ext.denials
+    if is_spot and sid and focus_paths and focus_patterns:
+        try:
+            spot_outcome, spot_reasons, spot_findings, spot_warnings = _evaluate_spot_findings(
+                root, binding, cfg, rcfg, fdoc, author, required, focus_paths, ext, record,
+                tm_sha, rec_tier, rec_model, rec_effort,
+            )
+            spot_doc: Dict[str, Any] = {
+                "schema": "verifyrig/spot-review@1",
+                "formal_verdict": False,
+                "kit_version": KIT_VERSION,
+                "patch_id": binding.patch_id,
+                "scope": binding.scope,
+                "focus_patterns": list(focus_patterns),
+                "focus_paths": list(focus_paths),
+                "severity_policy": cfg.severity_policy,
+                "required_tier": required,
+                "threat_model_sha256": tm_sha,
+                "runner": record,
+                "outcome": spot_outcome,
+                "reasons": spot_reasons,
+                "warnings": spot_warnings,
+                "findings": spot_findings,
+                "summary": (fdoc.data or {}).get("summary") if fdoc.valid else None,
+                "created_at": verdict._now(),
+            }
+            spot_out = rdir / f"spot-{sid}.json"
+            verdict._write_json(spot_out, spot_doc)
+        except (patchid.PatchIdError, verdict.ConfigError, jsonschema_lite.SchemaError) as exc:
+            return verdict._config_exit(exc, "review --runner --focus")
+        if ext.outcome != "ok":
+            print(f"vr review --runner --focus: runner {ext.outcome}: {ext.detail}")
+        verdict._print_outcome(
+            f"spot-review {sid}, patch-id {binding.patch_id}, formal_verdict=false",
+            verdict.Outcome(spot_outcome, spot_reasons, spot_findings, spot_warnings),
+        )
+        print(f"  written: {spot_out.relative_to(root).as_posix()} (formal verdict untouched)")
+        return {"PASS": verdict.EXIT_PASS, "FAIL": verdict.EXIT_FAIL}.get(spot_outcome, verdict.EXIT_INCONCLUSIVE)
     try:
         record["attestation_sha256"] = write_attestation(
             root, cfg, binding, rcfg, record, result, last_bytes, fdoc.sha256,

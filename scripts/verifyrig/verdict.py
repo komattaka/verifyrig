@@ -38,8 +38,11 @@ LAYER1_SCHEMA_ID = "verifyrig/layer1@1"
 TIERS = ("light", "standard", "high")
 TIER_RANK = {t: i for i, t in enumerate(TIERS)}
 SEVERITY = {"PASS": 0, "INCONCLUSIVE": 1, "FAIL": 2}
-SUPPORTED_KIT = ((0, 9), (0, 8), (0, 5))  # major.minor values whose verdicts this core accepts
-VERDICT_CONFIG_KEYS = ("enforce_at", "storage", "high_risk_paths", "small", "evidence_paths", "runner", "base")
+SEVERITY_POLICIES = ("strict", "balanced")
+SUPPORTED_KIT = ((0, 10), (0, 9), (0, 8), (0, 5))  # major.minor values whose verdicts this core accepts
+VERDICT_CONFIG_KEYS = (
+    "enforce_at", "storage", "severity_policy", "high_risk_paths", "small", "evidence_paths", "runner", "base"
+)
 DEFAULT_SMALL = {"max_files": 1, "max_lines": 40}
 VERDICTS_DIR = Path(".verifyrig") / "verdicts"
 RUN_DIR = Path(".verifyrig") / "run"
@@ -61,6 +64,7 @@ class ConfigError(Exception):
 class VerdictConfig:
     enforce_at: str = "push"
     storage: str = "local"
+    severity_policy: str = "strict"
     high_risk_paths: List[str] = field(default_factory=list)
     small_max_files: int = DEFAULT_SMALL["max_files"]
     small_max_lines: int = DEFAULT_SMALL["max_lines"]
@@ -108,7 +112,12 @@ def load_config(repo_root: Path) -> VerdictConfig:
     storage = section.get("storage", "local")
     if storage not in ("local", "committed"):
         raise ConfigError("gates.json verdict.storage must be 'local' or 'committed'")
-    cfg.enforce_at, cfg.storage = enforce_at, storage
+    severity_policy = section.get("severity_policy", "strict")
+    if severity_policy not in SEVERITY_POLICIES:
+        raise ConfigError(
+            f"gates.json verdict.severity_policy must be one of {list(SEVERITY_POLICIES)}, got {severity_policy!r}"
+        )
+    cfg.enforce_at, cfg.storage, cfg.severity_policy = enforce_at, storage, severity_policy
     if "high_risk_paths" in section:
         cfg.high_risk_paths = _str_list(section["high_risk_paths"], "high_risk_paths")
     if "evidence_paths" in section:
@@ -605,6 +614,22 @@ def _layer1_consistent(layer1: Dict[str, Any]) -> bool:
     return bool(layer1.get("passed")) == all(parts)
 
 
+def effective_severity(item: Dict[str, Any], high_risk_paths: Sequence[str] = ()) -> Tuple[str, Optional[str]]:
+    """Return ``(effective_severity, forced_reason)`` for a CONFIRMED finding (fail-closed)."""
+    if item.get("severity") != "advisory":
+        return "blocking", None
+    category = item.get("category")
+    if category == "hygiene_security":
+        return "blocking", "hygiene_security cannot be advisory (forced blocking)"
+    norm_path = findings.normalize_path(item.get("path"))
+    if category == "test_integrity":
+        if not norm_path:
+            return "blocking", "test_integrity without a path cannot be advisory (forced blocking)"
+        if any(_glob_hit(norm_path, pat) for pat in high_risk_paths):
+            return "blocking", "test_integrity on high_risk_paths cannot be advisory (forced blocking)"
+    return "advisory", None
+
+
 def compute(
     doc: Dict[str, Any],
     gates_sha256: Optional[str],
@@ -612,6 +637,8 @@ def compute(
     strength: Sequence[str] = (),
     *,
     kit_upgrade_problems: Sequence[str] = (),
+    severity_policy: str = "strict",
+    high_risk_paths: Sequence[str] = (),
 ) -> Outcome:
     """Evaluate the §3.1 gate table over a verdict document's inputs. Worst wins."""
     reasons: List[Tuple[str, str]] = []
@@ -646,10 +673,16 @@ def compute(
         failed = [" ".join(r.get("command") or []) for r in layer1.get("results", []) if not r.get("passed")]
         failed += [s.get("name", "?") for s in layer1.get("static", []) if not s.get("passed")]
         add("FAIL", "Layer 1 full gate failed: " + (", ".join(failed) or "see layer1.json"))
-    # Row: any finding with final class CONFIRMED -> FAIL
+    # Row: any finding with final class CONFIRMED -> FAIL (unless advisory under balanced policy)
+    advisory_ids: List[str] = []
     for f in out:
         if f["final"] == "CONFIRMED":
-            add("FAIL", f"finding {f['id']} CONFIRMED at {f['path']}:{f['line']} [{f['category']}]")
+            eff_sev, forced_note = effective_severity(f, high_risk_paths)
+            if severity_policy == "balanced" and eff_sev == "advisory":
+                advisory_ids.append(f["id"])
+                continue
+            suffix = f" ({forced_note})" if forced_note else ""
+            add("FAIL", f"finding {f['id']} CONFIRMED at {f['path']}:{f['line']} [{f['category']}]{suffix}")
     # Row: Layer 1 missing, dirty tree, or gates_sha256 mismatch -> INCONCLUSIVE
     if not isinstance(layer1, dict):
         add("INCONCLUSIVE", "Layer 1 full result missing or unreadable: run `vr gate --full` on this patch-id")
@@ -756,6 +789,8 @@ def compute(
         plausible = [f["id"] for f in out if f["final"] == "PLAUSIBLE"]
         if plausible:
             warnings.append(f"non-blocking PLAUSIBLE finding(s): {', '.join(plausible)}")
+        if advisory_ids:
+            warnings.append(f"non-blocking advisory CONFIRMED finding(s): {', '.join(advisory_ids)}")
 
     verdict = "PASS"
     for severity, _ in reasons:
@@ -899,11 +934,20 @@ def build_document(
         "summary": data.get("summary") if fdoc.valid else None,
         "created_at": _now(),
     }
+    if cfg.severity_policy != "strict":
+        doc["severity_policy"] = cfg.severity_policy
     if exempt_paths:
         doc["exempt_paths"] = list(exempt_paths)
         doc["kit_upgrade_decision"] = upgrade_dec_id
     citer = Citations(repo_root, binding, stats.paths, cfg)
-    outcome = compute(doc, cfg.gates_sha256, citer, strength_problems(repo_root, doc, launched))
+    outcome = compute(
+        doc,
+        cfg.gates_sha256,
+        citer,
+        strength_problems(repo_root, doc, launched),
+        severity_policy=cfg.severity_policy,
+        high_risk_paths=cfg.high_risk_paths,
+    )
     doc["findings"] = outcome.findings
     doc["verdict"] = outcome.verdict
     doc["verdict_reasons"] = outcome.reasons
@@ -1239,6 +1283,8 @@ def verify(repo_root: Path, binding: patchid.Binding) -> CheckResult:
         problems.append(f"stored required_tier {doc['required_tier']} does not match the recomputed {tier}")
     if doc["cross_family_required"] != cross_family_required(repo_root):
         problems.append("stored cross_family_required does not match the profile")
+    if (doc.get("severity_policy") or "strict") != cfg.severity_policy:
+        problems.append("stored severity_policy does not match gates.json")
     layer1 = doc.get("layer1")
     if isinstance(layer1, dict) and layer1.get("gates_sha256") != cfg.gates_sha256:
         problems.append(
@@ -1345,7 +1391,15 @@ def verify(repo_root: Path, binding: patchid.Binding) -> CheckResult:
         problems.extend(upgrade_problems)
     launched = attestation_launched(repo_root, doc, cfg) if doc["verifier"]["attested_by"] == "vr" else None
     strength = () if is_kit_upgrade else strength_problems(repo_root, doc, launched)
-    outcome = compute(doc, cfg.gates_sha256, citer, strength, kit_upgrade_problems=upgrade_problems)
+    outcome = compute(
+        doc,
+        cfg.gates_sha256,
+        citer,
+        strength,
+        kit_upgrade_problems=upgrade_problems,
+        severity_policy=cfg.severity_policy,
+        high_risk_paths=cfg.high_risk_paths,
+    )
     recomputed_findings = [(f["id"], f["final"], f["downgrade_reason"]) for f in outcome.findings]
     stored_findings = [(f["id"], f["final"], f["downgrade_reason"]) for f in doc["findings"]]
     if (

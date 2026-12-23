@@ -354,6 +354,7 @@ def _detect_domain_signals(target_repo: Path) -> tuple[dict[str, list[str]], lis
 
 
 VALID_TIERS = ("full", "light")
+VALID_POSTURES = ("auto", "minimal", "balanced", "strict")
 
 
 def _collect_top_level_dirs(target_repo: Path) -> list[str]:
@@ -455,12 +456,25 @@ def detect_git_remote(target_repo: Path) -> bool | None:
     return bool(proc.stdout.strip())
 
 
-def starter_gates(detected: dict[str, Any]) -> dict[str, Any]:
+def starter_gates(
+    detected: dict[str, Any],
+    posture_cfg: dict[str, Any] | None = None,
+    risk_paths: list[str] | None = None,
+) -> dict[str, Any]:
     """Starter `.verifyrig/gates.json`. A repo with no remote has no base ref to diff
     against, so verdicts bind to the staged scope at commit time (never a guessed base)."""
     gates: dict[str, Any] = {"quality_gate_commands": detected["candidate_commands"]}
+    verdict_sec: dict[str, Any] = {}
     if detected.get("git_remote") is False:
-        gates["verdict"] = {"enforce_at": "commit"}
+        verdict_sec["enforce_at"] = "commit"
+    if posture_cfg is not None:
+        gates["posture"] = posture_cfg
+        preset = str(posture_cfg.get("preset", "balanced"))
+        verdict_sec["severity_policy"] = "strict" if preset == "strict" else "balanced"
+        if preset in ("balanced", "strict") and risk_paths:
+            verdict_sec["high_risk_paths"] = list(risk_paths[:5])
+    if verdict_sec:
+        gates["verdict"] = verdict_sec
     return gates
 
 
@@ -642,6 +656,9 @@ def render_onboarding_brief(
     install_plan: dict[str, list[str]],
     tier: str = "full",
     replay_execution: dict[str, str] | None = None,
+    local: bool = False,
+    posture_cfg: dict[str, Any] | None = None,
+    posture_reasons: list[str] | None = None,
 ) -> str:
     """Render `.verifyrig/onboarding-brief.md` with factual pre-scan signals and AI-driven onboarding."""
     cmds_md = (
@@ -655,7 +672,14 @@ def render_onboarding_brief(
     hubs_md = "\n".join(f"- `{h}`" for h in detected["hub_files"]) or "- *(None auto-detected)*"
     gov_md = "\n".join(f"- `{g}`" for g in detected["existing_governance"]) or "- *(None yet — create `AGENTS.md` and seed `D-001`)*"
     notes_md = "\n".join(f"- {n}" for n in detected["notes"]) if detected["notes"] else "- None"
-    gates_json_preview = json.dumps(starter_gates(detected), indent=2)
+    gates_json_preview = json.dumps(
+        starter_gates(
+            detected,
+            posture_cfg=posture_cfg,
+            risk_paths=(posture_cfg or {}).get("baseline", {}).get("risk_paths"),
+        ),
+        indent=2,
+    )
     domain_md = _render_domain_signals(detected)
     tier_config_md = _render_tier_config_section()
     run_md = _render_run_section()
@@ -701,13 +725,58 @@ def render_onboarding_brief(
             "(Windows: `py -3 .verifyrig\\scripts\\vr.py ...`)."
         )
 
+    visibility_line = (
+        "- **Visibility**: `local` (personal weapon; `.verifyrig/` excluded via `.git/info/exclude`)\n"
+        if local
+        else ""
+    )
+    if local:
+        prompt_tail = (
+            "Do NOT modify tracked repository files (including root `AGENTS.md`). "
+            "Inspect this repo factually and configure only `.verifyrig/decision-ledger.md` and `.verifyrig/gates.json` "
+            "(plus an optional `.verifyrig/threat-model.md`), then verify with "
+            "`python3 .verifyrig/scripts/vr.py gate --fast` and `python3 .verifyrig/scripts/vr.py gate --full` "
+            "(Windows: `py -3 .verifyrig\\scripts\\vr.py ...`)."
+        )
+
+    posture_md = ""
+    if posture_cfg is not None:
+        preset = posture_cfg["preset"]
+        vis = posture_cfg["visibility"]
+        sev = "strict" if preset == "strict" else "balanced"
+        enabled = ["Layer 1 gate (`vr gate`)", "Default threat model (`.verifyrig/threat-model.md`)"]
+        disabled: list[str] = []
+        if posture_cfg.get("routing_enabled"):
+            enabled.append("Routing telemetry (`vr routing`)")
+        else:
+            disabled.append("`routing: off` (skip `vr routing assign/link/report/propose`)")
+        if posture_cfg.get("post_commit_enabled"):
+            enabled.append("Opt-in `post-commit` hook")
+        else:
+            disabled.append("`post-commit: off`")
+        if preset == "minimal":
+            disabled.append("mandatory push-time Layer 2 review (use `--focus` spot reviews manually)")
+        reasons_md = "\n".join(f"  - {r}" for r in (posture_reasons or [])) or "  - explicit selection"
+        disabled_md = ", ".join(disabled) if disabled else "None"
+        posture_md = (
+            f"\n### Posture Decision (`{preset}` / `{vis}`)\n"
+            f"- **Severity Policy**: `{sev}`\n"
+            f"- **Enabled**: {', '.join(enabled)}\n"
+            f"- **Explicitly OFF (do not auto-enable)**: {disabled_md}\n"
+            f"- **Review Cadence**: every `{posture_cfg['review_after_days']}` day(s) or "
+            f"`{posture_cfg['review_after_commits']}` commit(s) (`vr posture check` / `vr posture review`)\n"
+            f"- **Selection Rationale**:\n{reasons_md}\n"
+            "- **Rule Recording**: Reflect BOTH enabled and explicitly OFF features in 1–2 lines inside "
+            "`AGENTS.md` (or `.verifyrig/decision-ledger.md` in `local` mode).\n"
+        )
+
     return f"""# verifyrig Onboarding Brief (`{detected["repo_name"]}`)
 
 > Auto-generated by `scripts/init_project.py` (harness-agnostic; works cleanly with your chosen AI coding agent without locking into any vendor CLI).
 
 ## 1. Pre-Scanned Repository Snapshot (Observed Facts)
 - **Target Path**: `{target_repo.as_posix()}`
-- **Adoption Tier**: `{tier}` (`full` | `light`)
+{visibility_line}- **Adoption Tier**: `{tier}` (`full` | `light`)
 - **Selected Harness Profile**: `{profile}` (mapped in `.verifyrig/profile.yaml`)
 - **Detected Stack(s)**: {", ".join(detected["stacks"])}
 - **Top-Level Directories**: {dirs_md}
@@ -715,6 +784,7 @@ def render_onboarding_brief(
 - **README Headings**: {headings_md}
 - **README Summary**: {readme_excerpt}
 - **Preserved Existing Assets**: {", ".join(f"`{p}`" for p in install_plan["preserved"]) or "None"}
+{posture_md}
 
 ### Candidate Layer 1 Verification Commands
 {cmds_md}
@@ -759,13 +829,37 @@ def init_project(
     dry_run: bool = False,
     tier: str = "full",
     skip_starter_gate: bool = False,
+    local: bool = False,
+    posture: str | None = None,
 ) -> dict[str, Any]:
     """Install `.verifyrig/`, inspect target repository, and write `.verifyrig/onboarding-brief.md`."""
     if tier not in VALID_TIERS:
         raise ValueError(f"Unsupported tier '{tier}'. Expected one of: {', '.join(VALID_TIERS)}")
+    if posture is not None and posture not in VALID_POSTURES:
+        raise ValueError(f"Unsupported posture '{posture}'. Expected one of: {', '.join(VALID_POSTURES)}")
 
     target_repo = target_repo.resolve()
     detected = detect_repository_profile(target_repo)
+    posture_cfg: dict[str, Any] | None = None
+    posture_reasons: list[str] = []
+    posture_scan: dict[str, Any] | None = None
+    posture_mod: Any = None
+    if posture is not None:
+        scripts_dir = str(kit_root.resolve() / "scripts")
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        from verifyrig import posture as posture_mod  # type: ignore[no-redef]
+
+        posture_scan = posture_mod.scan_repository(target_repo)
+        if posture == "auto":
+            chosen_preset, posture_reasons = posture_mod.recommend_posture(posture_scan, local=local)
+        else:
+            chosen_preset = posture
+            posture_reasons = [f"explicitly requested --posture {posture}"]
+        posture_cfg = posture_mod.build_posture_config(
+            chosen_preset, posture_scan, visibility="local" if local else "shared"
+        )
+
     install_plan = install_into_repo(
         kit_root=kit_root,
         target_repo=target_repo,
@@ -773,6 +867,7 @@ def init_project(
         skills_dir=skills_dir,
         dry_run=dry_run,
         skip_starter_gate=skip_starter_gate,
+        local=local,
     )
     replay_execution = _extract_profile_replay_execution(kit_root.resolve(), resolve_profile(profile))
     brief_text = render_onboarding_brief(
@@ -782,11 +877,15 @@ def init_project(
         install_plan,
         tier=tier,
         replay_execution=replay_execution,
+        local=local,
+        posture_cfg=posture_cfg,
+        posture_reasons=posture_reasons,
     )
 
     vr_dir = target_repo / ".verifyrig"
     brief_path = vr_dir / "onboarding-brief.md"
     gates_path = vr_dir / "gates.json"
+    tm_path = vr_dir / "threat-model.md"
     written_files: list[str] = []
 
     if not dry_run:
@@ -797,14 +896,36 @@ def init_project(
             if gates_path.exists():
                 install_plan["preserved"].append(gates_path.relative_to(target_repo).as_posix())
             else:
-                gates_payload = json.dumps(starter_gates(detected), indent=2) + "\n"
+                gates_payload = json.dumps(
+                    starter_gates(
+                        detected,
+                        posture_cfg=posture_cfg,
+                        risk_paths=(posture_scan or {}).get("risk_paths"),
+                    ),
+                    indent=2,
+                ) + "\n"
                 gates_path.write_text(gates_payload, encoding="utf-8")
                 written_files.append(gates_path.relative_to(target_repo).as_posix())
+        if posture_cfg is not None and posture_mod is not None:
+            if tm_path.exists():
+                install_plan["preserved"].append(tm_path.relative_to(target_repo).as_posix())
+            else:
+                tm_text = posture_mod.render_starter_threat_model(
+                    posture_cfg["preset"],
+                    posture_cfg["visibility"],
+                    (posture_scan or {}).get("risk_paths", []),
+                )
+                with open(str(tm_path), "w", encoding="utf-8", newline="\n") as fh:
+                    fh.write(tm_text)
+                written_files.append(tm_path.relative_to(target_repo).as_posix())
 
     return {
         "install_plan": install_plan,
         "detected": detected,
         "tier": tier,
+        "local": local,
+        "posture": posture_cfg,
+        "posture_reasons": posture_reasons,
         "replay_execution": replay_execution,
         "written_files": written_files,
         "brief_markdown": brief_text,
@@ -842,6 +963,17 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Skip creating starter .verifyrig/quality_gate.py",
     )
+    parser.add_argument(
+        "--local",
+        action="store_true",
+        help="Personal/stealth mode: exclude .verifyrig/ via .git/info/exclude and keep all generated files inside .verifyrig/",
+    )
+    parser.add_argument(
+        "--posture",
+        choices=VALID_POSTURES,
+        default=None,
+        help="Select or auto-detect repository posture ('auto', 'minimal', 'balanced', 'strict')",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Inspect and print plan without writing files")
     args = parser.parse_args(argv)
 
@@ -854,10 +986,13 @@ def main(argv: list[str] | None = None) -> int:
         dry_run=args.dry_run,
         tier=args.tier,
         skip_starter_gate=args.skip_starter_gate,
+        local=args.local,
+        posture=args.posture,
     )
     mode = "DRY-RUN" if args.dry_run else "INITIALIZED"
     det = result["detected"]
-    print(f"[verifyrig:{mode}] profile={args.profile} tier={args.tier} target={args.target.resolve()}")
+    vis = "local" if args.local else "shared"
+    print(f"[verifyrig:{mode}] profile={args.profile} tier={args.tier} visibility={vis} target={args.target.resolve()}")
     print(f"  Detected stacks:     {', '.join(det['stacks'])}")
     print(f"  Top-level dirs:      {det['top_level_dirs']}")
     print(f"  README title:        {det['readme_title'] or '(none)'}")
