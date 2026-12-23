@@ -1140,6 +1140,7 @@ def run(
     tier: Optional[str] = None,
     threat_model: Optional[str] = None,
     cost: Optional[Dict[str, Any]] = None,
+    no_threat_model: bool = False,
 ) -> int:
     """`vr review --runner`: launch the verifier, extract, compute and write the verdict."""
     try:
@@ -1195,7 +1196,7 @@ def run(
         slug_effort = bool(rcfg.effort_from_slug and rec_model and profiles.split_effort_suffix(rec_model)[1] is not None)
         rec_effort = launch_effort if spec and ("effort" in used or slug_effort) else None
         rec_tier = launch_tier if rec_model else None
-        tm_text, tm_sha = review.read_threat_model(cwd, threat_model)
+        tm_text, tm_sha = review.read_threat_model(cwd, threat_model, repo_root=root, no_threat_model=no_threat_model)
         commit = binding.head if binding.scope == "range" else binding.base_sha
         if not commit:
             raise verdict.ConfigError(
@@ -1237,6 +1238,11 @@ def run(
             before = tree_snapshot(root)
             if r4_note:
                 print(r4_note)
+            if tm_sha is not None:
+                print(
+                    f"vr review --runner: threat model {threat_model or review.DEFAULT_THREAT_MODEL.as_posix()} "
+                    f"(sha256 {tm_sha[:12]})"
+                )
             print(f"vr review --runner: launching {rcfg.tool} ({rcfg.extract}) in a disposable "
                   f"{isolation_kind(rcfg.isolation)}, tier {launch_tier}")
             result = launch(

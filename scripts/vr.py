@@ -101,7 +101,18 @@ def _build_parser() -> argparse.ArgumentParser:
     mode = p_review.add_mutually_exclusive_group(required=True)
     mode.add_argument("--prepare", action="store_true", help="write .verifyrig/run/<patch-id>/brief.md")
     mode.add_argument("--runner", action="store_true", help="run gates.json verdict.runner in a disposable worktree (or clone), then record")
-    p_review.add_argument("--threat-model", default=None, metavar="FILE", help="bind a threat model (sha256 in the verdict)")
+    tm_group = p_review.add_mutually_exclusive_group()
+    tm_group.add_argument(
+        "--threat-model",
+        default=None,
+        metavar="FILE",
+        help="bind a threat model (default: .verifyrig/threat-model.md when present; sha256 in the verdict)",
+    )
+    tm_group.add_argument(
+        "--no-threat-model",
+        action="store_true",
+        help="do not bind the default .verifyrig/threat-model.md",
+    )
     p_review.add_argument("--tier", default=None, choices=("light", "standard", "high"), help="--runner: verifier tier (default: required)")
     _add_author(p_review, required=False)
     _add_cost(p_review)
@@ -387,12 +398,13 @@ def main(argv: Optional[List[str]] = None) -> int:
             from verifyrig import runner
 
             return runner.run(Path.cwd(), _author(args), staged=args.staged, base=args.base, tier=args.tier,
-                              threat_model=args.threat_model, cost=_cost(args))
+                              threat_model=args.threat_model, cost=_cost(args), no_threat_model=args.no_threat_model)
         if args.tier:
             _build_parser().error("--tier applies to --runner only")
         from verifyrig import review
 
-        return review.prepare(Path.cwd(), staged=args.staged, base=args.base, threat_model=args.threat_model)
+        return review.prepare(Path.cwd(), staged=args.staged, base=args.base, threat_model=args.threat_model,
+                              no_threat_model=args.no_threat_model)
     if args.command == "version":
         from verifyrig import KIT_VERSION, kit_manifest
 

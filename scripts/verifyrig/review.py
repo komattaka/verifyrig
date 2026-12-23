@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from . import findings, jsonschema_lite, patchid, verdict
 
 BRIEF_SCHEMA = "verifyrig/brief@1"
+DEFAULT_THREAT_MODEL = Path(".verifyrig") / "threat-model.md"
 
 
 def _display(path: Path, root: Path) -> str:
@@ -28,18 +29,40 @@ def _display(path: Path, root: Path) -> str:
         return path.resolve().as_posix()
 
 
-def read_threat_model(cwd: Path, threat_model: Optional[str]) -> Tuple[Optional[str], Optional[str]]:
-    """(text, sha256) of the threat model file, or (None, None) when none is bound."""
-    if threat_model is None:
+def read_threat_model(
+    cwd: Path,
+    threat_model: Optional[str],
+    *,
+    repo_root: Optional[Path] = None,
+    no_threat_model: bool = False,
+) -> Tuple[Optional[str], Optional[str]]:
+    """(text, sha256) of the bound threat model, or (None, None) when none is bound."""
+    if threat_model is not None and no_threat_model:
+        raise verdict.ConfigError("--threat-model and --no-threat-model are mutually exclusive")
+    if no_threat_model:
         return None, None
-    tm_path = Path(threat_model)
-    if not tm_path.is_absolute():
-        tm_path = Path(cwd) / tm_path
+    if threat_model is not None:
+        if not threat_model.strip():
+            raise verdict.ConfigError("threat model path must not be empty")
+        tm_path = Path(threat_model)
+        if not tm_path.is_absolute():
+            tm_path = Path(cwd) / tm_path
+        label = threat_model
+    elif repo_root is not None:
+        tm_path = Path(repo_root) / DEFAULT_THREAT_MODEL
+        if not tm_path.exists() and not tm_path.is_symlink():
+            return None, None
+        label = DEFAULT_THREAT_MODEL.as_posix()
+    else:
+        return None, None
     try:
         raw = tm_path.read_bytes()
     except OSError as exc:
-        raise verdict.ConfigError(f"cannot read threat model {threat_model}: {exc.strerror or exc}") from exc
-    return raw.decode("utf-8", "replace").strip(), hashlib.sha256(raw).hexdigest()
+        raise verdict.ConfigError(f"cannot read threat model {label}: {exc.strerror or exc}") from exc
+    text = raw.decode("utf-8", "replace").strip()
+    if not text:
+        raise verdict.ConfigError(f"threat model {label} is empty")
+    return text, hashlib.sha256(raw).hexdigest()
 
 
 def scope_arg(binding: patchid.Binding) -> str:
@@ -135,7 +158,13 @@ def brief_meta(
     return meta
 
 
-def prepare(cwd: Path, staged: bool = False, base: Optional[str] = None, threat_model: Optional[str] = None) -> int:
+def prepare(
+    cwd: Path,
+    staged: bool = False,
+    base: Optional[str] = None,
+    threat_model: Optional[str] = None,
+    no_threat_model: bool = False,
+) -> int:
     try:
         root = patchid.repo_toplevel(cwd)
         binding, _ = patchid.compute(root, staged=staged, base=base)
@@ -145,7 +174,7 @@ def prepare(cwd: Path, staged: bool = False, base: Optional[str] = None, threat_
         _review_paths, exempt_paths, _dec_id, _ = verdict.effective_review_paths(root, binding, stats.paths)
         eff_stats = verdict.diff_stats(root, binding, exclude_paths=exempt_paths) if exempt_paths else stats
         tier, tier_reasons = verdict.required_tier(eff_stats, cfg)
-        tm_text, tm_sha = read_threat_model(cwd, threat_model)
+        tm_text, tm_sha = read_threat_model(cwd, threat_model, repo_root=root, no_threat_model=no_threat_model)
     except (patchid.PatchIdError, verdict.ConfigError, jsonschema_lite.SchemaError) as exc:
         sys.stderr.write(f"vr review: config error: {getattr(exc, 'message', exc)}\n")
         hint = getattr(exc, "hint", "")
@@ -174,4 +203,6 @@ def prepare(cwd: Path, staged: bool = False, base: Optional[str] = None, threat_
     print(f"brief: {brief_md.relative_to(root).as_posix()}")
     print(f"patch-id: {binding.patch_id}")
     print(f"required tier: {tier}")
+    if tm_sha is not None:
+        print(f"threat model: {threat_model or DEFAULT_THREAT_MODEL.as_posix()} (sha256 {tm_sha[:12]})")
     return verdict.EXIT_PASS
