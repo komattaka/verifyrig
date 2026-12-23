@@ -186,6 +186,15 @@ def _build_parser() -> argparse.ArgumentParser:
     p_ver = sub.add_parser("version", help="print the installed verifyrig version and manifest digests")
     p_ver.add_argument("--json", action="store_true")
 
+    p_pos = sub.add_parser("posture", help="repository posture selection and drift review: check|review (design v0.10)")
+    psub = p_pos.add_subparsers(dest="posture_command", metavar="<check|review>", parser_class=_Parser)
+    psub.required = True
+    p_pc = psub.add_parser("check", help="check repository drift against gates.json posture baseline")
+    p_pc.add_argument("--json", action="store_true")
+    p_pr = psub.add_parser("review", help="record a posture review and refresh baseline (optionally switching preset)")
+    p_pr.add_argument("--preset", choices=("minimal", "balanced", "strict"), default=None)
+    p_pr.add_argument("--json", action="store_true")
+
     p_rt = sub.add_parser("routing", help="measured-routing telemetry: assign|link|escape|check|report|propose (design v0.7)")
     rsub = p_rt.add_subparsers(dest="routing_command", metavar="<assign|link|escape|check|report|propose>", parser_class=_Parser)
     rsub.required = True
@@ -431,6 +440,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             if core_sha:
                 print(f"core_tree_sha256: {core_sha}")
         return 0
+    if args.command == "posture":
+        from verifyrig import posture
+
+        return posture.run(Path.cwd(), args)
     if args.command == "routing":
         from verifyrig import routing
 

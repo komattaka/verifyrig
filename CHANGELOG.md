@@ -3,6 +3,20 @@
 All notable changes to **verifyrig** are documented in this file.
 The project adopts [Semantic Versioning](https://semver.org/) starting at `0.8.0`.
 
+## [0.10.0] - 2026-12-23
+
+### Added
+- **Default threat model auto-binding (`scripts/verifyrig/review.py`, `scripts/verifyrig/runner.py`, `scripts/vr.py`)**: Automatically binds `.verifyrig/threat-model.md` when present (`--threat-model FILE` overrides; `--no-threat-model` opts out explicitly; empty/unreadable/broken-symlink files fail closed with exit 3).
+- **Local-only / personal stealth mode (`templates/install_into_repo.py`, `scripts/init_project.py`, `scripts/verifyrig/gates.py`, `scripts/verifyrig/runner.py`)**: Added `--local` to register `.verifyrig/` in common `.git/info/exclude` (linked-worktree aware), seed `.verifyrig/decision-ledger.md` without modifying tracked repository files, stage non-runtime `.verifyrig/` files into isolated clones/worktrees, and protect excluded local harness config/scripts via `tree_snapshot()` (`_harness_digest()`).
+- **Severity policy & `--focus` spot reviews (`schemas/findings.schema.json`, `schemas/verdict.schema.json`, `scripts/verifyrig/findings.py`, `scripts/verifyrig/verdict.py`, `scripts/verifyrig/review.py`, `scripts/verifyrig/runner.py`, `templates/verifier-brief.md`)**:
+  - Added optional `severity` (`blocking` | `advisory`; omitted defaults to `blocking`) and `verdict.severity_policy` (`strict` default | `balanced`). Under `balanced`, `hygiene_security` and `high_risk_paths` `test_integrity` findings are forced to `blocking`.
+  - Added repeatable `vr review --prepare|--runner --focus <glob>` spot reviews writing `.verifyrig/run/<patch-id>/spot-<sid>.json` (`formal_verdict: false`) without touching formal verdicts or telemetry.
+  - Trimmed `templates/verifier-brief.md` to 665 words while adding `severity` guidance (`< 720` budget preserved).
+- **Automatic `Visibility × Posture` selection & drift review (`scripts/verifyrig/posture.py`, `scripts/init_project.py`, `scripts/verifyrig/status.py`, `scripts/vr.py`, `docs/design/v0.10-posture-and-stealth.md`)**:
+  - Added `init_project.py --posture auto|minimal|balanced|strict`, seeding `gates.json["posture"]`, `verdict.severity_policy`, starter `high_risk_paths`, and `.verifyrig/threat-model.md`, and documenting both enabled and explicitly OFF features.
+  - Added `vr posture check [--json]`, `vr posture review [--preset ...] [--json]`, and non-blocking drift reminders in `vr status` covering `scale_growth`, `new_risk_paths`, `cadence_due`, and `over_cost`.
+- **Verdict core compatibility**: Added `(0, 10)` to `verdict.SUPPORTED_KIT` and bumped `KIT_VERSION` to `"0.10.0"`.
+
 ## [0.9.1] - 2026-12-22
 
 ### Added

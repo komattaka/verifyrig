@@ -16,7 +16,7 @@ import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from . import jsonschema_lite, ladder, patchid, verdict
+from . import jsonschema_lite, ladder, patchid, posture, verdict
 
 VR = "python3 .verifyrig/scripts/vr.py"
 
@@ -55,11 +55,28 @@ def _add_ladder(state: Dict[str, Any], root: Path, binding: patchid.Binding) -> 
     )
 
 
+def _add_posture(state: Dict[str, Any], root: Path) -> None:
+    try:
+        drift = posture.check_drift(root)
+    except Exception as exc:  # noqa: BLE001 - a reminder never crashes
+        state["problems"].append(f"posture check unavailable: {exc.__class__.__name__}: {exc}")
+        return
+    if not drift.get("configured"):
+        return
+    p = drift["posture"] or {}
+    state["posture"] = {
+        "preset": p.get("preset"),
+        "visibility": p.get("visibility"),
+        "needs_review": bool(drift.get("needs_review")),
+        "triggers": list(drift.get("triggers") or []),
+    }
+
+
 def derive(cwd: Path, staged: bool = False, base: Optional[str] = None, range_scope: bool = False) -> Dict[str, Any]:
     state: Dict[str, Any] = {
         "state": "unknown", "patch_id": None, "scope": None, "verdict": None,
         "attested_by": None, "round": None, "failed_rounds": None, "repeated_root_causes": [],
-        "failed_verdicts": [], "ladder": None, "problems": [], "next": [],
+        "failed_verdicts": [], "ladder": None, "posture": None, "problems": [], "next": [],
     }
     try:
         root = patchid.repo_toplevel(cwd)
@@ -71,6 +88,7 @@ def derive(cwd: Path, staged: bool = False, base: Optional[str] = None, range_sc
     scope = ["--staged"] if binding.scope == "staged" else ["--base", binding.base_ref]
     state.update({"patch_id": binding.patch_id, "scope": binding.scope})
     _add_ladder(state, root, binding)
+    _add_posture(state, root)
     if binding.patch_id == patchid.EMPTY:
         state["state"] = "empty"
         return state
@@ -149,6 +167,10 @@ def run(
                 ]
                 extra = f" (+{len(state['failed_verdicts']) - 5} more)" if len(state["failed_verdicts"]) > 5 else ""
                 print(f"  failed verdict(s): {', '.join(items)}{extra}")
+        pstate = state.get("posture")
+        if isinstance(pstate, dict) and pstate.get("needs_review"):
+            kinds = ", ".join(t.get("kind", "?") for t in pstate.get("triggers", []))
+            print(f"  posture review due: {kinds} (run `vr posture check` / `vr posture review`)")
         for n in state["next"]:
             print(f"  next: {n}")
     return 0
