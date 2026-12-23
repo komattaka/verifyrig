@@ -152,6 +152,22 @@ class LocalModeInstallerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             install_into_repo(KIT_ROOT, plain, profile="generic", local=True)
 
+        cli = subprocess.run(
+            [
+                sys.executable,
+                str(KIT_ROOT / "templates" / "install_into_repo.py"),
+                "--target", str(self.repo),
+                "--local",
+                "--skills-dir", ".agents/skills",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(cli.returncode, 3, cli.stdout + cli.stderr)
+        self.assertIn("install_into_repo: error:", cli.stderr)
+        self.assertNotIn("Traceback", cli.stderr)
+
     def test_install_local_warns_without_deleting_tracked_verifyrig(self) -> None:
         (self.repo / ".verifyrig").mkdir()
         tracked = self.repo / ".verifyrig" / "profile.yaml"

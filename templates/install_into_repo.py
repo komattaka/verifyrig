@@ -555,18 +555,22 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     kit_root = Path(__file__).resolve().parent.parent
-    result = install_into_repo(
-        kit_root=kit_root,
-        target_repo=args.target.resolve(),
-        profile=args.profile,
-        skills_dir=args.skills_dir,
-        dry_run=args.dry_run,
-        skip_starter_gate=args.skip_starter_gate,
-        preserve_profile=args.preserve_profile,
-        with_bench=args.with_bench,
-        with_sync=args.with_sync,
-        local=args.local,
-    )
+    try:
+        result = install_into_repo(
+            kit_root=kit_root,
+            target_repo=args.target.resolve(),
+            profile=args.profile,
+            skills_dir=args.skills_dir,
+            dry_run=args.dry_run,
+            skip_starter_gate=args.skip_starter_gate,
+            preserve_profile=args.preserve_profile,
+            with_bench=args.with_bench,
+            with_sync=args.with_sync,
+            local=args.local,
+        )
+    except (ValueError, FileNotFoundError) as exc:
+        sys.stderr.write(f"install_into_repo: error: {exc}\n")
+        return 3
     mode = "DRY-RUN" if args.dry_run else "INSTALLED"
     print(f"[verifyrig:{mode}] profile={args.profile} target={args.target.resolve()}")
     print(f"  Copied/updated generic files: {len(result['copied'])}")

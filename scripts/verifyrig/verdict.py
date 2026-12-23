@@ -622,8 +622,11 @@ def effective_severity(item: Dict[str, Any], high_risk_paths: Sequence[str] = ()
     if category == "hygiene_security":
         return "blocking", "hygiene_security cannot be advisory (forced blocking)"
     norm_path = findings.normalize_path(item.get("path"))
-    if category == "test_integrity" and norm_path and any(_glob_hit(norm_path, pat) for pat in high_risk_paths):
-        return "blocking", "test_integrity on high_risk_paths cannot be advisory (forced blocking)"
+    if category == "test_integrity":
+        if not norm_path:
+            return "blocking", "test_integrity without a path cannot be advisory (forced blocking)"
+        if any(_glob_hit(norm_path, pat) for pat in high_risk_paths):
+            return "blocking", "test_integrity on high_risk_paths cannot be advisory (forced blocking)"
     return "advisory", None
 
 

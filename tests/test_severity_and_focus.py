@@ -158,6 +158,11 @@ class SeverityPolicyTests(RepoCase):
         ti_normal = _finding(id="F3", status="CONFIRMED", category="test_integrity", severity="advisory", path="src/rate.py", line=2)
         self.assertEqual(verdict.effective_severity(ti_normal, ["src/auth.py"]), ("advisory", None))
 
+        ti_no_path = _finding(id="F4", status="CONFIRMED", category="test_integrity", severity="advisory", path=None, line=None)
+        eff_np, note_np = verdict.effective_severity(ti_no_path, [])
+        self.assertEqual(eff_np, "blocking")
+        self.assertIn("without a path", note_np or "")
+
         doc = _doc(findings=[sec])
         out = verdict.compute(
             doc, doc["layer1"]["gates_sha256"], lambda _p, _l: None,

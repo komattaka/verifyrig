@@ -211,6 +211,21 @@ class PostureDriftAndCliTests(unittest.TestCase):
         self.assertEqual(payload["kit_version"], "0.10.0")
         self.assertIsNotNone(payload["kit_tree_sha256"])
 
+    def test_posture_cli_notes_inactive_features_and_uncovered_risk_paths(self) -> None:
+        (self.repo / "src" / "billing").mkdir(exist_ok=True)
+        (self.repo / "src" / "billing" / "stripe.py").write_text("pay = 1\n", encoding="utf-8")
+        rev = _vr(self.repo, "posture", "review", "--preset", "strict")
+        self.assertEqual(rev.returncode, 0, rev.stdout + rev.stderr)
+        self.assertIn("risk path(s) not in verdict.high_risk_paths", rev.stdout)
+        self.assertIn("src/billing/stripe.py", rev.stdout)
+
+        chk = _vr(self.repo, "posture", "check")
+        self.assertEqual(chk.returncode, 0, chk.stdout + chk.stderr)
+        self.assertIn("features (configured): routing=on, post-commit=on", chk.stdout)
+        self.assertIn("not yet active locally:", chk.stdout)
+        self.assertIn("routing (no routing.jsonl yet)", chk.stdout)
+        self.assertIn("post-commit (install via vr hooks install --post-commit)", chk.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

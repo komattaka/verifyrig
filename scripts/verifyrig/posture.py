@@ -484,9 +484,23 @@ def run(cwd: Path, args: argparse.Namespace) -> int:
             status_word = "review due" if report["needs_review"] else "ok"
             print(f"posture: {p['preset']} ({p['visibility']}) — {status_word}")
             print(
-                f"  features: routing={'on' if p['routing_enabled'] else 'off'}, "
+                f"  features (configured): routing={'on' if p['routing_enabled'] else 'off'}, "
                 f"post-commit={'on' if p['post_commit_enabled'] else 'off'}"
             )
+            inactive: List[str] = []
+            if p["routing_enabled"] and not (root / patchid.TELEMETRY_STORE).is_file():
+                inactive.append("routing (no routing.jsonl yet)")
+            if p["post_commit_enabled"]:
+                try:
+                    from . import hooks
+
+                    pc_installed = hooks.is_post_commit_shim(hooks.hooks_dir(root) / "post-commit")
+                except Exception:  # noqa: BLE001 - informational hint only
+                    pc_installed = False
+                if not pc_installed:
+                    inactive.append("post-commit (install via vr hooks install --post-commit)")
+            if inactive:
+                print(f"  note: configured feature(s) not yet active locally: {', '.join(inactive)}")
             for trig in report["triggers"]:
                 print(f"  - [{trig['kind']} / {trig['direction']}] {trig['detail']}")
             return 0
@@ -507,4 +521,17 @@ def run(cwd: Path, args: argparse.Namespace) -> int:
             f"(baseline: {updated['baseline']['source_files']} source files, "
             f"{updated['baseline']['commit_count']} commits)"
         )
+        try:
+            data = _read_gates_json(root)
+            vsec = data.get("verdict") if isinstance(data.get("verdict"), dict) else {}
+            hrp = [x for x in (vsec.get("high_risk_paths") or []) if isinstance(x, str)]
+            uncovered = [
+                rp for rp in updated["baseline"]["risk_paths"]
+                if not any(patchid.glob_match(rp, pat) for pat in hrp)
+            ]
+            if uncovered:
+                shown = ", ".join(uncovered[:5]) + (" ..." if len(uncovered) > 5 else "")
+                print(f"  note: risk path(s) not in verdict.high_risk_paths (review manually): {shown}")
+        except verdict.ConfigError:
+            pass
     return 0

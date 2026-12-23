@@ -191,6 +191,25 @@ class DefaultThreatModelPrepareTests(RepoCase):
                 review.read_threat_model(self.repo, None, repo_root=self.repo)
         self.assertIn("cannot read threat model", ctx.exception.message)
 
+    def test_utf8_bom_threat_model_strips_bom_and_keeps_raw_sha256(self) -> None:
+        raw = b"\xef\xbb\xbf# Threat Model\n- Defended: invariants\n"
+        self.write(".verifyrig/threat-model.md", raw)
+        expected_sha = hashlib.sha256(raw).hexdigest()
+        proc = self.vr("review", "--prepare", "--base", "main")
+        self.assertEqual(proc.returncode, 0, self.out_text(proc))
+        patch = self.patch_id()
+        brief_bytes = (self.repo / ".verifyrig" / "run" / patch / "brief.md").read_bytes()
+        self.assertNotIn(b"\xef\xbb\xbf", brief_bytes)
+        self.assertIn(b"\n# Threat Model\n", brief_bytes)
+        brief_meta = json.loads((self.repo / ".verifyrig" / "run" / patch / "brief.json").read_text(encoding="utf-8"))
+        self.assertEqual(brief_meta["threat_model_sha256"], expected_sha)
+
+        # BOM-only file is empty -> fail-closed exit 3
+        self.write(".verifyrig/threat-model.md", b"\xef\xbb\xbf   \n")
+        proc_empty = self.vr("review", "--prepare", "--base", "main")
+        self.assertEqual(proc_empty.returncode, 3, self.out_text(proc_empty))
+        self.assertIn("empty", proc_empty.stderr.decode("utf-8", "replace"))
+
 
 class DefaultThreatModelRunnerTests(RunnerRepoCase):
     def setUp(self) -> None:

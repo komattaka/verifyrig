@@ -59,7 +59,7 @@ def read_threat_model(
         raw = tm_path.read_bytes()
     except OSError as exc:
         raise verdict.ConfigError(f"cannot read threat model {label}: {exc.strerror or exc}") from exc
-    text = raw.decode("utf-8", "replace").strip()
+    text = raw.decode("utf-8-sig", "replace").strip()
     if not text:
         raise verdict.ConfigError(f"threat model {label} is empty")
     return text, hashlib.sha256(raw).hexdigest()
