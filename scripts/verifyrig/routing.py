@@ -188,8 +188,11 @@ def existing_line(records: List[Dict[str, Any]], rec: Dict[str, Any]) -> Optiona
                     f"--task-class {rec['task_class']} would be silently ignored (use another brief, or the recorded task_class)"
                 )
             return r
-        if kind == "merge" and r["patch_id"] == rec["patch_id"]:
-            return r
+        if kind == "merge":
+            if r["patch_id"] == rec["patch_id"]:
+                return r
+            if rec.get("change_id") is not None and r.get("change_id") == rec["change_id"]:
+                return r
         if kind == "escape" and (r["change_id"], r["source"], r["ref"]) == (rec["change_id"], rec["source"], rec["ref"]):
             return r
     return None
@@ -240,15 +243,15 @@ def change_id_for(brief: str, base_sha: Optional[str]) -> str:
 
 
 _SCOPE_HEADING = re.compile(
-    r"^#{1,6}[ \t]+(?:\*{1,2}|_{1,2}|`)?(?:write[ \t]+)?scope(?:\*{1,2}|_{1,2}|`)?[ \t]*:?(?:\*{1,2}|_{1,2}|`)?[ \t]*$",
+    r"^#{1,6}[ \t]+(?:(?P<w>\*{1,2}|_{1,2}|`)(?:write[ \t]+)?scope(?::?(?P=w)|(?P=w):?)|(?:write[ \t]+)?scope:?)[ \t]*$",
     re.IGNORECASE,
 )
 _SCOPE_LABEL = re.compile(
-    r"^([ \t]*(?:[-*+]|\d+\.|#{1,6})?[ \t]*)(?:\*{1,2}|_{1,2}|`)?(?:write[ \t]+)?scope(?:\*{1,2}|_{1,2}|`)?[ \t]*:(?:\*{1,2}|_{1,2}|`)?[ \t]*(.*)$",
+    r"^(?P<prefix>[ \t]*(?:(?:[-*+]|\d+\.|#{1,6})[ \t]+)?)(?:(?P<w>\*{1,2}|_{1,2}|`)(?:write[ \t]+)?scope(?:(?P=w)[ \t]*:|:[ \t]*(?P=w))|(?:write[ \t]+)?scope[ \t]*:)[ \t]*(?P<rest>.*)$",
     re.IGNORECASE,
 )
 _FIELD_LABEL = re.compile(
-    r"^[ \t]*(?:[-*+]|\d+\.)?[ \t]*(?:\*{1,2}|_{1,2}|`)?[A-Za-z][A-Za-z0-9_ -]{0,40}(?:\*{1,2}|_{1,2}|`)?[ \t]*:",
+    r"^[ \t]*(?:(?:[-*+]|\d+\.)[ \t]+)?(?:(?P<w>\*{1,2}|_{1,2}|`)(?P<name1>[A-Za-z][A-Za-z0-9_ -]{0,40})(?:(?P=w)[ \t]*:|:[ \t]*(?P=w))|(?P<name2>[A-Za-z][A-Za-z0-9_ -]{0,40})[ \t]*:)(?P<rest>.*)$",
 )
 _BULLET_LINE = re.compile(r"^[ \t]*(?:[-*+]|\d+\.)[ \t]+")
 _CLASS_LINE = re.compile(r"^\W*task[_ ]class\W*:\s*([A-Za-z]+)", re.IGNORECASE | re.MULTILINE)
@@ -261,11 +264,27 @@ def _indent_width(line: str) -> int:
     return len(expanded) - len(expanded.lstrip(" "))
 
 
-def _skip_non_scope_field(lines: Sequence[str], idx: int) -> int:
+def _is_non_scope_field(line: str, root: Optional[Path] = None) -> bool:
+    """True when ``line`` starts a non-scope label (never an existing backticked repo-root path bullet)."""
+    if _SCOPE_LABEL.match(line):
+        return False
+    m = _FIELD_LABEL.match(line)
+    if m is None:
+        return False
+    if m.group("w") == "`" and root is not None:
+        name = m.group("name1") or ""
+        if name and (Path(root) / name).exists():
+            return False
+    return True
+
+
+def _skip_non_scope_field(lines: Sequence[str], idx: int, root: Optional[Path] = None) -> int:
     """Advance past a non-scope field line (e.g. ``Out of scope:`` / ``Frozen Contracts:``) and its continuation."""
-    header_is_bullet = bool(_BULLET_LINE.match(lines[idx]))
-    base_indent = _indent_width(lines[idx])
-    after_colon = lines[idx].split(":", 1)[1].strip(" \t*_`") if ":" in lines[idx] else ""
+    header = lines[idx]
+    header_is_bullet = bool(_BULLET_LINE.match(header))
+    base_indent = _indent_width(header)
+    m = _FIELD_LABEL.match(header)
+    after_colon = m.group("rest").strip() if m is not None else ""
     i = idx + 1
     seen_item = False
     while i < len(lines):
@@ -283,18 +302,20 @@ def _skip_non_scope_field(lines: Sequence[str], idx: int) -> int:
                         not re.match(r"^#{1,6}[ \t]+", jns)
                         and not re.match(r"^-{3,}[ \t]*$", jns)
                         and not _SCOPE_LABEL.match(jline)
-                        and not _FIELD_LABEL.match(jline)
+                        and not _is_non_scope_field(jline, root=root)
                     ):
                         i = j
                         continue
             break
         if re.match(r"^#{1,6}[ \t]+", ns) or re.match(r"^-{3,}[ \t]*$", ns):
             break
+        if _SCOPE_LABEL.match(nxt) or _is_non_scope_field(nxt, root=root):
+            break
         if _indent_width(nxt) > base_indent:
             i += 1
             seen_item = True
             continue
-        if not header_is_bullet and not after_colon and _BULLET_LINE.match(nxt) and not _FIELD_LABEL.match(nxt):
+        if not header_is_bullet and not after_colon:
             i += 1
             seen_item = True
             continue
@@ -302,7 +323,7 @@ def _skip_non_scope_field(lines: Sequence[str], idx: int) -> int:
     return i
 
 
-def _scope_chunks(brief: str) -> List[str]:
+def _scope_chunks(brief: str, root: Optional[Path] = None) -> List[str]:
     """Extract inline, multi-line bullet, and heading ``Scope`` / ``Write Scope`` sections.
 
     Excludes unrelated headings/fields such as ``Out of scope:``, ``Frozen Contracts:``, or ``Scope freeze:``.
@@ -323,13 +344,13 @@ def _scope_chunks(brief: str) -> List[str]:
                     break
                 m_lbl = _SCOPE_LABEL.match(nxt)
                 if m_lbl:
-                    inline = m_lbl.group(2).strip()
+                    inline = m_lbl.group("rest").strip()
                     if inline:
                         body.append(inline)
                     i += 1
                     continue
-                if _FIELD_LABEL.match(nxt):
-                    i = _skip_non_scope_field(lines, i)
+                if _is_non_scope_field(nxt, root=root):
+                    i = _skip_non_scope_field(lines, i, root=root)
                     continue
                 if ns:
                     body.append(nxt)
@@ -341,7 +362,7 @@ def _scope_chunks(brief: str) -> List[str]:
         if match:
             header_is_bullet = bool(_BULLET_LINE.match(line))
             base_indent = _indent_width(line)
-            inline = match.group(2).strip()
+            inline = match.group("rest").strip()
             body = [inline] if inline else []
             seen_item = bool(inline)
             i += 1
@@ -356,7 +377,7 @@ def _scope_chunks(brief: str) -> List[str]:
                         if j < len(lines):
                             jline = lines[j]
                             if (
-                                (_BULLET_LINE.match(jline) and not _FIELD_LABEL.match(jline))
+                                (_BULLET_LINE.match(jline) and not _is_non_scope_field(jline, root=root))
                                 or _indent_width(jline) > base_indent
                             ):
                                 i = j
@@ -366,14 +387,14 @@ def _scope_chunks(brief: str) -> List[str]:
                     break
                 nxt_indent = _indent_width(nxt)
                 if nxt_indent > base_indent:
-                    if _FIELD_LABEL.match(nxt) and not _SCOPE_LABEL.match(nxt):
-                        i = _skip_non_scope_field(lines, i)
+                    if _is_non_scope_field(nxt, root=root):
+                        i = _skip_non_scope_field(lines, i, root=root)
                         continue
                     body.append(nxt)
                     seen_item = True
                     i += 1
                     continue
-                if not header_is_bullet and not inline and _BULLET_LINE.match(nxt) and not _FIELD_LABEL.match(nxt):
+                if not header_is_bullet and not inline and _BULLET_LINE.match(nxt) and not _is_non_scope_field(nxt, root=root):
                     body.append(nxt)
                     seen_item = True
                     i += 1
@@ -405,7 +426,7 @@ def _scope_top(raw: str, root: Optional[Path] = None, *, allow_bare: bool = Fals
 
 def brief_area(brief: str, root: Optional[Path] = None) -> List[str]:
     """Top-level paths of the declared scope lease (``Scope`` / ``Write Scope``), else ``['unknown']``."""
-    chunks = _scope_chunks(brief)
+    chunks = _scope_chunks(brief, root=root)
     if not chunks:
         return ["unknown"]
     text = "\n".join(chunks)
@@ -992,6 +1013,8 @@ def link_merges(
             ),
         )
         if not created:  # another `vr routing link` got there first
+            if cid:
+                seen_merged_cids.add(cid)
             continue
         linked += 1
         if cid:

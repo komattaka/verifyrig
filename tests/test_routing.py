@@ -860,6 +860,57 @@ class ActiveLifecycleAndErgonomicsTests(RoutingCase):
             ),
             ["src", "tests"],
         )
+        # Round 6 regressions: non-bullet Out of scope/Frozen Contracts, root-path bullets with ': desc', Scope:`path`.
+        self.assertEqual(
+            routing.brief_area(
+                "## Write Scope\n"
+                "- `src/app.py`\n"
+                "Out of scope:\n"
+                "`vendor/lib.py`\n"
+            ),
+            ["src"],
+        )
+        self.assertEqual(
+            routing.brief_area(
+                "## Write Scope\n"
+                "- `src/app.py`\n\n"
+                "**Out of scope**:\n\n"
+                "`vendor/lib.py`\n"
+            ),
+            ["src"],
+        )
+        self.assertEqual(
+            routing.brief_area(
+                "## Write Scope\n"
+                "- `src/app.py`\n"
+                "Frozen Contracts:\n"
+                "`docs/api.md`\n"
+            ),
+            ["src"],
+        )
+        (self.repo / "tests").mkdir(exist_ok=True)
+        self.write("AGENTS.md", b"# agents\n")
+        self.write("Makefile", b"all:\n")
+        self.assertEqual(
+            routing.brief_area(
+                "## Write Scope\n"
+                "- `src`: core library\n"
+                "- `tests`: unit tests\n",
+                root=self.repo,
+            ),
+            ["src", "tests"],
+        )
+        self.assertEqual(
+            routing.brief_area(
+                "- **Write Scope**:\n"
+                "  - `AGENTS.md`: router\n"
+                "  - `Makefile`: build targets\n",
+                root=self.repo,
+            ),
+            ["AGENTS.md", "Makefile"],
+        )
+        self.assertEqual(routing.brief_area("Scope:`src/app.py`\n"), ["src"])
+        self.assertEqual(routing.brief_area("- Write Scope:`src/a.py`, `tests/b.py`\n"), ["src", "tests"])
 
     def test_prior_pass_on_base_does_not_detach_unmerged_feature_upstream(self) -> None:
         remote = self.out / "remote-f6.git"
@@ -981,11 +1032,31 @@ class ActiveLifecycleAndErgonomicsTests(RoutingCase):
         self.assertEqual(len([r for r in self.lines() if r["kind"] == "merge" and r["change_id"] == cid1]), 1)
 
         # Even if a legacy duplicate merge(cid1, c2) already exists, reverting c2 must NOT escape cid1.
-        routing.append_record(self.repo, routing._base(
-            "merge", change_id=cid1, patch_id="e" * 40, merged_sha=c2, escape_detection="active",
-        ))
+        # Write the legacy duplicate merge directly onto the hash chain since append_record() now deduplicates by change_id.
+        store_path = routing.store_path(self.repo)
+        st = routing.load_store(self.repo)
+        legacy_dup = dict(
+            routing._base("merge", change_id=cid1, patch_id="e" * 40, merged_sha=c2, escape_detection="active"),
+            prev_sha256=st.head,
+        )
+        with store_path.open("ab") as fh:
+            fh.write((routing.canonical(legacy_dup) + "\n").encode("utf-8"))
         self.git("revert", "--no-edit", c2)
         self.assertEqual(routing.record_revert_escapes(self.repo), [])
+
+        # Verify append_record() deduplicates merges by non-null change_id, while keeping null change_ids distinct.
+        dup_rec, dup_created = routing.append_record(self.repo, routing._base(
+            "merge", change_id=cid1, patch_id="f" * 40, merged_sha=c2, escape_detection="active",
+        ))
+        self.assertFalse(dup_created)
+        self.assertEqual(dup_rec["change_id"], cid1)
+        _, null_c1 = routing.append_record(self.repo, routing._base(
+            "merge", change_id=None, patch_id="1" * 40, merged_sha=c1, escape_detection="active",
+        ))
+        _, null_c2 = routing.append_record(self.repo, routing._base(
+            "merge", change_id=None, patch_id="2" * 40, merged_sha=c2, escape_detection="active",
+        ))
+        self.assertEqual((null_c1, null_c2), (True, True))
 
         # Reverting the genuine first merge c1 MUST record an escape for cid1.
         self.git("revert", "--no-edit", c1)

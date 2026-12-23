@@ -578,10 +578,18 @@ class ConfoundingGuardTests(Fixture):
 
 
 class PostMergeAndCanonicalModelTests(Fixture):
+    def _put_legacy(self, rec: Dict[str, Any], days_ago: float) -> None:
+        st = routing.load_store(self.root)
+        line_obj = dict(rec, created_at=ts(days_ago), prev_sha256=st.head)
+        path = routing.store_path(self.root)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("ab") as fh:
+            fh.write((routing.canonical(line_obj) + "\n").encode("utf-8"))
+
     def test_assemble_excludes_rounds_and_duplicate_merges_after_first_merge(self) -> None:
         self.change("a1", 50, [(0, SONNET, cost(1.0))], merged_days_ago=40, tier="standard", harness_sha256="1" * 64)
         cid = ("a1" * 16)[:16]
-        # Append 2 unrelated post-merge rounds and a duplicate merge for the same change_id.
+        # Append 2 unrelated post-merge rounds and legacy duplicate merges for the same change_id.
         for idx, pid in enumerate(("e" * 40, "d" * 40), start=1):
             vdir = self.root / ".verifyrig" / "verdicts"
             vdir.mkdir(parents=True, exist_ok=True)
@@ -596,7 +604,7 @@ class PostMergeAndCanonicalModelTests(Fixture):
                 ),
                 10 - idx,
             )
-            self.put(
+            self._put_legacy(
                 routing._base(
                     "merge", change_id=cid, patch_id=pid, merged_sha="c" * 40, escape_detection="active",
                 ),
@@ -617,8 +625,8 @@ class PostMergeAndCanonicalModelTests(Fixture):
     def test_assemble_excludes_duplicate_merge_from_two_pre_merge_passes(self) -> None:
         self.change("a2", 50, [(0, SONNET, cost(1.0)), (0, SONNET, cost(1.0))], merged_days_ago=40, tier="standard", harness_sha256="1" * 64)
         cid = ("a2" * 16)[:16]
-        # Second merge line for the earlier pre-merge PASS (5d ago) must be ignored so maturity stays at 40d.
-        self.put(
+        # Second legacy merge line for the earlier pre-merge PASS (5d ago) must be ignored so maturity stays at 40d.
+        self._put_legacy(
             routing._base("merge", change_id=cid, patch_id="1" * 40, merged_sha="c" * 40, escape_detection="active"),
             5,
         )
