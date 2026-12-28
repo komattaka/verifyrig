@@ -40,7 +40,8 @@ jobs:
             exit 0
           fi
           git commit -m "chore(catalog): sync model catalog snapshot"
-          git push --force-with-lease origin "$BRANCH"
+          REMOTE_SHA=$(git ls-remote --heads origin "refs/heads/$BRANCH" | awk '{print $1}')
+          git push --force-with-lease="refs/heads/$BRANCH:$REMOTE_SHA" origin "$BRANCH"
           EXISTING=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
           if [ -n "$EXISTING" ]; then
             gh pr edit "$EXISTING" --body-file model-sync-report.md
