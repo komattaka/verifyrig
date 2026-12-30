@@ -3,6 +3,12 @@
 All notable changes to **verifyrig** are documented in this file.
 The project adopts [Semantic Versioning](https://semver.org/) starting at `0.8.0`.
 
+## [0.10.1] - 2026-12-30
+
+### Fixed
+- **Pre-flight R4 author validation in `vr review --runner` (`scripts/verifyrig/runner.py`)**: Validates `--author-model` / `--author-effort` and `earlier_authors` against `verifier_strength` before launching the disposable clone when `required == "high"` (fails immediately with exit 3 and lists valid models/efforts or the exact `amend_author` D16 recovery hint; writes no brief or verdict). At non-`high` tiers and `--focus` spot reviews, unknown author slugs emit a non-blocking stderr warning instead of failing.
+- **Audit-trailed D16 author amendment (`scripts/verifyrig/verdict.py`)**: Added `amended_authors()` and `earlier_author_rounds()` so a human-confirmed D16 decision in `.verifyrig/decisions.jsonl` covering `.verifyrig/verdicts/<patch-id>.json` with `amend_author:<patch-id>:<model>/<effort>` amends the prior round's recorded author for `earlier_authors()` / R4 checks without editing or deleting the original verdict JSON or dropping the `FAIL` round from the escalation ladder. Conflicting tokens in one statement fail closed, and `not_after` keeps `vr verdict check` deterministic across later expirations or supersessions.
+
 ## [0.10.0] - 2026-12-23
 
 ### Added

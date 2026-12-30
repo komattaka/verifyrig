@@ -20,13 +20,14 @@ import hashlib
 import importlib
 import json
 import os
+import re
 import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
-from . import KIT_VERSION, findings, jsonschema_lite, kit_manifest, ladder, patchid, profiles
+from . import KIT_VERSION, decisions, findings, jsonschema_lite, kit_manifest, ladder, patchid, profiles
 
 EXIT_PASS = 0
 EXIT_FAIL = 1
@@ -218,7 +219,7 @@ def strength_problems(
         elif flag:
             fix = f"pass {flag} with the effort it actually ran at"
         else:
-            fix = "that round was recorded without it, so it cannot be established"
+            fix = "that round was recorded without it, so it cannot be established (or amend it via a human-confirmed D16 decision with amend_author:<patch-id>:<model>/<effort>)"
         if not isinstance(model, str) or not model.strip():
             return None, [f"{who} model is missing or was not passed to the tool by the runner: it cannot be mapped to a strength rank; {fix}"]
         if not isinstance(effort, str) or not effort.strip():
@@ -292,6 +293,109 @@ def strength_problems(
     return problems
 
 
+_AMEND_AUTHOR_RE = re.compile(
+    r"(?:^|[\s`\"'(])amend_author:([0-9a-fA-F]{40}):([A-Za-z0-9][A-Za-z0-9._-]*)/([A-Za-z0-9][A-Za-z0-9._-]*)(?=$|[\s`\"'),.;])"
+)
+
+
+def amended_authors(
+    repo_root: Path,
+    not_after: Optional[str] = None,
+    *,
+    strict_store: bool = False,
+) -> Dict[str, Tuple[str, str]]:
+    """Active D16 author amendments keyed by lowercase 40-hex ``patch_id``."""
+    try:
+        store = decisions.load_store(Path(repo_root))
+    except (decisions.StoreError, decisions.DecisionError):
+        if strict_store:
+            raise
+        return {}
+    if not store.records:
+        return {}
+    if not_after is not None:
+        at = decisions.parse_ts(not_after)
+        if at is None:
+            return {}
+        records = [
+            r
+            for r in store.records
+            if (rec_ts := decisions.parse_ts(str(r.get("created_at") or ""))) is not None and rec_ts <= at
+        ]
+    else:
+        at = decisions.utc_now()
+        records = store.records
+    out: Dict[str, Tuple[str, str]] = {}
+    for rec in decisions.active_records(records, at):
+        stmt = str(rec.get("statement") or "")
+        per_patch: Dict[str, Set[Tuple[str, str]]] = {}
+        for match in _AMEND_AUTHOR_RE.finditer(stmt):
+            pid = match.group(1).lower()
+            per_patch.setdefault(pid, set()).add((match.group(2), match.group(3)))
+        for pid, pairs in per_patch.items():
+            if len(pairs) != 1:
+                continue  # conflicting tokens for the same patch-id: fail-closed
+            if not decisions.scope_matches(rec, (VERDICTS_DIR / f"{pid}.json").as_posix()):
+                continue
+            out[pid] = next(iter(pairs))
+    return out
+
+
+def earlier_author_rounds(
+    repo_root: Path,
+    branch: Optional[str],
+    patch_id: str,
+    not_after: Optional[str] = None,
+    *,
+    base_ref: Optional[str] = None,
+    base_sha: Optional[str] = None,
+    scope: Optional[str] = None,
+    strict_store: bool = False,
+) -> Optional[List[Tuple[Optional[str], Dict[str, Optional[str]]]]]:
+    """Pairs of ``(patch_id, author_entry)`` for earlier failed rounds on this branch (since last PASS).
+
+    Applies active human-confirmed D16 ``amend_author:<patch-id>:<model>/<effort>`` decisions in
+    ``.verifyrig/decisions.jsonl`` without mutating the original verdict JSON or dropping the round.
+    """
+    if not branch:
+        return None
+    amendments = amended_authors(repo_root, not_after=not_after, strict_store=strict_store)
+
+    def keep(d: Dict[str, Any]) -> bool:
+        return not_after is None or str(d.get("created_at")) <= not_after
+
+    history = [
+        d for d in ladder.history(repo_root, branch, patch_id, base_ref=base_ref, base_sha=base_sha, scope=scope) if keep(d)
+    ]
+    rounds = [
+        d
+        for d in ladder.since_last_pass(history)
+        if d.get("verdict") == "FAIL" and (d.get("verifier") or {}).get("attested_by") != "kit-manifest"
+    ]
+    out: List[Tuple[Optional[str], Dict[str, Optional[str]]]] = []
+    for d in rounds:
+        a = d.get("author") or {}
+        pid = str(d.get("patch_id") or "").strip().lower() or None
+        model, effort = a.get("model"), a.get("effort")
+        if pid and pid in amendments:
+            model, effort = amendments[pid]
+        out.append((pid, {"model": model, "effort": effort, "model_family": a.get("model_family")}))
+    vdir = Path(repo_root) / VERDICTS_DIR
+    schema = findings.load_schema(findings.VERDICT_SCHEMA_FILE)
+    if vdir.is_dir():
+        for path in sorted(vdir.glob("*.json")):
+            if path.stem == patch_id or path.name.endswith(".runner.json"):  # this verdict; attestation copies
+                continue
+            _, other = _read_json(path)
+            if isinstance(other, dict) and not jsonschema_lite.validate(other, schema):
+                continue  # readable: ladder.history already placed it (or its branch is another one)
+            other_branch = other.get("branch") if isinstance(other, dict) else None
+            if isinstance(other_branch, str) and other_branch != branch:
+                continue  # an unreadable file that still names another branch
+            out.append((None, {"model": None, "effort": None, "model_family": None, "unreadable": path.name}))
+    return out
+
+
 def earlier_authors(
     repo_root: Path,
     branch: Optional[str],
@@ -311,38 +415,18 @@ def earlier_authors(
     branch's rounds. ``not_after`` (a ``created_at``) ignores verdicts recorded later, so ``verify`` can
     recompute what was true when the verdict was recorded.
     """
-    if not branch:
+    pairs = earlier_author_rounds(
+        repo_root,
+        branch,
+        patch_id,
+        not_after=not_after,
+        base_ref=base_ref,
+        base_sha=base_sha,
+        scope=scope,
+    )
+    if pairs is None:
         return None
-
-    def keep(d: Dict[str, Any]) -> bool:
-        return not_after is None or str(d.get("created_at")) <= not_after
-
-    history = [
-        d for d in ladder.history(repo_root, branch, patch_id, base_ref=base_ref, base_sha=base_sha, scope=scope) if keep(d)
-    ]
-    rounds = [
-        d
-        for d in ladder.since_last_pass(history)
-        if d.get("verdict") == "FAIL" and (d.get("verifier") or {}).get("attested_by") != "kit-manifest"
-    ]
-    out: List[Dict[str, Optional[str]]] = []
-    for d in rounds:
-        a = d.get("author") or {}
-        out.append({"model": a.get("model"), "effort": a.get("effort"), "model_family": a.get("model_family")})
-    vdir = Path(repo_root) / VERDICTS_DIR
-    schema = findings.load_schema(findings.VERDICT_SCHEMA_FILE)
-    if vdir.is_dir():
-        for path in sorted(vdir.glob("*.json")):
-            if path.stem == patch_id or path.name.endswith(".runner.json"):  # this verdict; attestation copies
-                continue
-            _, other = _read_json(path)
-            if isinstance(other, dict) and not jsonschema_lite.validate(other, schema):
-                continue  # readable: ladder.history already placed it (or its branch is another one)
-            other_branch = other.get("branch") if isinstance(other, dict) else None
-            if isinstance(other_branch, str) and other_branch != branch:
-                continue  # an unreadable file that still names another branch
-            out.append({"model": None, "effort": None, "model_family": None, "unreadable": path.name})
-    return out
+    return [entry for _, entry in pairs]
 
 
 # --------------------------------------------------------------------------- git reads

@@ -65,7 +65,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from . import KIT_VERSION, findings, jsonschema_lite, patchid, profiles, review, verdict
+from . import KIT_VERSION, decisions, findings, jsonschema_lite, patchid, profiles, review, verdict
 
 EXTRACTORS = ("raw", "claude-json", "codex-last-message", "agy-json", "grok-json")
 RUNNER_KEYS = ("tool", "argv", "extract", "stdin", "model_family", "tiers", "timeout_seconds", "isolation",
@@ -484,6 +484,116 @@ def resolve_r4_launch(
             if _pair_ok(m, e):
                 return m, e, True
     return base_model, base_effort, False
+
+
+def _preflight_r4_authors(
+    root: Path,
+    binding: patchid.Binding,
+    rcfg: RunnerConfig,
+    author: Dict[str, str],
+    required: str,
+    *,
+    is_spot: bool = False,
+) -> None:
+    """Validate author and earlier-round authors against ``verifier_strength`` before launching."""
+    try:
+        repo_profile = profiles.load(root)
+    except profiles.ProfileError as exc:
+        raise verdict.ConfigError(exc.message, exc.hint) from exc
+    if repo_profile is None or repo_profile.harness != rcfg.tool:
+        return
+    try:
+        kit = profiles.load_kit_default(repo_profile.harness)
+    except profiles.ProfileError as exc:
+        raise verdict.ConfigError(exc.message, exc.hint) from exc
+    if not kit.verifier_strength or not kit.model_order or not kit.effort_order:
+        return
+    ov_probs = profiles.override_problems(repo_profile, kit, repo_root=root)
+    if ov_probs:
+        if required == "high" and not is_spot:
+            raise verdict.ConfigError(ov_probs[0])
+        return
+    approved = profiles.has_approved_override(repo_profile, kit, root)
+    eff_kit = profiles.effective_profile(repo_profile, kit, approved=approved)
+    table = eff_kit.verifier_strength or {}
+    known_models = ", ".join(eff_kit.model_order or sorted(table))
+    known_efforts = ", ".join(eff_kit.effort_order or [])
+    if required != "high" or is_spot:
+        am, ae = author.get("model"), author.get("effort")
+        if (
+            isinstance(am, str)
+            and am.strip()
+            and isinstance(ae, str)
+            and ae.strip()
+            and profiles.lookup_rank(table, am, ae) is None
+        ):
+            sys.stderr.write(
+                f"vr review --runner: warning: author {am}/{ae} is not in verifier_strength of the "
+                f"{kit.harness} profile (known models: {known_models}; efforts: {known_efforts})\n"
+            )
+        return
+    am, ae = author.get("model"), author.get("effort")
+    if not isinstance(am, str) or not am.strip():
+        raise verdict.ConfigError(
+            "required tier high: author model is missing",
+            f"pass --author-model and --author-effort (known models: {known_models}; efforts: {known_efforts})",
+        )
+    if not isinstance(ae, str) or not ae.strip():
+        raise verdict.ConfigError(
+            f"required tier high: author effort is missing (model {am})",
+            f"pass --author-effort (efforts: {known_efforts})",
+        )
+    if profiles.lookup_rank(table, am, ae) is None:
+        raise verdict.ConfigError(
+            f"required tier high: author {am}/{ae} is not in verifier_strength of the {kit.harness} profile",
+            f"pass a valid --author-model / --author-effort (known models: {known_models}; efforts: {known_efforts})",
+        )
+    try:
+        earlier = verdict.earlier_author_rounds(
+            root,
+            verdict.current_branch(root),
+            binding.patch_id,
+            base_sha=binding.base_sha,
+            scope=binding.scope,
+            strict_store=True,
+        )
+    except (decisions.StoreError, decisions.DecisionError) as exc:
+        raise verdict.ConfigError(
+            f"required tier high: cannot read .verifyrig/decisions.jsonl ({exc})",
+            "fix .verifyrig/decisions.jsonl or run `vr decision check` before running `vr review --runner`",
+        ) from exc
+    if earlier is None:
+        raise verdict.ConfigError(
+            "required tier high: detached HEAD; earlier failed rounds cannot be established",
+            "check out a branch before running `vr review --runner`",
+        )
+    for i, (round_pid, side) in enumerate(earlier):
+        if side.get("unreadable"):
+            raise verdict.ConfigError(
+                f"required tier high: unreadable verdict file {side['unreadable']} blocks R4 verification",
+                "fix or remove the unreadable file before re-running",
+            )
+        rm, re_eff = side.get("model"), side.get("effort")
+        if (
+            not isinstance(rm, str)
+            or not rm.strip()
+            or not isinstance(re_eff, str)
+            or not re_eff.strip()
+            or profiles.lookup_rank(table, rm, re_eff) is None
+        ):
+            pid_note = f" (verdict {round_pid})" if round_pid else ""
+            hint = (
+                f"record a human-confirmed D16 decision covering .verifyrig/verdicts/{round_pid}.json with "
+                f"statement containing 'amend_author:{round_pid}:<model>/<effort>' "
+                f"(known models: {known_models}; efforts: {known_efforts})"
+                if round_pid
+                else f"known models: {known_models}; efforts: {known_efforts}"
+            )
+            raise verdict.ConfigError(
+                f"required tier high: round {i + 1} author {rm or '<missing>'}/{re_eff or '<missing>'}{pid_note} "
+                f"is not in verifier_strength of the {kit.harness} profile",
+                hint,
+            )
 
 
 def _maybe_raise_r4_launch(
@@ -1373,6 +1483,7 @@ def run(
         spec = tiers.get(launch_tier) if tiers else None
         if tiers and spec is None:
             raise verdict.ConfigError(f"the profile tiers have no entry for tier {launch_tier!r}")
+        _preflight_r4_authors(root, binding, rcfg, author, required, is_spot=bool(focus))
         launch_model = spec.get("model") if spec else None
         launch_effort = spec.get("effort") if spec else None
         if rcfg.effort_from_slug and launch_model:
