@@ -1257,6 +1257,8 @@ def _brief_text(
     exempt_paths: Optional[List[str]] = None,
     focus_paths: Optional[List[str]] = None,
     focus_patterns: Optional[List[str]] = None,
+    lenses: Optional[Sequence[Dict[str, str]]] = None,
+    lenses_sha: Optional[str] = None,
 ) -> Tuple[str, Dict[str, Any]]:
     """The brief plus the kit's verifier procedure, so the verifier needs no file outside its tree."""
     kit = findings.kit_dir()
@@ -1266,6 +1268,7 @@ def _brief_text(
         binding, evidence, tier, reasons, vr_cmd,
         "the section below", "the findings schema the runner passed (or the contract below)",
         tm_text, tm_sha, exempt_paths=exempt_paths, focus_paths=focus_paths,
+        lenses=lenses, lenses_sha=lenses_sha,
     )
     procedure = (kit / "templates" / "verifier-brief.md").read_text(encoding="utf-8")
     text += "\n---\n\n" + procedure.strip() + "\n"
@@ -1278,6 +1281,7 @@ def _brief_text(
     return text, review.brief_meta(
         binding, tier, reasons, evidence, tm_sha,
         exempt_paths=exempt_paths, focus_paths=focus_paths, focus_patterns=focus_patterns,
+        lenses=lenses, lenses_sha=lenses_sha,
     )
 
 
@@ -1363,7 +1367,7 @@ def _evaluate_spot_findings(
     """Evaluate a `--focus` spot review without creating or modifying a formal verdict."""
     reasons: List[Tuple[str, str]] = []
     warnings: List[str] = [
-        "spot review (--focus): formal_verdict=false; run `vr gate --full` and a full review before shipping"
+        "spot review (--spot/--focus): formal_verdict=false; run `vr gate --full` and a full review before shipping"
     ]
     out: List[Dict[str, Any]] = []
     if ext.outcome == "recovered":
@@ -1450,6 +1454,8 @@ def run(
     cost: Optional[Dict[str, Any]] = None,
     no_threat_model: bool = False,
     focus: Optional[Sequence[str]] = None,
+    spot: bool = False,
+    lenses: Optional[Sequence[str]] = None,
 ) -> int:
     """`vr review --runner`: launch the verifier, extract, compute and write the verdict (or spot JSON)."""
     try:
@@ -1467,12 +1473,21 @@ def run(
         focus_paths: Optional[List[str]] = None
         focus_patterns: Optional[List[str]] = None
         sid: Optional[str] = None
+        is_spot = bool(spot or focus)
+        lens_items, lens_sha = review.read_lenses(cwd, root, lenses or (), cfg.default_lenses)
         if focus:
             focus_paths, focus_patterns = review.resolve_focus_paths(review_paths, focus)
-            sid = review.spot_id(focus_patterns, focus_paths)
+            sid = review.spot_id(focus_patterns, focus_paths, lens_sha=lens_sha)
             focus_set = set(focus_paths)
             exclude = [p for p in stats.paths if p not in focus_set]
             eff_stats = verdict.diff_stats(root, binding, exclude_paths=exclude)
+        elif spot:
+            if not review_paths:
+                raise verdict.ConfigError("no diff paths available for --spot review")
+            focus_paths = sorted(review_paths)
+            focus_patterns = ["**"]
+            sid = review.spot_id(focus_patterns, focus_paths, lens_sha=lens_sha)
+            eff_stats = verdict.diff_stats(root, binding, exclude_paths=exempt_paths) if exempt_paths else stats
         else:
             eff_stats = verdict.diff_stats(root, binding, exclude_paths=exempt_paths) if exempt_paths else stats
         required, reasons = verdict.required_tier(eff_stats, cfg)
@@ -1483,7 +1498,7 @@ def run(
         spec = tiers.get(launch_tier) if tiers else None
         if tiers and spec is None:
             raise verdict.ConfigError(f"the profile tiers have no entry for tier {launch_tier!r}")
-        _preflight_r4_authors(root, binding, rcfg, author, required, is_spot=bool(focus))
+        _preflight_r4_authors(root, binding, rcfg, author, required, is_spot=is_spot)
         launch_model = spec.get("model") if spec else None
         launch_effort = spec.get("effort") if spec else None
         if rcfg.effort_from_slug and launch_model:
@@ -1493,7 +1508,8 @@ def run(
         used = passed_placeholders(rcfg.argv)
         r4_note: Optional[str] = None
         if (
-            required == "high"
+            not is_spot
+            and required == "high"
             and launch_tier == "high"
             and spec
             and launch_model
@@ -1531,7 +1547,6 @@ def run(
         return verdict.EXIT_CONFIG
 
     rdir = verdict.run_dir(root, binding.patch_id)
-    is_spot = bool(sid and focus_paths and focus_patterns)
     stored = rdir / (f"spot-{sid}-findings.json" if is_spot else "findings.json")
     try:
         with open_isolated(isolation_kind(rcfg.isolation), root, commit, binding.head_tree) as wt:
@@ -1541,6 +1556,8 @@ def run(
                 exempt_paths=exempt_paths or None,
                 focus_paths=focus_paths,
                 focus_patterns=focus_patterns,
+                lenses=lens_items or None,
+                lenses_sha=lens_sha,
             )
             if is_spot and sid:
                 review.write_spot_brief(root, binding, sid, brief, meta)
@@ -1656,6 +1673,9 @@ def run(
                 "summary": (fdoc.data or {}).get("summary") if fdoc.valid else None,
                 "created_at": verdict._now(),
             }
+            if lens_items:
+                spot_doc["lenses"] = [{"name": item["name"], "sha256": item["sha256"]} for item in lens_items]
+                spot_doc["lenses_sha256"] = lens_sha
             spot_out = rdir / f"spot-{sid}.json"
             verdict._write_json(spot_out, spot_doc)
         except (patchid.PatchIdError, verdict.ConfigError, jsonschema_lite.SchemaError) as exc:

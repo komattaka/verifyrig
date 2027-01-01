@@ -22,11 +22,15 @@ UI polish, isolated component additions, or bounded single-module features that 
 - Optional routing telemetry: run `vr routing assign --brief FILE --role execution` (or `--goal TEXT --area PATH`) to get the model, effort and `change_id` to dispatch with (see [verify](../skills/verify/SKILL.md)). It never blocks.
 
 ## Steps
-1. Confirm compatibility with `docs/decisions/decision-ledger.md`.
+1. Confirm compatibility with `docs/decisions/decision-ledger.md` and `vr decision active` (queue emerging decisions during fast iteration with `vr decision draft`, then batch-approve at milestones with `vr decision review-pending`).
 2. Build the smallest clean implementation directly inside the declared `Write Scope`.
 3. Add deterministic tests covering edge cases and non-trivial invariants ([mutation-backed-tests.md](../principles/mutation-backed-tests.md)).
 4. Verify runtime behavior cleanly (E2E/DOM/API smoke check with 0 console/network errors).
-5. Run [ship.md](ship.md).
+5. Run a low-friction fresh-context spot audit before shipping (no `layer1.json` or Mode B overhead):
+   - Brief only: `vr review --prepare --spot --lens security --lens state-integrity`
+   - Headless runner: `vr review --runner --spot --lens security --lens state-integrity --author-tool <tool> --author-model <model> --author-tier standard`
+   - Add `--lens product-contract` or project-owned `.verifyrig/review-lenses/<name>.md` as needed.
+6. Run [ship.md](ship.md).
 
 ## Exit Gate
 - Passing Layer 1 tests + Layer 2 `verify` pass on diff hygiene and contract non-conflict.

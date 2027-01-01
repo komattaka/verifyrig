@@ -52,11 +52,13 @@ EXIT_INCONCLUSIVE = 2
 EXIT_CONFIG = patchid.EXIT_CONFIG
 
 TIERS = ("fast", "full")
-ENTRY_KEYS = ("command", "allow_zero_tests", "tier", "changed_glob", "kind")
+ENTRY_KEYS = ("command", "allow_zero_tests", "tier", "changed_glob", "kind", "runner", "python")
 # ``kind`` is an informational label for a custom (unrecognised-runner) command. It never switches the
 # zero-test guard off: a recognised test runner is guarded whatever ``kind`` says (see ``run_entry``).
 ENTRY_KINDS = ("test", "e2e", "quality_gate", "check")
+ENTRY_RUNNERS = ("pytest", "unittest", "vitest", "jest", "playwright", "go-test", "cargo-test")
 CHANGED_TOKEN = "{changed}"
+PYTHON_TOKEN = "{python}"
 CHANGED_MAX_CHARS = 8000
 DEFAULT_LOCK_WAIT = 300.0
 LOCK_NAME = "verifyrig-gate.lock"
@@ -89,9 +91,29 @@ WEAKENING_ADDED_PATTERNS = [
     (re.compile(r"^\+.*\|\|\s*true\b"), "added shell '|| true' error suppression"),
 ]
 ZERO_TESTS_REASON = "test runner executed 0 tests -- treated as failure (no evidence is not a pass)"
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _UNITTEST_RAN = re.compile(r"^Ran (\d+) tests?\b", re.MULTILINE)
 _PYTEST_ZERO = re.compile(r"\bno tests ran\b|\bcollected 0 items\b", re.IGNORECASE)
 _PYTEST_PASSED = re.compile(r"\b(\d+) passed\b")
+_VITEST_ZERO = re.compile(r"\bno test files found\b", re.IGNORECASE)
+_VITEST_TEST_FILES = re.compile(r"^\s*Test Files\s+\d+", re.MULTILINE)
+_VITEST_TESTS_LINE = re.compile(r"^\s*Tests\s+(.+)$", re.MULTILINE)
+_JEST_ZERO = re.compile(r"\bno tests found\b", re.IGNORECASE)
+_JEST_SUITES = re.compile(r"^\s*Test Suites:\s+", re.MULTILINE)
+_JEST_TESTS_LINE = re.compile(r"^\s*Tests:\s+(.+)$", re.MULTILINE)
+_PLAYWRIGHT_RUNNING = re.compile(r"\bRunning\s+\d+\s+tests?\s+using\s+\d+\s+workers?\b", re.IGNORECASE)
+_PLAYWRIGHT_ZERO = re.compile(r"\bNo tests found\b", re.IGNORECASE)
+_PLAYWRIGHT_COUNT = re.compile(r"(?:^|\s)(\d+)\s+(?:passed|failed)\b")
+_GO_NO_TEST_FILES = re.compile(r"^\?\s+\S+\s+\[no test files\]", re.MULTILINE)
+_GO_NO_TESTS_TO_RUN = re.compile(r"^testing:\s+warning:\s+no tests to run\b", re.MULTILINE)
+_GO_PKG_RESULT = re.compile(r"^(ok|FAIL)\s+\S+\s+(?:\d+(?:\.\d+)?s|\(cached\))", re.MULTILINE)
+_GO_CASE_RESULT = re.compile(r"^--- (?:PASS|FAIL):", re.MULTILINE)
+_GO_PASS_LINE = re.compile(r"^PASS\s*$", re.MULTILINE)
+_CARGO_SUMMARY = re.compile(
+    r"^test result:\s*(?:ok|FAILED)\.\s*(\d+)\s+passed;\s*(\d+)\s+failed;",
+    re.MULTILINE,
+)
+_PASSED_OR_FAILED = re.compile(r"\b(\d+)\s+(?:passed|failed)\b")
 _NO_MODULE = re.compile(r"^.*No module named .*$", re.MULTILINE)
 
 
@@ -119,6 +141,8 @@ class Entry:
     tier: str = "full"
     changed_glob: List[str] = field(default_factory=list)
     kind: Optional[str] = None
+    runner: Optional[str] = None
+    python: Optional[str] = None
 
 
 # --------------------------------------------------------------------------- git helpers
@@ -142,6 +166,74 @@ def _git_text(repo_root: Path, *args: str) -> subprocess.CompletedProcess:
 
 def _split_z(raw: bytes) -> List[str]:
     return [p for p in raw.decode("utf-8", "replace").split("\0") if p]
+
+
+def has_staged_changes(repo_root: Path) -> bool:
+    """True when the index differs from HEAD (or unborn tree), including pure deletions and renames."""
+    proc = _git(repo_root, "status", "--porcelain=v1", "-z", "--untracked-files=no")
+    if proc.returncode != 0:
+        raise GateError("git status failed: " + proc.stderr.decode("utf-8", "replace").strip())
+    tokens = proc.stdout.decode("utf-8", "replace").split("\0")
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        i += 1
+        if len(tok) < 4:
+            continue
+        x = tok[0]
+        if x in "RC":
+            i += 1  # consume rename/copy source path
+        if x not in (" ", "?", "!"):
+            return True
+    return False
+
+
+def get_working_tree_files(repo_root: Path) -> Tuple[List[str], List[str]]:
+    """Return ``(all_changed_files, untracked_files)`` excluding verifyrig runtime outputs and telemetry."""
+    proc = _git(repo_root, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+    if proc.returncode != 0:
+        raise GateError("git status failed: " + proc.stderr.decode("utf-8", "replace").strip())
+    tokens = proc.stdout.decode("utf-8", "replace").split("\0")
+    all_files: List[str] = []
+    untracked: List[str] = []
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        i += 1
+        if len(tok) < 4:
+            continue
+        x, y, path = tok[0], tok[1], tok[3:]
+        if x in "RC":
+            i += 1  # consume rename/copy source path
+        if x == "!" or _telemetry_store_exempt(repo_root, path):
+            continue
+        if x == "?" and y == "?":
+            if path.startswith(OWN_OUTPUT_PREFIXES):
+                continue
+            if (repo_root / path).is_file():
+                untracked.append(path)
+                all_files.append(path)
+            continue
+        if path.startswith(OWN_OUTPUT_PREFIXES):
+            continue
+        if (repo_root / path).is_file():
+            all_files.append(path)
+    return sorted(set(all_files)), sorted(set(untracked))
+
+
+def _untracked_pseudo_diff(repo_root: Path, untracked: Sequence[str]) -> str:
+    """Emit added-line diff text for untracked files so diff-based static checks cover them."""
+    chunks: List[str] = []
+    for rel in untracked:
+        if not _should_inspect_diff_path(rel):
+            continue
+        text = _read_staged_or_file(repo_root, rel, prefer_index=False)
+        if text is None:
+            continue
+        chunks.append(f"+++ b/{rel}")
+        for line in text.splitlines():
+            chunks.append(f"+{line}")
+    return "\n".join(chunks)
 
 
 def get_staged_files(repo_root: Path) -> List[str]:
@@ -459,7 +551,31 @@ def normalize_entry(raw: object, default_tier: str = "full") -> Tuple[Optional[E
     kind = raw.get("kind")
     if "kind" in raw and kind not in ENTRY_KINDS:  # an unknown (or null / non-string) kind never passes silently
         return None, f"unknown kind {kind!r} (expected one of {list(ENTRY_KINDS)})"
-    return Entry([str(p) for p in cmd], raw.get("allow_zero_tests") is True, tier, list(glob), kind), ""
+    runner = raw.get("runner")
+    if "runner" in raw:
+        if runner not in ENTRY_RUNNERS:
+            return None, f"unknown runner {runner!r} (expected one of {list(ENTRY_RUNNERS)})"
+        argv_kind = _argv_runner_kind([str(p) for p in cmd])
+        if argv_kind is not None and argv_kind != runner:
+            return None, f"runner {runner!r} conflicts with command runner {argv_kind!r}"
+    python_spec: Optional[str] = None
+    if "python" in raw:
+        raw_py = raw.get("python")
+        if not isinstance(raw_py, str) or not raw_py.strip():
+            return None, "'python' must be a non-empty string (path, virtualenv dir, 'auto', or 'sys')"
+        python_spec = raw_py.strip()
+    return (
+        Entry(
+            [str(p) for p in cmd],
+            raw.get("allow_zero_tests") is True,
+            tier,
+            list(glob),
+            kind,
+            runner,
+            python_spec,
+        ),
+        "",
+    )
 
 
 def load_config(repo_root: Path) -> Tuple[Dict[str, object], Optional[str]]:
@@ -502,47 +618,241 @@ def lock_wait_seconds(data: Dict[str, object]) -> float:
 # --------------------------------------------------------------------------- command execution
 
 
-def _resolve_command(cmd: List[str]) -> List[str]:
+def _top_python_spec(data: Dict[str, object]) -> Tuple[Optional[str], Optional[str]]:
+    if "python" not in data:
+        return None, None
+    raw_py = data.get("python")
+    if not isinstance(raw_py, str) or not raw_py.strip():
+        return None, "top-level 'python' must be a non-empty string (path, virtualenv dir, 'auto', or 'sys')"
+    return raw_py.strip(), None
+
+
+def _venv_python_in(base: Path) -> Optional[Tuple[str, Path]]:
+    candidates = (
+        (base / "Scripts" / "python.exe", base / "python.exe")
+        if os.name == "nt"
+        else (base / "bin" / "python3", base / "bin" / "python")
+    )
+    for cand in candidates:
+        if cand.is_file():
+            return str(cand), cand.parent
+    return None
+
+
+def _resolve_python(repo_root: Optional[Path], configured: Optional[str] = None) -> Tuple[str, Optional[Path]]:
+    """Resolve the Python interpreter and optional virtualenv bin/Scripts directory."""
+    spec = configured
+    if spec is None:
+        env_spec = os.environ.get("VERIFYRIG_GATE_PYTHON", "").strip()
+        spec = env_spec or None
+    if spec == "sys":
+        return sys.executable, None
+    if spec is not None and spec != "auto":
+        cand = Path(spec)
+        if not cand.is_absolute() and repo_root is not None:
+            cand = repo_root / cand
+        if cand.is_dir():
+            found = _venv_python_in(cand)
+            if found is None:
+                raise GateError(f"configured python virtualenv {spec!r} contains no python executable")
+            return found
+        if cand.is_file():
+            bin_dir = (
+                cand.parent
+                if cand.parent.name in ("Scripts", "bin") and (cand.parent.parent / "pyvenv.cfg").is_file()
+                else None
+            )
+            return str(cand), bin_dir
+        raise GateError(f"configured python {spec!r} does not exist")
+    if sys.prefix != sys.base_prefix and sys.executable:
+        return sys.executable, Path(sys.executable).parent
+    venv_env = os.environ.get("VIRTUAL_ENV", "").strip()
+    if venv_env:
+        found = _venv_python_in(Path(venv_env))
+        if found is not None:
+            return found
+    if repo_root is not None:
+        for name in (".venv", "venv"):
+            found = _venv_python_in(repo_root / name)
+            if found is not None:
+                return found
+    return sys.executable, None
+
+
+def _prepare_command_env(
+    cmd: List[str],
+    repo_root: Optional[Path] = None,
+    python_spec: Optional[str] = None,
+) -> Tuple[List[str], Dict[str, str]]:
+    """Resolve ``{python}`` / leading ``python`` / venv ``PATH`` for a gate command."""
+    py_exe, venv_bin = _resolve_python(repo_root, python_spec)
+    clean_env = os.environ.copy()
+    for key in patchid.GIT_HOOK_ENV_VARS:
+        clean_env.pop(key, None)
+    path_key = next((k for k in clean_env if k.upper() == "PATH"), "PATH")
+    if venv_bin is not None:
+        cur_path = clean_env.get(path_key, "")
+        clean_env[path_key] = os.pathsep.join([str(venv_bin)] + ([cur_path] if cur_path else []))
+        if (venv_bin.parent / "pyvenv.cfg").is_file() and not clean_env.get("VIRTUAL_ENV"):
+            clean_env["VIRTUAL_ENV"] = str(venv_bin.parent)
+    resolved = [py_exe if part == PYTHON_TOKEN else part for part in cmd]
+    if resolved and resolved[0] in ("python", "python3") and py_exe:
+        resolved[0] = py_exe
+    elif resolved:
+        which_exe = shutil.which(resolved[0], path=clean_env.get(path_key))
+        if which_exe:
+            resolved[0] = which_exe
+    return resolved, clean_env
+
+
+def _resolve_command(
+    cmd: List[str],
+    repo_root: Optional[Path] = None,
+    python_spec: Optional[str] = None,
+) -> List[str]:
     """Resolve python/shim executables cleanly across Windows, macOS, and Linux."""
-    exe = cmd[0]
-    if exe in ("python", "python3") and sys.executable:
-        return [sys.executable, *cmd[1:]]
-    which_exe = shutil.which(exe)
-    if which_exe:
-        return [which_exe, *cmd[1:]]
-    return list(cmd)
+    resolved, _ = _prepare_command_env(cmd, repo_root=repo_root, python_spec=python_spec)
+    return resolved
 
 
-def _test_runner_kind(cmd: List[str]) -> Optional[str]:
-    """Return 'unittest' or 'pytest' when any argv token names a recognised Python test runner, else None."""
-    for token in cmd:
-        name = re.split(r"[\\/]", str(token))[-1].lower()
-        name = re.sub(r"\.(?:exe|cmd|bat)$", "", name)
-        if name in ("pytest", "py.test"):
+def _token_stem(token: str) -> str:
+    name = re.split(r"[\\/]", str(token))[-1].lower()
+    return re.sub(r"\.(?:exe|cmd|bat)$", "", name)
+
+
+def _argv_runner_kind(cmd: List[str]) -> Optional[str]:
+    """Return a recognised runner name when argv invokes it directly, else None."""
+    stems = [_token_stem(token) for token in cmd]
+    for stem in stems:
+        if stem in ("pytest", "py.test"):
             return "pytest"
+        if stem == "vitest":
+            return "vitest"
+        if stem == "jest":
+            return "jest"
     if any(str(token) == "unittest" for token in cmd):
+        return "unittest"
+    if "playwright" in stems and "test" in stems:
+        return "playwright"
+    for i, stem in enumerate(stems):
+        if stem == "go" and i + 1 < len(stems) and stems[i + 1] == "test":
+            return "go-test"
+        if stem == "cargo" and i + 1 < len(stems) and stems[i + 1] == "test":
+            return "cargo-test"
+    return None
+
+
+def _detect_runner_from_output(clean_output: str) -> Optional[str]:
+    """Best-effort unambiguous runner detection from ANSI-stripped wrapper output."""
+    if _VITEST_ZERO.search(clean_output) or _VITEST_TEST_FILES.search(clean_output):
+        return "vitest"
+    if _JEST_SUITES.search(clean_output) or _JEST_ZERO.search(clean_output):
+        return "jest"
+    if _PLAYWRIGHT_RUNNING.search(clean_output) or (
+        "playwright" in clean_output.lower() and _PLAYWRIGHT_ZERO.search(clean_output)
+    ):
+        return "playwright"
+    if _CARGO_SUMMARY.search(clean_output):
+        return "cargo-test"
+    if (
+        _GO_NO_TEST_FILES.search(clean_output)
+        or _GO_NO_TESTS_TO_RUN.search(clean_output)
+        or _GO_PKG_RESULT.search(clean_output)
+    ):
+        return "go-test"
+    if _PYTEST_ZERO.search(clean_output) or re.search(
+        r"(?:\bcollected \d+ items?\b|={3,}\s+.*\d+\s+(?:passed|failed|skipped).*={3,})",
+        clean_output,
+        re.IGNORECASE,
+    ):
+        return "pytest"
+    if re.search(r"^Ran \d+ tests? in \d", clean_output, re.MULTILINE):
         return "unittest"
     return None
 
 
+def _test_runner_kind(cmd: List[str]) -> Optional[str]:
+    """Backward-compatible wrapper returning the argv-detected test runner name."""
+    return _argv_runner_kind(cmd)
+
+
+def _sum_test_counts(line_pattern: re.Pattern[str], text: str) -> Tuple[bool, int]:
+    lines = line_pattern.findall(text)
+    if not lines:
+        return False, 0
+    total = 0
+    for line in lines:
+        total += sum(int(n) for n in _PASSED_OR_FAILED.findall(line))
+    return True, total
+
+
 def _ran_zero_tests(kind: str, returncode: int, output: str) -> bool:
-    """True when a recognised runner provides no evidence that any test executed (same verdict on every Python)."""
-    if returncode == 5:  # pytest: no tests collected; unittest on 3.12+: no tests ran
-        return True
+    """True when a recognised runner provides no evidence that any test executed."""
+    clean = _ANSI_RE.sub("", output)
     if kind == "unittest":
-        counts = [int(n) for n in _UNITTEST_RAN.findall(output)]
-        # unittest always prints "Ran N tests"; a clean exit without it is absent evidence too.
+        if returncode == 5:
+            return True
+        counts = [int(n) for n in _UNITTEST_RAN.findall(clean)]
         return (not counts and returncode == 0) or (bool(counts) and sum(counts) == 0)
-    return bool(_PYTEST_ZERO.search(output))
+    if kind == "pytest":
+        return returncode == 5 or bool(_PYTEST_ZERO.search(clean))
+    if kind == "vitest":
+        if _VITEST_ZERO.search(clean):
+            return True
+        has_summary, total = _sum_test_counts(_VITEST_TESTS_LINE, clean)
+        return (has_summary and total == 0) or (returncode == 0 and not has_summary)
+    if kind == "jest":
+        if _JEST_ZERO.search(clean):
+            return True
+        has_summary, total = _sum_test_counts(_JEST_TESTS_LINE, clean)
+        return (has_summary and total == 0) or (returncode == 0 and not has_summary)
+    if kind == "playwright":
+        if _PLAYWRIGHT_ZERO.search(clean):
+            return True
+        counts = [int(n) for n in _PLAYWRIGHT_COUNT.findall(clean)]
+        return returncode == 0 and sum(counts) == 0
+    if kind == "go-test":
+        has_case = bool(_GO_CASE_RESULT.search(clean))
+        has_pkg = bool(_GO_PKG_RESULT.search(clean))
+        has_no_test_marker = bool(_GO_NO_TEST_FILES.search(clean) or _GO_NO_TESTS_TO_RUN.search(clean))
+        has_plain_pass = bool(_GO_PASS_LINE.search(clean)) and not has_no_test_marker
+        has_evidence = has_case or has_pkg or has_plain_pass
+        return (not has_evidence) and (returncode == 0 or has_no_test_marker)
+    if kind == "cargo-test":
+        matches = _CARGO_SUMMARY.findall(clean)
+        if matches:
+            return sum(int(p) + int(f) for p, f in matches) == 0
+        return returncode == 0
+    return False
 
 
 def _tests_ran(kind: Optional[str], output: str) -> Optional[int]:
+    clean = _ANSI_RE.sub("", output)
     if kind == "unittest":
-        counts = [int(n) for n in _UNITTEST_RAN.findall(output)]
+        counts = [int(n) for n in _UNITTEST_RAN.findall(clean)]
         return sum(counts) if counts else None
     if kind == "pytest":
-        counts = [int(n) for n in _PYTEST_PASSED.findall(output)]
+        counts = [int(n) for n in _PYTEST_PASSED.findall(clean)]
         return sum(counts) if counts else None
+    if kind == "vitest":
+        has_summary, total = _sum_test_counts(_VITEST_TESTS_LINE, clean)
+        return total if has_summary else (0 if _VITEST_ZERO.search(clean) else None)
+    if kind == "jest":
+        has_summary, total = _sum_test_counts(_JEST_TESTS_LINE, clean)
+        return total if has_summary else (0 if _JEST_ZERO.search(clean) else None)
+    if kind == "playwright":
+        counts = [int(n) for n in _PLAYWRIGHT_COUNT.findall(clean)]
+        return sum(counts) if counts else (0 if _PLAYWRIGHT_ZERO.search(clean) else None)
+    if kind == "go-test":
+        cases = _GO_CASE_RESULT.findall(clean)
+        if cases:
+            return len(cases)
+        if _GO_NO_TEST_FILES.search(clean) or _GO_NO_TESTS_TO_RUN.search(clean):
+            return 0 if not _GO_PKG_RESULT.search(clean) else None
+        return None
+    if kind == "cargo-test":
+        matches = _CARGO_SUMMARY.findall(clean)
+        return sum(int(p) + int(f) for p, f in matches) if matches else None
     return None
 
 
@@ -569,12 +879,18 @@ def expand_changed(cmd: List[str], paths: Sequence[str]) -> List[str]:
 _CUSTOM_KINDS = tuple(k for k in ENTRY_KINDS if k != "test")
 
 
-def run_entry(repo_root: Path, name: str, entry: Entry, paths: Sequence[str]) -> CheckResult:
+def run_entry(
+    repo_root: Path,
+    name: str,
+    entry: Entry,
+    paths: Sequence[str],
+    default_python: Optional[str] = None,
+) -> CheckResult:
     cmd = entry.command
-    resolved_cmd = _resolve_command(expand_changed(cmd, paths))
-    clean_env = os.environ.copy()
-    for key in patchid.GIT_HOOK_ENV_VARS:
-        clean_env.pop(key, None)
+    expanded_cmd = expand_changed(cmd, paths)
+    resolved_cmd, clean_env = _prepare_command_env(
+        expanded_cmd, repo_root=repo_root, python_spec=entry.python or default_python
+    )
     try:
         proc = subprocess.run(
             resolved_cmd, cwd=str(repo_root), env=clean_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -586,21 +902,36 @@ def run_entry(repo_root: Path, name: str, entry: Entry, paths: Sequence[str]) ->
     stderr = proc.stderr.decode("utf-8", "replace")
     passed = proc.returncode == 0
     extra = ""
-    kind = _test_runner_kind(cmd)
     output = f"{stdout}\n{stderr}"
+    clean_output = _ANSI_RE.sub("", output)
+    kind = (
+        _argv_runner_kind(cmd)
+        or entry.runner
+        or (None if entry.kind in _CUSTOM_KINDS else _detect_runner_from_output(clean_output))
+    )
     if kind:
-        if _ran_zero_tests(kind, proc.returncode, output):
+        if _ran_zero_tests(kind, proc.returncode, clean_output):
             if entry.allow_zero_tests:
                 passed = proc.returncode in (0, 5)
                 extra = "; 0 tests executed (allowed by allow_zero_tests)"
             else:
                 passed = False
                 extra = f"; {ZERO_TESTS_REASON}"
-        missing = _NO_MODULE.search(output)
+        missing = _NO_MODULE.search(clean_output)
         if missing and proc.returncode != 0:
             extra += (
                 f"; {missing.group(0).strip()} "
                 "(install the project's test dependencies into the interpreter that runs the gate)"
+            )
+    elif entry.kind == "test":
+        if entry.allow_zero_tests:
+            extra = "; kind=test (zero-test guard not applied; allowed by allow_zero_tests)"
+        else:
+            passed = False
+            extra = (
+                "; kind=test requires a recognised test runner or explicit \"runner\" field "
+                f"(set \"runner\" to one of {list(ENTRY_RUNNERS)}, use kind=\"check\"|\"e2e\"|\"quality_gate\", "
+                "or set \"allow_zero_tests\": true)"
             )
     elif entry.kind in _CUSTOM_KINDS:
         extra = f"; kind={entry.kind} (zero-test guard not applied)"
@@ -613,7 +944,7 @@ def run_entry(repo_root: Path, name: str, entry: Entry, paths: Sequence[str]) ->
         f"{' '.join(cmd)} -> exit {proc.returncode}{extra}",
         command=cmd,
         exit=proc.returncode,
-        tests_ran=_tests_ran(kind, output),
+        tests_ran=_tests_ran(kind, clean_output),
         output=combined[-2000:],
         full_output=combined,
     )
@@ -628,6 +959,9 @@ def run_configured(
 ) -> List[CheckResult]:
     """Run the entries for a tier. Malformed entries and unknown tiers FAIL in either tier."""
     results: List[CheckResult] = []
+    top_python, top_py_err = _top_python_spec(data)
+    if top_py_err:
+        return [CheckResult("gates_config", False, top_py_err)]
     for name, entry, err in plan_entries(data):
         if entry is None:
             results.append(CheckResult(name, False, err))
@@ -640,7 +974,7 @@ def run_configured(
                     CheckResult(name, True, f"{' '.join(entry.command)} -> skipped (no staged path matches changed_glob)", skipped=True)
                 )
                 continue
-            results.append(run_entry(repo_root, name, entry, paths))
+            results.append(run_entry(repo_root, name, entry, paths, default_python=top_python))
         if stop_on_fail and not results[-1].passed:
             break
     return results
@@ -650,11 +984,22 @@ def run_configured(
 
 
 def evaluate_fast(
-    repo_root: Path, scan_files: Optional[List[str]] = None, stop_on_fail: bool = True
+    repo_root: Path,
+    scan_files: Optional[List[str]] = None,
+    stop_on_fail: bool = True,
+    working_tree: bool = False,
 ) -> List[CheckResult]:
-    """Fast tier: scans over the staged diff, then fast entries (only when the scans pass)."""
-    prefer_index = scan_files is None
-    files = scan_files if scan_files is not None else get_staged_files(repo_root)
+    """Fast tier: scans over the staged diff (or working tree with ``working_tree=True``), then fast entries."""
+    untracked: List[str] = []
+    if scan_files is not None:
+        prefer_index = False
+        files = scan_files
+    elif working_tree:
+        prefer_index = False
+        files, untracked = get_working_tree_files(repo_root)
+    else:
+        prefer_index = True
+        files = get_staged_files(repo_root)
     checks: List[CheckResult] = []
     secrets = scan_staged_secrets(repo_root, files, prefer_index=prefer_index)
     if secrets:
@@ -671,6 +1016,15 @@ def evaluate_fast(
             checks.append(CheckResult("no_test_weakening", False, "; ".join(weak[:5])))
         else:
             checks.append(CheckResult("no_test_weakening", True, "Zero test-weakening patterns in staged diff"))
+    elif working_tree and scan_files is None:
+        wt_diff = collect_working_diff(repo_root)
+        ut_diff = _untracked_pseudo_diff(repo_root, untracked)
+        combined_diff = "\n".join(p for p in (wt_diff, ut_diff) if p)
+        weak = detect_test_weakening_in_diff(combined_diff)
+        if weak:
+            checks.append(CheckResult("no_test_weakening", False, "; ".join(weak[:5])))
+        else:
+            checks.append(CheckResult("no_test_weakening", True, "Zero test-weakening patterns in working tree"))
     if any(not c.passed for c in checks):
         return checks
     data, err = load_config(repo_root)
@@ -884,18 +1238,31 @@ def run_gate(
     staged: bool = False,
     base: Optional[str] = None,
     static_only: bool = False,
+    working_tree: bool = False,
 ) -> int:
     """`vr gate --fast|--full`: lock, run, print, return 0 PASS / 1 FAIL / 2 INCONCLUSIVE / 3 config."""
     try:
         repo_root = patchid.repo_toplevel(repo_root)
+        if working_tree and mode != "fast":
+            raise GateError("--working-tree applies to --fast only (full gate requires a clean committed or staged patch-id)")
         data, _ = load_config(repo_root)
         wait = lock_wait_seconds(data)
         with gate_lock(git_dir(repo_root), wait):
             if mode == "fast":
-                checks = evaluate_fast(repo_root)
+                if not working_tree and not has_staged_changes(repo_root):
+                    dirty = tree_dirty_paths(repo_root, staged_scope=False)
+                    if dirty:
+                        shown = ", ".join(dirty[:5]) + (" ..." if len(dirty) > 5 else "")
+                        return _inconclusive(
+                            f"staged diff is empty, but working tree has {len(dirty)} unstaged/untracked change(s): {shown}",
+                            "stage your changes first (`git add ...`) and re-run `vr gate --fast`, "
+                            "or run `vr gate --fast --working-tree` to scan unstaged/untracked changes directly",
+                        )
+                checks = evaluate_fast(repo_root, working_tree=working_tree)
                 verdict = verdict_of(checks)
                 log_paths = _write_failed_logs(repo_root / ".verifyrig" / "run" / "fast", checks)
-                _print_checks("tier=fast", checks, verdict, log_paths=log_paths, repo_root=repo_root)
+                title = "tier=fast, scope=working-tree" if working_tree else "tier=fast"
+                _print_checks(title, checks, verdict, log_paths=log_paths, repo_root=repo_root)
                 return EXIT_PASS if verdict == "PASS" else EXIT_FAIL
             return _run_full(repo_root, staged, base, static_only)
     except GateBusy as exc:

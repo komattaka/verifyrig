@@ -452,6 +452,19 @@ def uninstall(
     return EXIT_PASS
 
 
+def installed_summary(root: Path) -> dict:
+    """Read-only summary of installed verifyrig git hook shims and ``core.hooksPath``."""
+    hooks_path = hooks_path_setting(root)
+    hdir = hooks_dir(root)
+    active = hooks_path is None
+    return {
+        "core_hooks_path": hooks_path,
+        "pre_commit": active and is_shim(hdir / "pre-commit"),
+        "pre_push": active and is_shim(hdir / "pre-push"),
+        "post_commit": active and is_post_commit_shim(hdir / "post-commit"),
+    }
+
+
 def status(cwd: Path) -> int:
     """`vr hooks status`: what is installed, which interpreter, what is chained."""
     try:

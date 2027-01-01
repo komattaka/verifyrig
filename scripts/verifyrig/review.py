@@ -12,14 +12,17 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from . import findings, jsonschema_lite, patchid, verdict
 
 BRIEF_SCHEMA = "verifyrig/brief@1"
 DEFAULT_THREAT_MODEL = Path(".verifyrig") / "threat-model.md"
+LENS_DIR = Path(".verifyrig") / "review-lenses"
+_LENS_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 
 
 def _display(path: Path, root: Path) -> str:
@@ -83,10 +86,69 @@ def resolve_focus_paths(diff_paths: Sequence[str], patterns: Sequence[str]) -> T
     return matched, norm_patterns
 
 
-def spot_id(patterns: Sequence[str], matched_paths: Sequence[str]) -> str:
-    """Deterministic 12-hex identifier for a ``--focus`` spot review."""
+def read_lenses(
+    cwd: Path,
+    repo_root: Path,
+    cli_lenses: Sequence[str] = (),
+    default_lenses: Sequence[str] = (),
+) -> Tuple[List[Dict[str, str]], Optional[str]]:
+    """Resolve and load review lens markdown files (fail-closed on missing/empty/invalid specs)."""
+    ordered: List[str] = []
+    for raw in (*default_lenses, *cli_lenses):
+        spec = str(raw).strip()
+        if not spec:
+            raise verdict.ConfigError("review lens name or path must not be empty")
+        if spec not in ordered:
+            ordered.append(spec)
+    if not ordered:
+        return [], None
+    kit = findings.kit_dir()
+    items: List[Dict[str, str]] = []
+    for spec in ordered:
+        cwd_cand = Path(spec) if Path(spec).is_absolute() else (Path(cwd) / spec)
+        is_path_spec = "/" in spec or "\\" in spec or spec.lower().endswith(".md") or cwd_cand.exists()
+        if is_path_spec:
+            target = cwd_cand
+            label = spec
+        else:
+            if not _LENS_NAME_RE.match(spec) or spec in (".", ".."):
+                raise verdict.ConfigError(f"invalid review lens name {spec!r}")
+            repo_cand = Path(repo_root) / LENS_DIR / f"{spec}.md"
+            kit_cand = kit / "templates" / "review-lenses" / f"{spec}.md"
+            if repo_cand.exists() or repo_cand.is_symlink():
+                target = repo_cand
+            elif kit_cand.exists() or kit_cand.is_symlink():
+                target = kit_cand
+            else:
+                raise verdict.ConfigError(
+                    f"review lens {spec!r} not found",
+                    f"add {(LENS_DIR / (spec + '.md')).as_posix()} or use a built-in lens (security, state-integrity, product-contract)",
+                )
+            label = spec
+        try:
+            raw_bytes = target.read_bytes()
+        except OSError as exc:
+            raise verdict.ConfigError(f"cannot read review lens {label}: {exc.strerror or exc}") from exc
+        text = raw_bytes.decode("utf-8-sig", "replace").strip()
+        if not text:
+            raise verdict.ConfigError(f"review lens {label} is empty")
+        items.append({"name": label, "sha256": hashlib.sha256(raw_bytes).hexdigest(), "text": text})
+    meta_payload = json.dumps(
+        [{"name": item["name"], "sha256": item["sha256"]} for item in items],
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
+    return items, hashlib.sha256(meta_payload).hexdigest()
+
+
+def spot_id(patterns: Sequence[str], matched_paths: Sequence[str], lens_sha: Optional[str] = None) -> str:
+    """Deterministic 12-hex identifier for a ``--focus`` / ``--spot`` review."""
+    obj: Dict[str, Any] = {"patterns": list(patterns), "paths": list(matched_paths)}
+    if lens_sha is not None:
+        obj["lens_sha256"] = lens_sha
     payload = json.dumps(
-        {"patterns": list(patterns), "paths": list(matched_paths)},
+        obj,
         sort_keys=True,
         separators=(",", ":"),
         allow_nan=False,
@@ -119,6 +181,8 @@ def render_brief(
     tm_sha: Optional[str],
     exempt_paths: Optional[List[str]] = None,
     focus_paths: Optional[List[str]] = None,
+    lenses: Optional[Sequence[Dict[str, str]]] = None,
+    lenses_sha: Optional[str] = None,
 ) -> str:
     scope = scope_arg(binding)
     lines = [
@@ -157,6 +221,15 @@ def render_brief(
             "",
             tm_text,
         ]
+    if lenses:
+        lines += [
+            "",
+            f"## Review lenses (sha256 {lenses_sha})",
+            "",
+            "Apply these additional checklists alongside all five required categories (never relax evidence requirements).",
+        ]
+        for item in lenses:
+            lines += ["", f"### Lens: {item['name']} (sha256 {item['sha256'][:12]})", "", item["text"]]
     return "\n".join(lines) + "\n"
 
 
@@ -186,6 +259,8 @@ def brief_meta(
     exempt_paths: Optional[List[str]] = None,
     focus_paths: Optional[List[str]] = None,
     focus_patterns: Optional[List[str]] = None,
+    lenses: Optional[Sequence[Dict[str, str]]] = None,
+    lenses_sha: Optional[str] = None,
 ) -> Dict[str, Any]:
     meta: Dict[str, Any] = {
         "schema": BRIEF_SCHEMA,
@@ -206,6 +281,9 @@ def brief_meta(
         meta["formal_verdict"] = False
     if focus_patterns:
         meta["focus_patterns"] = list(focus_patterns)
+    if lenses:
+        meta["lenses"] = [{"name": item["name"], "sha256": item["sha256"]} for item in lenses]
+        meta["lenses_sha256"] = lenses_sha
     return meta
 
 
@@ -216,6 +294,8 @@ def prepare(
     threat_model: Optional[str] = None,
     no_threat_model: bool = False,
     focus: Optional[Sequence[str]] = None,
+    spot: bool = False,
+    lenses: Optional[Sequence[str]] = None,
 ) -> int:
     try:
         root = patchid.repo_toplevel(cwd)
@@ -231,10 +311,17 @@ def prepare(
             focus_set = set(focus_paths)
             exclude = [p for p in stats.paths if p not in focus_set]
             eff_stats = verdict.diff_stats(root, binding, exclude_paths=exclude)
+        elif spot:
+            if not review_paths:
+                raise verdict.ConfigError("no diff paths available for --spot review")
+            focus_paths = sorted(review_paths)
+            focus_patterns = ["**"]
+            eff_stats = verdict.diff_stats(root, binding, exclude_paths=exempt_paths) if exempt_paths else stats
         else:
             eff_stats = verdict.diff_stats(root, binding, exclude_paths=exempt_paths) if exempt_paths else stats
         tier, tier_reasons = verdict.required_tier(eff_stats, cfg)
         tm_text, tm_sha = read_threat_model(cwd, threat_model, repo_root=root, no_threat_model=no_threat_model)
+        lens_items, lens_sha = read_lenses(cwd, root, lenses or (), cfg.default_lenses)
     except (patchid.PatchIdError, verdict.ConfigError, jsonschema_lite.SchemaError) as exc:
         sys.stderr.write(f"vr review: config error: {getattr(exc, 'message', exc)}\n")
         hint = getattr(exc, "hint", "")
@@ -257,6 +344,8 @@ def prepare(
         tm_sha,
         exempt_paths=exempt_paths or None,
         focus_paths=focus_paths,
+        lenses=lens_items or None,
+        lenses_sha=lens_sha,
     )
     meta = brief_meta(
         binding,
@@ -267,9 +356,11 @@ def prepare(
         exempt_paths=exempt_paths or None,
         focus_paths=focus_paths,
         focus_patterns=focus_patterns,
+        lenses=lens_items or None,
+        lenses_sha=lens_sha,
     )
     if focus_paths and focus_patterns:
-        sid = spot_id(focus_patterns, focus_paths)
+        sid = spot_id(focus_patterns, focus_paths, lens_sha=lens_sha)
         brief_md = write_spot_brief(root, binding, sid, text, meta)
         print(f"spot brief: {brief_md.relative_to(root).as_posix()} (formal_verdict=false)")
         print(f"focus paths: {', '.join(focus_paths)}")
@@ -280,4 +371,6 @@ def prepare(
     print(f"required tier: {tier}")
     if tm_sha is not None:
         print(f"threat model: {threat_model or DEFAULT_THREAT_MODEL.as_posix()} (sha256 {tm_sha[:12]})")
+    if lens_sha is not None:
+        print(f"lenses: {', '.join(item['name'] for item in lens_items)} (sha256 {lens_sha[:12]})")
     return verdict.EXIT_PASS

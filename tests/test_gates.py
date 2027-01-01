@@ -258,9 +258,13 @@ class EntryKindTests(GateCase):
         self.assertTrue(res.passed, res.detail)
         self.assertIn("zero-test guard not applied (unrecognised runner)", res.detail)
 
-    def test_custom_command_with_kind_test_keeps_unrecognised_runner_note(self) -> None:
+    def test_custom_command_with_kind_test_fails_without_runner_unless_allowed(self) -> None:
         res = self.run_kind_entry([PY, "-c", "pass"], "test")
-        self.assertIn("zero-test guard not applied (unrecognised runner)", res.detail)
+        self.assertFalse(res.passed, res.detail)
+        self.assertIn("kind=test requires a recognised test runner", res.detail)
+        allowed = self.run_kind_entry([PY, "-c", "pass"], "test", allow_zero_tests=True)
+        self.assertTrue(allowed.passed, allowed.detail)
+        self.assertIn("allowed by allow_zero_tests", allowed.detail)
 
     def test_custom_script_with_kind_still_fails_on_nonzero_exit(self) -> None:
         for kind in ("e2e", "quality_gate", "check"):

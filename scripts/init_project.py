@@ -149,7 +149,33 @@ def _detect_python(target_repo: Path, notes: list[str]) -> tuple[bool, list[list
     return True, cmds, combined
 
 
-def _detect_node_package(pkg_path: Path, prefix_dir: str | None, notes: list[str]) -> tuple[list[list[str]], str]:
+def _detect_node_pm(pkg_dir: Path, repo_root: Path) -> str:
+    for d in (pkg_dir, repo_root):
+        if (d / "pnpm-lock.yaml").is_file():
+            return "pnpm"
+        if (d / "yarn.lock").is_file():
+            return "yarn"
+    return "npm"
+
+
+def _infer_js_runner(script_val: str) -> str | None:
+    low = script_val.lower()
+    if re.search(r"\bvitest\b", low):
+        return "vitest"
+    if re.search(r"\bjest\b", low):
+        return "jest"
+    if re.search(r"\bplaywright\s+test\b", low):
+        return "playwright"
+    return None
+
+
+def _detect_node_package(
+    pkg_path: Path,
+    prefix_dir: str | None,
+    notes: list[str],
+    repo_root: Path | None = None,
+    recommended_runners: list[dict[str, Any]] | None = None,
+) -> tuple[list[list[str]], str]:
     raw = _read_text_safe(pkg_path)
     if not raw.strip():
         return [], ""
@@ -161,17 +187,26 @@ def _detect_node_package(pkg_path: Path, prefix_dir: str | None, notes: list[str
 
     scripts = pkg.get("scripts") if isinstance(pkg.get("scripts"), dict) else {}
     cmds: list[list[str]] = []
+    pm = _detect_node_pm(pkg_path.parent, repo_root or pkg_path.parent)
 
     def wrap(cmd: list[str]) -> list[str]:
         if not prefix_dir:
             return cmd
         if cmd[0] == "npm":
             return ["npm", "--prefix", prefix_dir, *cmd[1:]]
+        if cmd[0] == "pnpm":
+            return ["pnpm", "--dir", prefix_dir, *cmd[1:]]
+        if cmd[0] == "yarn":
+            return ["yarn", "--cwd", prefix_dir, *cmd[1:]]
         return cmd
 
     test_script = str(scripts.get("test", "")).strip()
     if test_script and test_script != IGNORED_DEFAULT_NPM_TEST:
-        cmds.append(wrap(["npm", "test"]))
+        test_cmd = wrap([pm, "test"])
+        cmds.append(test_cmd)
+        inferred = _infer_js_runner(test_script)
+        if inferred and recommended_runners is not None:
+            recommended_runners.append({"command": test_cmd, "kind": "test", "runner": inferred})
 
     for script_name in ("typecheck", "lint", "build"):
         val = str(scripts.get(script_name, "")).strip()
@@ -494,6 +529,7 @@ def detect_repository_profile(target_repo: Path) -> dict[str, Any]:
 
     stacks: list[str] = []
     candidate_commands: list[list[str]] = []
+    recommended_runners: list[dict[str, Any]] = []
     notes: list[str] = []
 
     has_py, py_cmds, _ = _detect_python(target_repo, notes)
@@ -507,7 +543,13 @@ def detect_repository_profile(target_repo: Path) -> dict[str, Any]:
             node_label = "TypeScript / Node.js" if (pkg_path.parent / "tsconfig.json").is_file() else "Node.js / JavaScript"
             if node_label not in stacks:
                 stacks.append(node_label)
-            node_cmds, _ = _detect_node_package(pkg_path, prefix, notes)
+            node_cmds, _ = _detect_node_package(
+                pkg_path,
+                prefix,
+                notes,
+                repo_root=target_repo,
+                recommended_runners=recommended_runners,
+            )
             candidate_commands.extend(node_cmds)
 
     if (target_repo / "go.mod").is_file():
@@ -546,6 +588,17 @@ def detect_repository_profile(target_repo: Path) -> dict[str, Any]:
     git_remote = detect_git_remote(target_repo)
     if git_remote is False:
         notes.append(NO_REMOTE_NOTE)
+        hook_file = target_repo / ".git" / "hooks" / "pre-commit"
+        has_shim = False
+        try:
+            has_shim = hook_file.is_file() and b"verifyrig git hook shim" in hook_file.read_bytes()[:400]
+        except OSError:
+            has_shim = False
+        if not has_shim:
+            notes.append(
+                "enforce_at is \"commit\" and the opt-in verifyrig pre-commit hook is not installed; "
+                "run `vr hooks install` (or remember to `git add` before `vr gate --fast`)."
+            )
 
     domain_signals, domain_scan_incomplete = _detect_domain_signals(target_repo)
     notes.extend(domain_scan_incomplete)
@@ -562,6 +615,7 @@ def detect_repository_profile(target_repo: Path) -> dict[str, Any]:
         "readme_headings": readme_headings,
         "readme_excerpt": readme_excerpt,
         "candidate_commands": candidate_commands,
+        "recommended_runners": recommended_runners,
         "hub_files": hub_files,
         "ci_workflows": ci_workflows,
         "existing_governance": existing_governance,
@@ -693,7 +747,10 @@ def render_onboarding_brief(
     if tier == "light":
         section_2_md = f"""## 2. Adoption Tier: `light` (Quick-Start Escape Hatch)
 - **Active Now**: Thin root `AGENTS.md` (`<= 90` lines), `D-001` hard invariants in `docs/decisions/decision-ledger.md`, and deterministic Layer 1 checks in `.verifyrig/gates.json`.
-- **Deferred Until Needed**: Mandatory independent-verifier runs and `trace-eval` Mode B (`N = 10–15` trials).
+- **Low-Friction Independent Audit (Recommended at Milestones)**: Run a one-command fresh-context spot review without formal `layer1.json` or Mode B overhead:
+  - Prepare brief: `python3 .verifyrig/scripts/vr.py review --prepare --spot --lens security --lens state-integrity`
+  - Or headless runner: `python3 .verifyrig/scripts/vr.py review --runner --spot --lens security --lens state-integrity --author-tool <tool> --author-model <model> --author-tier standard`
+- **Deferred Until Needed**: Mandatory push-time formal verdicts and `trace-eval` Mode B (`N = 10–15` trials).
 - **Selected Harness Replay Hint (when ready to graduate, from `{profile}` profile)**:
   - Isolation: {replay_isolation}
   - Command pattern (`{replay_mode}`): `{replay_cmd}`
@@ -755,7 +812,7 @@ def render_onboarding_brief(
         else:
             disabled.append("`post-commit: off`")
         if preset == "minimal":
-            disabled.append("mandatory push-time Layer 2 review (use `--focus` spot reviews manually)")
+            disabled.append("mandatory push-time Layer 2 review (use `vr review --prepare|--runner --spot --lens ...` at milestones)")
         reasons_md = "\n".join(f"  - {r}" for r in (posture_reasons or [])) or "  - explicit selection"
         disabled_md = ", ".join(disabled) if disabled else "None"
         posture_md = (
@@ -768,6 +825,14 @@ def render_onboarding_brief(
             f"- **Selection Rationale**:\n{reasons_md}\n"
             "- **Rule Recording**: Reflect BOTH enabled and explicitly OFF features in 1–2 lines inside "
             "`AGENTS.md` (or `.verifyrig/decision-ledger.md` in `local` mode).\n"
+        )
+
+    recommended_runners_md = ""
+    if detected.get("recommended_runners"):
+        runner_json = json.dumps(detected["recommended_runners"], indent=2)
+        recommended_runners_md = (
+            "\n### Recommended Explicit `runner` Entries (for Wrapped JS/TS Test Scripts)\n"
+            f"```json\n{runner_json}\n```\n"
         )
 
     return f"""# verifyrig Onboarding Brief (`{detected["repo_name"]}`)
@@ -788,6 +853,7 @@ def render_onboarding_brief(
 
 ### Candidate Layer 1 Verification Commands
 {cmds_md}
+{recommended_runners_md}
 
 ### Detected Domain Verification Signals
 {domain_md}

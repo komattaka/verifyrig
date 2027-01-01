@@ -49,6 +49,7 @@ except ImportError:
 SCHEMA_ID = "verifyrig/decision@1"
 SCHEMA_FILE = "decision.schema.json"
 STORE_RELPATH = Path(".verifyrig") / "decisions.jsonl"
+PENDING_RELPATH = Path(".verifyrig") / "run" / "decisions.pending.jsonl"
 ACTIVE_SCHEMA_ID = "verifyrig/decisions-active@1"
 GENESIS = "0" * 64
 TS_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
@@ -641,12 +642,308 @@ def _cmd_show(store: Store, args: Any, now: datetime) -> int:
     return EXIT_PASS
 
 
+# --------------------------------------------------------------------------- pending drafts
+
+
+def pending_path(root: Path) -> Path:
+    return Path(root) / PENDING_RELPATH
+
+
+def _draft_id(draft: Dict[str, Any]) -> str:
+    return sha256_text(canonical(draft))[:12]
+
+
+def _batch_confirm_code(entries: Sequence[Dict[str, Any]]) -> str:
+    payload = [{"draft_id": e["draft_id"], "draft": e["draft"]} for e in entries]
+    return sha256_text(canonical(payload))[:8]
+
+
+def _load_pending_unlocked(root: Path) -> List[Dict[str, Any]]:
+    path = pending_path(root)
+    if path.is_symlink():
+        raise DecisionError(f"{PENDING_RELPATH.as_posix()} must not be a symlink")
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        raise DecisionError(f"cannot read {PENDING_RELPATH.as_posix()}: {exc.strerror or exc}") from exc
+    if not raw.strip():
+        return []
+    out: List[Dict[str, Any]] = []
+    for line_no, raw_line in enumerate(raw.splitlines(), start=1):
+        if not raw_line.strip():
+            continue
+        try:
+            obj = json.loads(raw_line.decode("utf-8"), parse_constant=_reject_constant)
+        except (UnicodeDecodeError, ValueError) as exc:
+            raise DecisionError(f"{PENDING_RELPATH.as_posix()} line {line_no}: invalid JSON: {exc}") from exc
+        if (
+            not isinstance(obj, dict)
+            or not isinstance(obj.get("draft_id"), str)
+            or not obj["draft_id"].strip()
+            or not isinstance(obj.get("draft"), dict)
+            or not isinstance(obj.get("queued_at"), str)
+        ):
+            raise DecisionError(f"{PENDING_RELPATH.as_posix()} line {line_no}: invalid pending draft entry")
+        out.append(obj)
+    return out
+
+
+def load_pending(root: Path) -> List[Dict[str, Any]]:
+    """Return all queued unapproved decision drafts (does not touch ``decisions.jsonl``)."""
+    return _load_pending_unlocked(root)
+
+
+def pending_count(root: Path) -> int:
+    return len(load_pending(root))
+
+
+def _write_pending_atomic(root: Path, entries: Sequence[Dict[str, Any]]) -> None:
+    path = pending_path(root)
+    if not entries:
+        if path.exists() or path.is_symlink():
+            path.unlink()
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.parent / f"{path.name}.{os.getpid()}.tmp"
+    content = "".join(canonical(dict(e)) + "\n" for e in entries).encode("utf-8")
+    try:
+        tmp.write_bytes(content)
+        os.replace(str(tmp), str(path))
+    except OSError as exc:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+        raise DecisionError(f"cannot write {PENDING_RELPATH.as_posix()}: {exc.strerror or exc}") from exc
+
+
+def queue_draft(root: Path, draft: Any, now: Optional[datetime] = None) -> Tuple[Dict[str, Any], bool]:
+    """Validate and queue a decision draft in ``.verifyrig/run/decisions.pending.jsonl``.
+
+    Returns ``(entry, created)``. Duplicate drafts are deduplicated idempotently.
+    Never modifies ``.verifyrig/decisions.jsonl``.
+    """
+    moment = now or utc_now()
+    record, _ = make_record(draft, moment)
+    clean_draft = dict(draft)
+    did = _draft_id(clean_draft)
+    with _decision_lock(root):
+        store = load_store(root)
+        known = {r["id"] for r in store.records}
+        missing = [s for s in record["supersedes"] if s not in known]
+        if missing:
+            raise DecisionError("supersedes unknown id(s): " + ", ".join(missing))
+        entries = _load_pending_unlocked(root)
+        for existing in entries:
+            if existing["draft_id"] == did:
+                return existing, False
+        entry: Dict[str, Any] = {
+            "draft_id": did,
+            "queued_at": fmt_ts(moment),
+            "draft": clean_draft,
+        }
+        entries.append(entry)
+        _write_pending_atomic(root, entries)
+        return entry, True
+
+
+def _resolve_pending_entries(entries: Sequence[Dict[str, Any]], idents: Sequence[str]) -> List[Dict[str, Any]]:
+    if not idents:
+        return list(entries)
+    selected: List[Dict[str, Any]] = []
+    seen: set = set()
+    for ident in idents:
+        exact = [e for e in entries if e["draft_id"] == ident]
+        if exact:
+            match = exact[0]
+        else:
+            prefix = [e for e in entries if e["draft_id"].startswith(ident)] if len(ident) >= 6 else []
+            if len(prefix) == 1:
+                match = prefix[0]
+            elif len(prefix) > 1:
+                raise DecisionError(f"pending draft id prefix {ident!r} is ambiguous")
+            else:
+                raise DecisionError(f"no pending draft with id {ident!r} (see `vr decision review-pending --list`)")
+        if match["draft_id"] not in seen:
+            seen.add(match["draft_id"])
+            selected.append(match)
+    return selected
+
+
+def _preview_pending(entry: Dict[str, Any], statements: Dict[str, str], index: Optional[int] = None) -> str:
+    draft = entry["draft"]
+    header = f"[{index}] draft {entry['draft_id']} (queued {entry['queued_at']})" if index is not None else f"draft {entry['draft_id']} (queued {entry['queued_at']})"
+    lines = [
+        header,
+        f"  statement: {draft['statement']}",
+        f"  scope:     {', '.join(draft['scope'])}",
+    ]
+    if "check" in draft:
+        lines.append(f"  check:     {' '.join(draft['check'])}")
+    src = draft["source"]
+    lines.append(f"  source:    {src['kind']} {src['ref']}")
+    lines.append(f"  quote:     {src['utterance']!r}")
+    for sup in draft.get("supersedes", []):
+        lines.append(f"  supersedes {sup}: {statements.get(sup, '?')}")
+    if "expires_at" in draft:
+        lines.append(f"  expires:   {draft['expires_at']}")
+    return "\n".join(lines)
+
+
+def _approve_entries(
+    root: Path,
+    to_approve: Sequence[Dict[str, Any]],
+    rejected_ids: Optional[set] = None,
+) -> List[Dict[str, Any]]:
+    """Append approved drafts to ``decisions.jsonl`` one by one, removing each from pending after commit."""
+    reject_set = rejected_ids or set()
+    committed: List[Dict[str, Any]] = []
+    for entry in to_approve:
+        record, _ = make_record(entry["draft"], utc_now())
+        stored = append_record(root, record)
+        committed.append(stored)
+        with _decision_lock(root):
+            current = _load_pending_unlocked(root)
+            remaining = [e for e in current if e["draft_id"] != entry["draft_id"]]
+            _write_pending_atomic(root, remaining)
+    if reject_set:
+        with _decision_lock(root):
+            current = _load_pending_unlocked(root)
+            remaining = [e for e in current if e["draft_id"] not in reject_set]
+            _write_pending_atomic(root, remaining)
+    return committed
+
+
+def _cmd_draft(root: Path, cwd: Path, args: Any) -> int:
+    flags = draft_from_flags(args)
+    if args.source_file is not None:
+        if flags:
+            raise DecisionError("--from cannot be combined with field flags")
+        draft = draft_from_file(args.source_file, cwd)
+    else:
+        draft = flags
+    try:
+        entry, created = queue_draft(root, draft)
+    except StoreError as exc:
+        return _inconclusive(exc)
+    verb = "queued" if created else "already queued"
+    print(f"{verb} {entry['draft_id']} in {PENDING_RELPATH.as_posix()} (awaiting human review via `vr decision review-pending`)")
+    return EXIT_PASS
+
+
+def _confirm_batch(entries: Sequence[Dict[str, Any]], statements: Dict[str, str]) -> bool:
+    code = _batch_confirm_code(entries)
+    print(f"\nApprove {len(entries)} pending decision draft(s)?")
+    for idx, entry in enumerate(entries, start=1):
+        print(_preview_pending(entry, statements, index=idx))
+    try:
+        typed = input(f"Type the batch confirmation code ({code}) to record all {len(entries)}; anything else cancels: ")
+    except (EOFError, KeyboardInterrupt):
+        typed = ""
+    return typed.strip().lower() == code
+
+
+def _cmd_approve(root: Path, args: Any) -> int:
+    try:
+        store = load_store(root)
+    except StoreError as exc:
+        return _inconclusive(exc)
+    entries = load_pending(root)
+    if not entries:
+        print(f"decisions: no pending drafts in {PENDING_RELPATH.as_posix()}")
+        return EXIT_PASS
+    selected = _resolve_pending_entries(entries, args.ids)
+    if not _is_interactive():
+        _err("refused: only a human at a terminal can approve pending decisions (stdin and stdout must both be a TTY).")
+        _err("Ask the human to run, in their own terminal:")
+        _err("  python3 .verifyrig/scripts/vr.py decision review-pending   (Windows: py -3 ...)")
+        return EXIT_CONFIG
+    statements = {r["id"]: r["statement"] for r in store.records}
+    if not _confirm_batch(selected, statements):
+        _err("not confirmed: nothing was written and pending drafts remain unchanged")
+        return EXIT_FAIL
+    try:
+        committed = _approve_entries(root, selected)
+    except StoreError as exc:
+        return _inconclusive(exc)
+    ids = ", ".join(r["id"] for r in committed)
+    print(f"recorded {len(committed)} decision(s) in {STORE_RELPATH.as_posix()}: {ids} (commit it; it is tracked)")
+    return EXIT_PASS
+
+
+def _cmd_review_pending(root: Path, args: Any) -> int:
+    try:
+        store = load_store(root)
+    except StoreError as exc:
+        return _inconclusive(exc)
+    entries = load_pending(root)
+    if args.json:
+        print(json.dumps(entries, indent=2, sort_keys=True, allow_nan=False))
+        return EXIT_PASS
+    if args.list:
+        if not entries:
+            print("(no pending decision drafts)")
+            return EXIT_PASS
+        for entry in entries:
+            d = entry["draft"]
+            print(f"{entry['draft_id']}  [pending {entry['queued_at']}]  {_one_line(d['statement'])}  (scope: {', '.join(d['scope'])})")
+        return EXIT_PASS
+    if not entries:
+        print("(no pending decision drafts)")
+        return EXIT_PASS
+    if not _is_interactive():
+        _err("refused: interactive review requires a human at a terminal (use --list or --json to inspect).")
+        return EXIT_CONFIG
+    statements = {r["id"]: r["statement"] for r in store.records}
+    approved: List[Dict[str, Any]] = []
+    rejected_ids: set = set()
+    for idx, entry in enumerate(entries, start=1):
+        print("")
+        print(_preview_pending(entry, statements, index=idx))
+        try:
+            choice = input("Action [a=approve / r=reject / s=skip / q=quit]: ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            choice = "q"
+        if choice in ("a", "approve"):
+            approved.append(entry)
+        elif choice in ("r", "reject"):
+            rejected_ids.add(entry["draft_id"])
+        elif choice in ("q", "quit"):
+            break
+    if not approved and not rejected_ids:
+        print("no changes made; pending drafts kept")
+        return EXIT_PASS
+    if approved:
+        if not _confirm_batch(approved, statements):
+            _err("not confirmed: nothing was written and pending drafts remain unchanged")
+            return EXIT_FAIL
+    try:
+        committed = _approve_entries(root, approved, rejected_ids=rejected_ids)
+    except StoreError as exc:
+        return _inconclusive(exc)
+    if committed:
+        ids = ", ".join(r["id"] for r in committed)
+        print(f"recorded {len(committed)} decision(s) in {STORE_RELPATH.as_posix()}: {ids} (commit it; it is tracked)")
+    if rejected_ids:
+        print(f"rejected {len(rejected_ids)} pending draft(s)")
+    return EXIT_PASS
+
+
 def run(cwd: Path, args: Any) -> int:
-    """Dispatch ``vr decision <add|list|show|active|check>``."""
+    """Dispatch ``vr decision <add|draft|review-pending|approve|list|show|active|check>``."""
     try:
         root = patchid.repo_toplevel(cwd)
         if args.decision_command == "add":
             return _cmd_add(root, cwd, args)
+        if args.decision_command == "draft":
+            return _cmd_draft(root, cwd, args)
+        if args.decision_command == "review-pending":
+            return _cmd_review_pending(root, args)
+        if args.decision_command == "approve":
+            return _cmd_approve(root, args)
         try:
             store = load_store(root)
         except StoreError as exc:

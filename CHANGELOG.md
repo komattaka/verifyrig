@@ -3,6 +3,21 @@
 All notable changes to **verifyrig** are documented in this file.
 The project adopts [Semantic Versioning](https://semver.org/) starting at `0.8.0`.
 
+## [0.11.0] - 2027-01-01
+
+### Added
+- **`vr gate --fast --working-tree` & vacuous-PASS guard (`scripts/verifyrig/gates.py`, `scripts/vr.py`)**: Prevents `vr gate --fast` from silently passing on 0 staged files when unstaged or untracked changes exist (returns `INCONCLUSIVE`, exit 2, with `git add` / `--working-tree` guidance). Added explicit `--working-tree` scope (`--fast` only; `--full --working-tree` exits 3) scanning staged, unstaged, and untracked files for secrets, bypass markers, and test weakening.
+- **Multi-runner `zero-test guard` & explicit `"runner"` key (`scripts/verifyrig/gates.py`)**: Extended ANSI-aware zero-test detection and `tests_ran` extraction to `vitest`, `jest`, `playwright`, `go-test`, and `cargo-test` alongside `pytest` and `unittest`. Added optional `"runner"` entry key for wrapper commands (`pnpm test`, `npm test`, `yarn test`) plus unambiguous output auto-detection fallback.
+- **Hook-missing reminder for `enforce_at: "commit"` (`scripts/verifyrig/hooks.py`, `scripts/verifyrig/status.py`, `scripts/init_project.py`)**: Added read-only `hooks.installed_summary()`, non-blocking `hooks_warning` in `vr status`, and onboarding notes when `enforce_at: "commit"` is configured without an installed verifyrig `pre-commit` shim.
+- **Low-friction independent audit `--spot` & `--lens` (`scripts/verifyrig/review.py`, `scripts/verifyrig/runner.py`, `scripts/verifyrig/verdict.py`, `templates/review-lenses/`, `playbooks/feature-light.md`)**: Added `--spot` (all non-exempt diff paths without requiring `layer1.json` or writing formal verdicts), repeatable `--lens <name|FILE>`, `verdict.default_lenses`, and starter lenses (`security`, `state-integrity`, `product-contract`) without expanding `templates/verifier-brief.md`.
+- **D16 pending draft queue & milestone batch approval (`scripts/verifyrig/decisions.py`, `scripts/verifyrig/status.py`, `scripts/vr.py`)**: Added `vr decision draft` (non-TTY safe, writes `.verifyrig/run/decisions.pending.jsonl`, never mutates `decisions.jsonl`), `vr decision review-pending [--list|--json]`, `vr decision approve [draft_id ...]`, and `pending_decisions` count in `vr status`. Approval requires a human TTY and a single batch 8-hex confirmation code bound to every selected draft.
+- **Python virtualenv resolution & `{python}` token (`scripts/verifyrig/gates.py`)**: Added `{python}` expansion, optional top-level/entry `"python"` (`<venv>`, `<path>`, `"auto"`, `"sys"`), `VERIFYRIG_GATE_PYTHON`, automatic repo `.venv`/`venv` discovery when invoked under system Python, and case-preserving `PATH` prepending so tool shims (`pytest`, `ruff`, `mypy`) resolve inside the virtualenv.
+- **Package-manager & JS/TS runner hints in `init_project.py`**: Detects `pnpm-lock.yaml` / `yarn.lock` and emits recommended explicit `{"command": [...], "kind": "test", "runner": "..."}` snippets in `.verifyrig/onboarding-brief.md` while keeping flat starter `candidate_commands` compatibility.
+- **Verdict core compatibility**: Added `(0, 11)` to `verdict.SUPPORTED_KIT` and bumped `KIT_VERSION` to `"0.11.0"`.
+
+### Changed
+- **Fail-closed `kind: "test"` (`scripts/verifyrig/gates.py`)**: Entries explicitly labeled `kind: "test"` now fail if no test runner can be identified (via argv, explicit `"runner"`, or unambiguous output) unless `allow_zero_tests: true` is set.
+
 ## [0.10.1] - 2026-12-30
 
 ### Fixed

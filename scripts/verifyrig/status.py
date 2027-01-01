@@ -16,7 +16,7 @@ import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from . import jsonschema_lite, ladder, patchid, posture, verdict
+from . import decisions, gates, hooks, jsonschema_lite, ladder, patchid, posture, verdict
 
 VR = "python3 .verifyrig/scripts/vr.py"
 
@@ -72,14 +72,53 @@ def _add_posture(state: Dict[str, Any], root: Path) -> None:
     }
 
 
+def _add_hooks_warning(state: Dict[str, Any], root: Path) -> None:
+    try:
+        data, err = gates.load_config(root)
+        if err:
+            return
+        vsec = data.get("verdict")
+        enforce_at = vsec.get("enforce_at", "push") if isinstance(vsec, dict) else "push"
+        if enforce_at != "commit":
+            return
+        info = hooks.installed_summary(root)
+        if info["core_hooks_path"] is not None:
+            state["hooks_warning"] = (
+                f"verdict.enforce_at is 'commit' but core.hooksPath is set ({info['core_hooks_path']}); "
+                "verifyrig pre-commit hook will not run"
+            )
+        elif not info["pre_commit"]:
+            state["hooks_warning"] = (
+                "verdict.enforce_at is 'commit' but the verifyrig pre-commit hook is not installed; "
+                "run `vr hooks install`"
+            )
+    except Exception as exc:  # noqa: BLE001 - a reminder never crashes
+        state["problems"].append(f"hooks check unavailable: {exc.__class__.__name__}: {exc}")
+
+
+def _add_pending_decisions(state: Dict[str, Any], root: Path) -> None:
+    try:
+        state["pending_decisions"] = decisions.pending_count(root)
+    except decisions.DecisionError as exc:
+        state["pending_decisions"] = None
+        state["problems"].append(f"pending decisions unavailable: {exc}")
+
+
 def derive(cwd: Path, staged: bool = False, base: Optional[str] = None, range_scope: bool = False) -> Dict[str, Any]:
     state: Dict[str, Any] = {
         "state": "unknown", "patch_id": None, "scope": None, "verdict": None,
         "attested_by": None, "round": None, "failed_rounds": None, "repeated_root_causes": [],
-        "failed_verdicts": [], "ladder": None, "posture": None, "problems": [], "next": [],
+        "failed_verdicts": [], "ladder": None, "posture": None, "hooks_warning": None,
+        "pending_decisions": 0, "problems": [], "next": [],
     }
     try:
         root = patchid.repo_toplevel(cwd)
+    except patchid.PatchIdError as exc:
+        state["problems"] = [exc.message] + ([exc.hint] if exc.hint else [])
+        return state
+    _add_hooks_warning(state, root)
+    _add_pending_decisions(state, root)
+    try:
         staged = patchid.default_staged(root, staged, base, range_scope)
         binding, _ = patchid.compute(root, staged=staged, base=base)
     except patchid.PatchIdError as exc:
@@ -147,7 +186,8 @@ def run(
     except Exception as exc:  # noqa: BLE001 - a reminder never crashes the caller's hook
         state = {"state": "unknown", "patch_id": None, "scope": None, "verdict": None, "attested_by": None,
                  "round": None, "failed_rounds": None, "repeated_root_causes": [], "failed_verdicts": [],
-                 "ladder": None, "problems": [f"{exc.__class__.__name__}: {exc}"], "next": []}
+                 "ladder": None, "hooks_warning": None, "pending_decisions": 0,
+                 "problems": [f"{exc.__class__.__name__}: {exc}"], "next": []}
     if as_json:
         print(json.dumps(state, indent=2, sort_keys=True, allow_nan=False))
         return 0
@@ -171,6 +211,14 @@ def run(
         if isinstance(pstate, dict) and pstate.get("needs_review"):
             kinds = ", ".join(t.get("kind", "?") for t in pstate.get("triggers", []))
             print(f"  posture review due: {kinds} (run `vr posture check` / `vr posture review`)")
+        if state.get("hooks_warning"):
+            print(f"  warning: {state['hooks_warning']}")
+        pending_n = state.get("pending_decisions")
+        if isinstance(pending_n, int) and pending_n > 0:
+            print(
+                f"  pending decisions: {pending_n} draft(s) awaiting human review "
+                "(run `vr decision review-pending`)"
+            )
         for n in state["next"]:
             print(f"  next: {n}")
     return 0

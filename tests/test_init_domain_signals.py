@@ -394,9 +394,12 @@ class OnboardingPromptTests(unittest.TestCase):
         self.assertIn("approval", phase4)
 
     def test_prompt_entry_keys_match_the_gate(self) -> None:
-        keys = ", ".join(f"`{k}`" for k in ("command", "tier", "changed_glob", "kind", "allow_zero_tests"))
+        keys = ", ".join(f"`{k}`" for k in ("command", "tier", "changed_glob", "kind", "allow_zero_tests", "runner", "python"))
         self.assertIn(keys, self.text)
-        self.assertEqual(sorted(gates.ENTRY_KEYS), sorted(["command", "tier", "changed_glob", "kind", "allow_zero_tests"]))
+        self.assertEqual(
+            sorted(gates.ENTRY_KEYS),
+            sorted(["command", "tier", "changed_glob", "kind", "allow_zero_tests", "runner", "python"]),
+        )
         for kind in gates.ENTRY_KINDS:
             self.assertIn(f"`{kind}`", self.text)
 

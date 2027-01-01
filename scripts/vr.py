@@ -91,11 +91,17 @@ def _build_parser() -> argparse.ArgumentParser:
     p_diff = sub.add_parser("diff", help="print the pinned diff the patch-id is computed from")
     _add_scope(p_diff)
 
-    p_gate = sub.add_parser("gate", help="Layer 1 gate: --fast (staged, every commit) or --full (clean tree, writes layer1.json)")
+    p_gate = sub.add_parser("gate", help="Layer 1 gate: --fast (staged or --working-tree) or --full (clean tree, writes layer1.json)")
     tier = p_gate.add_mutually_exclusive_group(required=True)
     tier.add_argument("--fast", dest="tier", action="store_const", const="fast")
     tier.add_argument("--full", dest="tier", action="store_const", const="full")
-    _add_scope(p_gate)
+    g_scope = p_gate.add_mutually_exclusive_group()
+    g_scope.add_argument("--base", default=None, help="base ref (range scope; default resolution in design §3.2)")
+    g_scope.add_argument("--staged", action="store_true", help="index vs HEAD (empty tree on an unborn branch)")
+    g_scope.add_argument("--range", dest="range_scope", action="store_true",
+                         help="range scope with the default base resolution, even when enforce_at is commit")
+    g_scope.add_argument("--working-tree", dest="working_tree", action="store_true",
+                         help="--fast only: scan staged, unstaged, and untracked files directly")
 
     p_review = sub.add_parser("review", help="--prepare: write the brief; --runner: launch the headless verifier (attested_by vr)")
     mode = p_review.add_mutually_exclusive_group(required=True)
@@ -119,6 +125,18 @@ def _build_parser() -> argparse.ArgumentParser:
         default=[],
         metavar="GLOB",
         help="spot audit only matching diff paths (repeatable; never writes a formal verdict)",
+    )
+    p_review.add_argument(
+        "--spot",
+        action="store_true",
+        help="spot audit without requiring layer1.json or writing a formal verdict (all non-exempt diff paths unless --focus is set)",
+    )
+    p_review.add_argument(
+        "--lens",
+        action="append",
+        default=[],
+        metavar="NAME|FILE",
+        help="append a review lens checklist (built-in, .verifyrig/review-lenses/<name>.md, or file path; repeatable)",
     )
     p_review.add_argument("--tier", default=None, choices=("light", "standard", "high"), help="--runner: verifier tier (default: required)")
     _add_author(p_review, required=False)
@@ -225,21 +243,34 @@ def _build_parser() -> argparse.ArgumentParser:
     p_prop.add_argument("--lag-days", type=int, default=30, help="a merge is mature for the escape rate after N days (default 30)")
     p_prop.add_argument("--abandon-days", type=int, default=14, help="no merge within N days is abandonment (default 14)")
 
-    p_dec = sub.add_parser("decision", help="human decisions as data: add (human at a terminal only)|list|show|active|check")
-    dsub = p_dec.add_subparsers(dest="decision_command", metavar="<add|list|show|active|check>", parser_class=_Parser)
+    p_dec = sub.add_parser("decision", help="human decisions as data: add|draft|review-pending|approve|list|show|active|check")
+    dsub = p_dec.add_subparsers(
+        dest="decision_command",
+        metavar="<add|draft|review-pending|approve|list|show|active|check>",
+        parser_class=_Parser,
+    )
     dsub.required = True
-    p_add = dsub.add_parser("add", help="record a decision; a human at a terminal types the shown id (agents draft with --from)")
-    p_add.add_argument("--from", dest="source_file", default=None, metavar="FILE",
-                       help="agent-drafted JSON: statement, scope, [check], source {kind, ref, utterance}, [supersedes], [expires_at]")
-    p_add.add_argument("--statement", default=None)
-    p_add.add_argument("--scope", action="append", default=[], metavar="GLOB", help="path glob (repeatable)")
-    p_add.add_argument("--supersedes", action="append", default=[], metavar="ID")
-    p_add.add_argument("--expires-at", dest="expires_at", default=None, metavar="UTC", help="YYYY-MM-DDTHH:MM:SSZ")
-    p_add.add_argument("--source-kind", dest="source_kind", default=None, choices=("human-chat", "human-cli", "doc"))
-    p_add.add_argument("--source-ref", dest="source_ref", default=None, metavar="REF")
-    p_add.add_argument("--utterance", default=None, help="the human's quoted words (only their sha256 is stored)")
-    p_add.add_argument("--check", nargs=argparse.REMAINDER, default=[], metavar="ARGV",
-                       help="a gates.json-style command that gates the decision (argv, must be last)")
+    for cmd_name, cmd_help in (
+        ("add", "record a decision; a human at a terminal types the shown id (agents draft with --from)"),
+        ("draft", "queue an unapproved draft in .verifyrig/run/decisions.pending.jsonl (non-TTY allowed)"),
+    ):
+        p_d = dsub.add_parser(cmd_name, help=cmd_help)
+        p_d.add_argument("--from", dest="source_file", default=None, metavar="FILE",
+                         help="agent-drafted JSON: statement, scope, [check], source {kind, ref, utterance}, [supersedes], [expires_at]")
+        p_d.add_argument("--statement", default=None)
+        p_d.add_argument("--scope", action="append", default=[], metavar="GLOB", help="path glob (repeatable)")
+        p_d.add_argument("--supersedes", action="append", default=[], metavar="ID")
+        p_d.add_argument("--expires-at", dest="expires_at", default=None, metavar="UTC", help="YYYY-MM-DDTHH:MM:SSZ")
+        p_d.add_argument("--source-kind", dest="source_kind", default=None, choices=("human-chat", "human-cli", "doc"))
+        p_d.add_argument("--source-ref", dest="source_ref", default=None, metavar="REF")
+        p_d.add_argument("--utterance", default=None, help="the human's quoted words (only their sha256 is stored)")
+        p_d.add_argument("--check", nargs=argparse.REMAINDER, default=[], metavar="ARGV",
+                         help="a gates.json-style command that gates the decision (argv, must be last)")
+    p_drp = dsub.add_parser("review-pending", help="review queued decision drafts interactively (or --list/--json)")
+    p_drp.add_argument("--list", action="store_true", help="list pending drafts without prompting")
+    p_drp.add_argument("--json", action="store_true", help="print pending drafts as JSON")
+    p_dap = dsub.add_parser("approve", help="batch-approve pending drafts with one confirmation code (human TTY only)")
+    p_dap.add_argument("ids", nargs="*", metavar="DRAFT_ID", help="draft ids or prefixes (default: all pending)")
     p_dlist = dsub.add_parser("list", help="every record with its status (active, expired, superseded)")
     p_dlist.add_argument("--json", action="store_true")
     p_dshow = dsub.add_parser("show", help="print one record by id")
@@ -406,7 +437,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.command == "gate":
         from verifyrig import gates
 
-        return gates.run_gate(Path.cwd(), args.tier, staged=args.staged, base=args.base)
+        return gates.run_gate(
+            Path.cwd(),
+            args.tier,
+            staged=args.staged,
+            base=args.base,
+            working_tree=bool(getattr(args, "working_tree", False)),
+        )
     if args.command == "review":
         if args.runner:
             if not (args.author_tool and args.author_model and args.author_tier):
@@ -415,13 +452,15 @@ def main(argv: Optional[List[str]] = None) -> int:
 
             return runner.run(Path.cwd(), _author(args), staged=args.staged, base=args.base, tier=args.tier,
                               threat_model=args.threat_model, cost=_cost(args),
-                              no_threat_model=args.no_threat_model, focus=args.focus)
+                              no_threat_model=args.no_threat_model, focus=args.focus,
+                              spot=args.spot, lenses=args.lens)
         if args.tier:
             _build_parser().error("--tier applies to --runner only")
         from verifyrig import review
 
         return review.prepare(Path.cwd(), staged=args.staged, base=args.base, threat_model=args.threat_model,
-                              no_threat_model=args.no_threat_model, focus=args.focus)
+                              no_threat_model=args.no_threat_model, focus=args.focus,
+                              spot=args.spot, lenses=args.lens)
     if args.command == "version":
         from verifyrig import KIT_VERSION, kit_manifest
 

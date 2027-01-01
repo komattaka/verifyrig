@@ -40,9 +40,10 @@ TIERS = ("light", "standard", "high")
 TIER_RANK = {t: i for i, t in enumerate(TIERS)}
 SEVERITY = {"PASS": 0, "INCONCLUSIVE": 1, "FAIL": 2}
 SEVERITY_POLICIES = ("strict", "balanced")
-SUPPORTED_KIT = ((0, 10), (0, 9), (0, 8), (0, 5))  # major.minor values whose verdicts this core accepts
+SUPPORTED_KIT = ((0, 11), (0, 10), (0, 9), (0, 8), (0, 5))  # major.minor values whose verdicts this core accepts
 VERDICT_CONFIG_KEYS = (
-    "enforce_at", "storage", "severity_policy", "high_risk_paths", "small", "evidence_paths", "runner", "base"
+    "enforce_at", "storage", "severity_policy", "high_risk_paths", "small", "evidence_paths", "runner", "base",
+    "default_lenses",
 )
 DEFAULT_SMALL = {"max_files": 1, "max_lines": 40}
 VERDICTS_DIR = Path(".verifyrig") / "verdicts"
@@ -70,6 +71,7 @@ class VerdictConfig:
     small_max_files: int = DEFAULT_SMALL["max_files"]
     small_max_lines: int = DEFAULT_SMALL["max_lines"]
     evidence_paths: List[str] = field(default_factory=list)
+    default_lenses: List[str] = field(default_factory=list)
     gates_sha256: Optional[str] = None
 
 
@@ -126,6 +128,8 @@ def load_config(repo_root: Path) -> VerdictConfig:
         for p in cfg.evidence_paths:
             if findings.normalize_path(p) is None:
                 raise ConfigError(f"gates.json verdict.evidence_paths entry {p!r} is not a repository-relative path")
+    if "default_lenses" in section:
+        cfg.default_lenses = _str_list(section["default_lenses"], "default_lenses")
     small = section.get("small", DEFAULT_SMALL)
     if not isinstance(small, dict) or set(small) - set(DEFAULT_SMALL):
         raise ConfigError("gates.json verdict.small must be an object with max_files and max_lines")
