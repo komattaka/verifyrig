@@ -179,7 +179,7 @@ TABLE = [
      "INCONCLUSIVE", "misses diff path(s): tests/test_rate.py"),
     ("fewer_than_five_categories_is_inconclusive", {"coverage": {
         "paths_reviewed": ["src/rate.py", "tests/test_rate.py"], "categories_checked": CATS[:4]}},
-     "INCONCLUSIVE", "categories not checked: hygiene_security"),
+     "INCONCLUSIVE", "categories not checked: security, hygiene"),
     ("verifier_below_required_tier_is_inconclusive", {"verifier": _set_verifier(tier="light")}, "INCONCLUSIVE",
      "below the required tier standard"),
     ("cross_family_not_met_is_inconclusive", {"cross_family_required": True,

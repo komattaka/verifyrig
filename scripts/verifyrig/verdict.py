@@ -40,7 +40,7 @@ TIERS = ("light", "standard", "high")
 TIER_RANK = {t: i for i, t in enumerate(TIERS)}
 SEVERITY = {"PASS": 0, "INCONCLUSIVE": 1, "FAIL": 2}
 SEVERITY_POLICIES = ("strict", "balanced")
-SUPPORTED_KIT = ((0, 11), (0, 10), (0, 9), (0, 8), (0, 5))  # major.minor values whose verdicts this core accepts
+SUPPORTED_KIT = ((0, 12), (0, 11), (0, 10), (0, 9), (0, 8), (0, 5))  # major.minor values whose verdicts this core accepts
 VERDICT_CONFIG_KEYS = (
     "enforce_at", "storage", "severity_policy", "high_risk_paths", "small", "evidence_paths", "runner", "base",
     "default_lenses",
@@ -707,14 +707,14 @@ def effective_severity(item: Dict[str, Any], high_risk_paths: Sequence[str] = ()
     if item.get("severity") != "advisory":
         return "blocking", None
     category = item.get("category")
-    if category == "hygiene_security":
-        return "blocking", "hygiene_security cannot be advisory (forced blocking)"
+    if category in ("security", "hygiene_security"):
+        return "blocking", f"{category} cannot be advisory (forced blocking)"
     norm_path = findings.normalize_path(item.get("path"))
-    if category == "test_integrity":
+    if category in ("test_integrity", "hygiene"):
         if not norm_path:
-            return "blocking", "test_integrity without a path cannot be advisory (forced blocking)"
+            return "blocking", f"{category} without a path cannot be advisory (forced blocking)"
         if any(_glob_hit(norm_path, pat) for pat in high_risk_paths):
-            return "blocking", "test_integrity on high_risk_paths cannot be advisory (forced blocking)"
+            return "blocking", f"{category} on high_risk_paths cannot be advisory (forced blocking)"
     return "advisory", None
 
 
@@ -818,9 +818,8 @@ def compute(
             if missing:
                 shown = ", ".join(missing[:5]) + (" ..." if len(missing) > 5 else "")
                 add("INCONCLUSIVE", f"coverage.paths_reviewed misses diff path(s): {shown}")
-            checked = set(coverage.get("categories_checked", [])) & set(findings.CATEGORIES)
-            if len(checked) < len(findings.CATEGORIES):
-                absent = [c for c in findings.CATEGORIES if c not in checked]
+            absent = findings.missing_categories(coverage.get("categories_checked", []), allow_legacy=True)
+            if absent:
                 add("INCONCLUSIVE", f"categories not checked: {', '.join(absent)}")
             # Row: verifier tier below the required tier, or cross_family not met -> INCONCLUSIVE
             vt, rt, at = verifier.get("tier"), doc.get("required_tier"), author.get("tier")

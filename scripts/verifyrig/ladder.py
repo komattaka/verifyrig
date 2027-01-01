@@ -195,6 +195,43 @@ def since_last_pass(docs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return docs[last + 1 :]
 
 
+def is_superseded_for_ladder(repo_root: Path, prior_doc: Dict[str, Any], base_sha: str) -> bool:
+    """True when ``prior_doc`` belongs to an earlier local or pushed base behind ``base_sha``."""
+    from . import patchid
+
+    if is_superseded_by_base(repo_root, prior_doc, base_sha):
+        return True
+    prior_base = (prior_doc.get("base") or {}).get("sha")
+    if prior_base and prior_base != base_sha:
+        return patchid._is_ancestor(Path(repo_root), prior_base, base_sha)
+    return False
+
+
+def ladder_history(
+    repo_root: Path,
+    branch: Optional[str],
+    exclude_patch: Optional[str] = None,
+    *,
+    base_ref: Optional[str] = None,
+    base_sha: Optional[str] = None,
+    scope: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """Escalation-ladder history scoped away from strictly earlier local bases on trunk.
+
+    Unlike ``history()`` (which stays unrelaxed for R4 verifier-strength checks), this drops
+    non-PASS verdicts from strictly earlier local bases on trunk branches so a new task with
+    ``--base <newer-local-sha>`` starts at ``round: 1``. ``PASS`` verdicts remain as reset markers.
+    """
+    docs = history(repo_root, branch, exclude_patch, base_ref=base_ref, base_sha=base_sha, scope=scope)
+    if not (bool(base_sha) and scope != "staged" and branch in _TRUNK_BRANCHES):
+        return docs
+    return [
+        d
+        for d in docs
+        if d.get("verdict") == "PASS" or not is_superseded_for_ladder(repo_root, d, base_sha)
+    ]
+
+
 def failed_rounds_before(
     repo_root: Path,
     branch: Optional[str],
@@ -204,7 +241,7 @@ def failed_rounds_before(
     base_sha: Optional[str] = None,
     scope: Optional[str] = None,
 ) -> int:
-    docs = history(repo_root, branch, exclude_patch, base_ref=base_ref, base_sha=base_sha, scope=scope)
+    docs = ladder_history(repo_root, branch, exclude_patch, base_ref=base_ref, base_sha=base_sha, scope=scope)
     return sum(1 for d in since_last_pass(docs) if d.get("verdict") == "FAIL")
 
 

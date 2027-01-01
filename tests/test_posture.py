@@ -203,12 +203,12 @@ class PostureDriftAndCliTests(unittest.TestCase):
         st = _vr(self.repo, "status", "--base", "main")
         self.assertEqual(st.returncode, 0, st.stdout + st.stderr)
 
-    def test_version_and_kit_verify_report_0_11_0(self) -> None:
-        self.assertEqual(KIT_VERSION, "0.11.0")
+    def test_version_and_kit_verify_report_0_12_0(self) -> None:
+        self.assertEqual(KIT_VERSION, "0.12.0")
         ver = _vr(KIT_ROOT, "version", "--json")
         self.assertEqual(ver.returncode, 0, ver.stdout + ver.stderr)
         payload = json.loads(ver.stdout)
-        self.assertEqual(payload["kit_version"], "0.11.0")
+        self.assertEqual(payload["kit_version"], "0.12.0")
         self.assertIsNotNone(payload["kit_tree_sha256"])
 
     def test_posture_cli_notes_inactive_features_and_uncovered_risk_paths(self) -> None:

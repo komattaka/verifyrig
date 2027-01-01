@@ -272,7 +272,7 @@ def render_brief(
             "",
             f"## Review lenses (sha256 {lenses_sha})",
             "",
-            "Apply these additional checklists alongside all five required categories (never relax evidence requirements).",
+            "Apply these additional checklists alongside all six required categories (never relax evidence requirements).",
         ]
         for item in lenses:
             lines += ["", f"### Lens: {item['name']} (sha256 {item['sha256'][:12]})", "", item["text"]]

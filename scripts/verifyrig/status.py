@@ -39,15 +39,25 @@ def _next(scope: List[str]) -> List[str]:
 
 def _add_ladder(state: Dict[str, Any], root: Path, binding: patchid.Binding) -> None:
     try:
-        derived = ladder.derive(
-            ladder.history(
-                root,
-                verdict.current_branch(root),
-                base_ref=binding.base_ref,
-                base_sha=binding.base_sha,
-                scope=binding.scope,
-            )
+        branch = verdict.current_branch(root)
+        r4_docs = ladder.history(
+            root,
+            branch,
+            base_ref=binding.base_ref,
+            base_sha=binding.base_sha,
+            scope=binding.scope,
         )
+        lad_docs = ladder.ladder_history(
+            root,
+            branch,
+            base_ref=binding.base_ref,
+            base_sha=binding.base_sha,
+            scope=binding.scope,
+        )
+        derived = ladder.derive(lad_docs)
+        r4_fail_ids = {d.get("patch_id") for d in ladder.since_last_pass(r4_docs) if d.get("verdict") == "FAIL"}
+        lad_fail_ids = {d.get("patch_id") for d in ladder.since_last_pass(lad_docs) if d.get("verdict") == "FAIL"}
+        prior_unpushed = len(r4_fail_ids - lad_fail_ids)
     except Exception as exc:  # noqa: BLE001 - a reminder never crashes; the round is simply unknown
         state["problems"].append(f"escalation ladder unavailable: {exc.__class__.__name__}: {exc}")
         return
@@ -55,6 +65,7 @@ def _add_ladder(state: Dict[str, Any], root: Path, binding: patchid.Binding) -> 
         {
             "round": derived["round"],
             "failed_rounds": derived["failed_rounds"],
+            "prior_unpushed_fails": prior_unpushed,
             "repeated_root_causes": derived["repeated_root_causes"],
             "failed_verdicts": derived.get("failed_verdicts", []),
             "ladder": {"step": derived["step"], "action": derived["action"]},
@@ -114,9 +125,9 @@ def _add_pending_decisions(state: Dict[str, Any], root: Path) -> None:
 def derive(cwd: Path, staged: bool = False, base: Optional[str] = None, range_scope: bool = False) -> Dict[str, Any]:
     state: Dict[str, Any] = {
         "state": "unknown", "patch_id": None, "scope": None, "verdict": None,
-        "attested_by": None, "round": None, "failed_rounds": None, "repeated_root_causes": [],
-        "failed_verdicts": [], "ladder": None, "posture": None, "hooks_warning": None,
-        "pending_decisions": 0, "problems": [], "next": [],
+        "attested_by": None, "round": None, "failed_rounds": None, "prior_unpushed_fails": 0,
+        "repeated_root_causes": [], "failed_verdicts": [], "ladder": None, "posture": None,
+        "hooks_warning": None, "pending_decisions": 0, "problems": [], "next": [],
     }
     try:
         root = patchid.repo_toplevel(cwd)
@@ -192,8 +203,8 @@ def run(
         state = derive(cwd, staged=staged, base=base, range_scope=range_scope)
     except Exception as exc:  # noqa: BLE001 - a reminder never crashes the caller's hook
         state = {"state": "unknown", "patch_id": None, "scope": None, "verdict": None, "attested_by": None,
-                 "round": None, "failed_rounds": None, "repeated_root_causes": [], "failed_verdicts": [],
-                 "ladder": None, "hooks_warning": None, "pending_decisions": 0,
+                 "round": None, "failed_rounds": None, "prior_unpushed_fails": 0, "repeated_root_causes": [],
+                 "failed_verdicts": [], "ladder": None, "hooks_warning": None, "pending_decisions": 0,
                  "problems": [f"{exc.__class__.__name__}: {exc}"], "next": []}
     if as_json:
         print(json.dumps(state, indent=2, sort_keys=True, allow_nan=False))
@@ -214,6 +225,12 @@ def run(
                 ]
                 extra = f" (+{len(state['failed_verdicts']) - 5} more)" if len(state["failed_verdicts"]) > 5 else ""
                 print(f"  failed verdict(s): {', '.join(items)}{extra}")
+        prior_n = state.get("prior_unpushed_fails")
+        if isinstance(prior_n, int) and prior_n > 0:
+            print(
+                f"  prior unpushed FAILs (other local base): {prior_n} "
+                "(excluded from this task's ladder; R4 still enforces their author strength)"
+            )
         pstate = state.get("posture")
         if isinstance(pstate, dict) and pstate.get("needs_review"):
             kinds = ", ".join(t.get("kind", "?") for t in pstate.get("triggers", []))

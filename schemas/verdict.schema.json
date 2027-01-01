@@ -173,7 +173,7 @@
           "id": {"type": "string"},
           "status": {"enum": ["CONFIRMED", "PLAUSIBLE"]},
           "final": {"enum": ["CONFIRMED", "PLAUSIBLE", "INCONCLUSIVE"]},
-          "category": {"enum": ["correctness", "contract", "decision", "test_integrity", "hygiene_security"]},
+          "category": {"enum": ["correctness", "contract", "decision", "test_integrity", "security", "hygiene", "hygiene_security"]},
           "severity": {"enum": ["blocking", "advisory"]},
           "root_cause": {"type": "string"},
           "path": {"type": ["string", "null"]},

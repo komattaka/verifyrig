@@ -90,16 +90,16 @@ audience: [execution, verifier]
   excerpt, integer exit) becomes **INCONCLUSIVE** with a `downgrade_reason`, never FAIL.
 - Worst case wins, `FAIL > INCONCLUSIVE > PASS`: a failed Layer 1 or any CONFIRMED finding is FAIL;
   missing or stale Layer 1, an invalid findings document, a wrong patch-id, incomplete coverage
-  (every diff path, all five categories), a verifier below the required tier (by its actual model and effort, not only its tier label: an unknown or missing
+  (every diff path, all six categories), a verifier below the required tier (by its actual model and effort, not only its tier label: an unknown or missing
   model/effort is INCONCLUSIVE too), or a self-attested
   verifier at the `high` tier is INCONCLUSIVE. So is an `attested_by: vr` verdict without the
   runner attestation record `vr review --runner` wrote (`run/<patch-id>/runner.json`).
 - Any content change after the verdict makes it stale; a rebase that keeps the patch-id reuses it.
   There is no override: to get past INCONCLUSIVE, run a fresh review round.
 
-## Categories (all five must be checked)
+## Categories (all six must be checked)
 `correctness`, `contract` ([parallel-scope-lease.md](../../principles/parallel-scope-lease.md)),
-`decision` ([ledger-precedence.md](../../principles/ledger-precedence.md)), `test_integrity`, `hygiene_security`.
+`decision` ([ledger-precedence.md](../../principles/ledger-precedence.md)), `test_integrity`, `security` (auth, crypto, secrets, injection, untrusted I/O, or debug leftovers touching them), `hygiene` (strictly non-security unused imports, dead code, stale comments). Legacy `hygiene_security` remains accepted for pre-v0.12 verdicts.
 
 ## Meta-change trigger
 A change to model assignments, `profiles/*.yaml`, `AGENTS.md` routing, `enforcement: hard`

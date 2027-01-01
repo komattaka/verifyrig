@@ -3,6 +3,19 @@
 All notable changes to **verifyrig** are documented in this file.
 The project adopts [Semantic Versioning](https://semver.org/) starting at `0.8.0`.
 
+## [0.12.0] - 2027-01-02
+
+### Changed
+- **R4 vs Escalation Ladder history separation (`scripts/verifyrig/ladder.py`, `scripts/verifyrig/status.py`)**:
+  - Kept `ladder.history()` completely unchanged for R4 verifier-strength checks (`verdict.earlier_authors()`), preserving protection against `--base HEAD~1` R4 bypasses.
+  - Added `ladder.is_superseded_for_ladder()` and `ladder.ladder_history()` so trunk-branch escalation ladders (`round` / `failed_rounds` / `STOP`) exclude non-PASS verdicts from strictly earlier local bases while keeping `PASS` reset markers and full feature-branch rebase history.
+  - Added `prior_unpushed_fails` to `vr status` (JSON and human output) so unpushed prior-task FAILs remain visible without triggering false `STOP` alarms.
+- **Split `hygiene_security` into `security` and `hygiene` with full backward compatibility (`scripts/verifyrig/findings.py`, `schemas/findings.schema.json`, `schemas/verdict.schema.json`, `scripts/verifyrig/verdict.py`, `scripts/verifyrig/runner.py`, `templates/verifier-brief.md`, `skills/verify/SKILL.md`)**:
+  - `security` (and legacy `hygiene_security`) remain always forced `blocking`.
+  - `hygiene` allows `advisory` under `severity_policy: "balanced"`, except when `path` is missing or matches `high_risk_paths` (forced `blocking`, matching `test_integrity`). Under `strict`, all `CONFIRMED` findings remain `blocking`.
+  - Canonical schemas accept all 7 values (`maxItems: 7` on `categories_checked`), `findings.missing_categories()` treats legacy `hygiene_security` as covering both `security` and `hygiene`, and `runner._active_categories_schema()` strips legacy `hygiene_security` from newly launched verifier transport schemas so new reviews emit strictly the 6 active categories.
+- **Verdict core compatibility**: Added `(0, 12)` to `verdict.SUPPORTED_KIT` and bumped `KIT_VERSION` to `"0.12.0"`.
+
 ## [0.11.0] - 2027-01-01
 
 ### Added

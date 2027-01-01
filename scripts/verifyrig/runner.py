@@ -52,6 +52,7 @@ Every run writes ``run/<patch-id>/runner.json``, whose sha256 the verdict carrie
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import os
@@ -285,6 +286,23 @@ _SCHEMA_MAPS = ("properties", "patternProperties", "definitions")
 _SCHEMA_ONE = ("items", "additionalProperties", "additionalItems", "not", "if", "then", "else",
                "contains", "propertyNames")
 _SCHEMA_LISTS = ("allOf", "anyOf", "oneOf")
+
+
+def _active_categories_schema(schema: Dict[str, Any]) -> Dict[str, Any]:
+    """Return a copy omitting legacy ``hygiene_security`` for newly launched verifier transport schemas."""
+    out = copy.deepcopy(schema)
+    active = list(findings.CATEGORIES)
+    props = out.get("properties")
+    if isinstance(props, dict):
+        cov = props.get("coverage", {}).get("properties", {}).get("categories_checked")
+        if isinstance(cov, dict):
+            cov["maxItems"] = len(active)
+            if isinstance(cov.get("items"), dict):
+                cov["items"]["enum"] = list(active)
+        fcat = props.get("findings", {}).get("items", {}).get("properties", {}).get("category")
+        if isinstance(fcat, dict):
+            fcat["enum"] = list(active)
+    return out
 
 
 def runner_schema(schema: Any, where: str = "#") -> Any:
@@ -1411,9 +1429,8 @@ def _evaluate_spot_findings(
         missing = [p for p in focus_paths if p not in reviewed]
         if missing:
             reasons.append(("INCONCLUSIVE", f"coverage.paths_reviewed misses focus path(s): {', '.join(missing[:5])}"))
-        checked = set(coverage.get("categories_checked", [])) & set(findings.CATEGORIES)
-        if len(checked) < len(findings.CATEGORIES):
-            absent = [c for c in findings.CATEGORIES if c not in checked]
+        absent = findings.missing_categories(coverage.get("categories_checked", []), allow_legacy=True)
+        if absent:
             reasons.append(("INCONCLUSIVE", f"categories not checked: {', '.join(absent)}"))
         if verdict.TIER_RANK.get(rec_tier, -1) < verdict.TIER_RANK.get(required, len(verdict.TIERS)):
             reasons.append(("INCONCLUSIVE", f"verifier tier {rec_tier} is below the required tier {required}"))
@@ -1585,7 +1602,8 @@ def run(
                 review.write_spot_brief(root, binding, sid, brief, meta)
             else:
                 review.write_brief(root, binding, brief, meta)
-            transport = gemini_schema(fschema) if rcfg.schema_dialect == "gemini" else runner_schema(fschema)
+            active_fschema = _active_categories_schema(fschema)
+            transport = gemini_schema(active_fschema) if rcfg.schema_dialect == "gemini" else runner_schema(active_fschema)
             schema_json = json.dumps(transport, separators=(",", ":"), allow_nan=False)
             probe_dir = wt.path / ".verifyrig-probe"
             probe_dir.mkdir(exist_ok=True)  # the one place the verifier may write

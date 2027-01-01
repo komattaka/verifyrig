@@ -32,8 +32,8 @@
         "paths_reviewed": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 4096}},
         "categories_checked": {
           "type": "array",
-          "maxItems": 5,
-          "items": {"enum": ["correctness", "contract", "decision", "test_integrity", "hygiene_security"]}
+          "maxItems": 7,
+          "items": {"enum": ["correctness", "contract", "decision", "test_integrity", "security", "hygiene", "hygiene_security"]}
         }
       }
     },
@@ -50,7 +50,7 @@
             "description": "CONFIRMED only with a reproduction you ran (repro required); PLAUSIBLE otherwise.",
             "enum": ["CONFIRMED", "PLAUSIBLE"]
           },
-          "category": {"enum": ["correctness", "contract", "decision", "test_integrity", "hygiene_security"]},
+          "category": {"enum": ["correctness", "contract", "decision", "test_integrity", "security", "hygiene", "hygiene_security"]},
           "severity": {
             "description": "Optional impact level for CONFIRMED findings: 'blocking' (spec violation, crash, data corruption, security, test integrity; default when omitted) or 'advisory' (minor edge-case polish).",
             "enum": ["blocking", "advisory"]

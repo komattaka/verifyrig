@@ -32,10 +32,11 @@ Base, head, scope, `vr diff` command, evidence paths, required tier, optional th
      (revocations, allowlists, authorization config) and reporting an unknown outcome as
      definite (a timed-out operation that may have been applied is "unknown", not "failed");
    - the project's own tests (the commands in `.verifyrig/gates.json`) still pass.
-5. Check all five categories and list them in `coverage.categories_checked`:
+5. Check all six categories and list them in `coverage.categories_checked`:
    `correctness` (including fail-closed behavior), `contract` (types, schemas, callers), `decision` (the decision ledger and `vr decision active`),
    `test_integrity` (tests fail when the logic is broken; nothing weakened or skipped),
-   `hygiene_security` (dead code, debug leftovers, secrets).
+   `security` (auth, permissions, crypto, secrets, injection, untrusted I/O, or debug leftovers touching them; never downgrade to `hygiene`),
+   `hygiene` (strictly non-security unused imports, dead code, stale comments).
 6. Classify:
    - **CONFIRMED**: only with a reproduction you ran showing the wrong outcome. Needs `path` (diff or evidence), `line` (at head; base if deleted), `scenario` (>= 20 chars: input then wrong outcome), and `repro` (`command`, `exit`, non-empty `output_excerpt`, <= 20 lines). Do not soften to PLAUSIBLE. Without traceable `repro`, code downgrades to INCONCLUSIVE. Optional `severity`: `blocking` (spec violation, crash, data corruption, security, test integrity; default) or `advisory` (minor edge-case polish).
    - **PLAUSIBLE**: un-reproduced suspicion. Recorded, never blocking.
@@ -52,7 +53,7 @@ Print exactly one JSON document valid against `schemas/findings.schema.json`, no
   "patch_id": "<output of vr patch-id>",
   "verifier": {"tool": "<tool>", "model": "<model>", "model_family": "<family>", "tier": "light|standard|high"},
   "coverage": {"paths_reviewed": ["src/rate.py"],
-               "categories_checked": ["correctness", "contract", "decision", "test_integrity", "hygiene_security"]},
+               "categories_checked": ["correctness", "contract", "decision", "test_integrity", "security", "hygiene"]},
   "findings": [
     {"id": "F1", "status": "CONFIRMED", "category": "correctness", "severity": "blocking", "root_cause": "negative-rate-rounding",
      "path": "src/rate.py", "line": 41, "scenario": "rate=-0.005 returns 0.00; expected -0.01",

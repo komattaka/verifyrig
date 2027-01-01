@@ -12,7 +12,7 @@ import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 from . import jsonschema_lite
 
@@ -21,12 +21,22 @@ SCHEMA_FILE = "findings.schema.json"
 VERDICT_SCHEMA_FILE = "verdict.schema.json"
 ATTESTATION_SCHEMA_FILE = "runner-attestation.schema.json"
 ATTESTATION_SCHEMA_ID = "verifyrig/runner-attestation@1"
-CATEGORIES = ("correctness", "contract", "decision", "test_integrity", "hygiene_security")
+CATEGORIES = ("correctness", "contract", "decision", "test_integrity", "security", "hygiene")
+LEGACY_CATEGORY = "hygiene_security"
+ALL_CATEGORIES = (*CATEGORIES, LEGACY_CATEGORY)
 SEVERITIES = ("blocking", "advisory")
 MIN_SCENARIO_CHARS = 20
 MAX_EXCERPT_LINES = 20
 CLAIMED_KEYS = ("id", "status", "category", "severity", "root_cause", "path", "line", "scenario", "repro", "in_threat_model")
 _DRIVE = re.compile(r"^[A-Za-z]:")
+
+
+def missing_categories(categories_checked: Sequence[str], *, allow_legacy: bool = True) -> List[str]:
+    """Return required categories absent from ``categories_checked`` (legacy ``hygiene_security`` covers both)."""
+    checked = set(categories_checked or [])
+    if allow_legacy and LEGACY_CATEGORY in checked:
+        checked = checked | {"security", "hygiene"}
+    return [c for c in CATEGORIES if c not in checked]
 
 
 def kit_dir() -> Path:
