@@ -138,6 +138,13 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="NAME|FILE",
         help="append a review lens checklist (built-in, .verifyrig/review-lenses/<name>.md, or file path; repeatable)",
     )
+    p_review.add_argument(
+        "--exclude",
+        action="append",
+        default=[],
+        metavar="GLOB",
+        help="exclude matching paths from --spot/--focus review (repeatable)",
+    )
     p_review.add_argument("--tier", default=None, choices=("light", "standard", "high"), help="--runner: verifier tier (default: required)")
     _add_author(p_review, required=False)
     _add_cost(p_review)
@@ -453,14 +460,14 @@ def main(argv: Optional[List[str]] = None) -> int:
             return runner.run(Path.cwd(), _author(args), staged=args.staged, base=args.base, tier=args.tier,
                               threat_model=args.threat_model, cost=_cost(args),
                               no_threat_model=args.no_threat_model, focus=args.focus,
-                              spot=args.spot, lenses=args.lens)
+                              spot=args.spot, lenses=args.lens, excludes=args.exclude)
         if args.tier:
             _build_parser().error("--tier applies to --runner only")
         from verifyrig import review
 
         return review.prepare(Path.cwd(), staged=args.staged, base=args.base, threat_model=args.threat_model,
                               no_threat_model=args.no_threat_model, focus=args.focus,
-                              spot=args.spot, lenses=args.lens)
+                              spot=args.spot, lenses=args.lens, excludes=args.exclude)
     if args.command == "version":
         from verifyrig import KIT_VERSION, kit_manifest
 

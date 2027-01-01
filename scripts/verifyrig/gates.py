@@ -56,7 +56,7 @@ ENTRY_KEYS = ("command", "allow_zero_tests", "tier", "changed_glob", "kind", "ru
 # ``kind`` is an informational label for a custom (unrecognised-runner) command. It never switches the
 # zero-test guard off: a recognised test runner is guarded whatever ``kind`` says (see ``run_entry``).
 ENTRY_KINDS = ("test", "e2e", "quality_gate", "check")
-ENTRY_RUNNERS = ("pytest", "unittest", "vitest", "jest", "playwright", "go-test", "cargo-test")
+ENTRY_RUNNERS = ("pytest", "unittest", "vitest", "jest", "playwright", "go-test", "cargo-test", "node-test")
 CHANGED_TOKEN = "{changed}"
 PYTHON_TOKEN = "{python}"
 CHANGED_MAX_CHARS = 8000
@@ -113,6 +113,9 @@ _CARGO_SUMMARY = re.compile(
     r"^test result:\s*(?:ok|FAILED)\.\s*(\d+)\s+passed;\s*(\d+)\s+failed;",
     re.MULTILINE,
 )
+_NODE_TEST_TESTS = re.compile(r"^\s*(?:\u2139|#)\s+tests\s+(\d+)\s*$", re.MULTILINE)
+_NODE_TEST_PASS = re.compile(r"^\s*(?:\u2139|#)\s+pass\s+(\d+)\s*$", re.MULTILINE)
+_NODE_TEST_FAIL = re.compile(r"^\s*(?:\u2139|#)\s+fail\s+(\d+)\s*$", re.MULTILINE)
 _PASSED_OR_FAILED = re.compile(r"\b(\d+)\s+(?:passed|failed)\b")
 _NO_MODULE = re.compile(r"^.*No module named .*$", re.MULTILINE)
 
@@ -735,6 +738,8 @@ def _argv_runner_kind(cmd: List[str]) -> Optional[str]:
     if "playwright" in stems and "test" in stems:
         return "playwright"
     for i, stem in enumerate(stems):
+        if stem == "node" and any(str(tok) == "--test" for tok in cmd[i + 1:]):
+            return "node-test"
         if stem == "go" and i + 1 < len(stems) and stems[i + 1] == "test":
             return "go-test"
         if stem == "cargo" and i + 1 < len(stems) and stems[i + 1] == "test":
@@ -752,6 +757,10 @@ def _detect_runner_from_output(clean_output: str) -> Optional[str]:
         "playwright" in clean_output.lower() and _PLAYWRIGHT_ZERO.search(clean_output)
     ):
         return "playwright"
+    if _NODE_TEST_TESTS.search(clean_output) and (
+        _NODE_TEST_PASS.search(clean_output) or _NODE_TEST_FAIL.search(clean_output)
+    ):
+        return "node-test"
     if _CARGO_SUMMARY.search(clean_output):
         return "cargo-test"
     if (
@@ -823,6 +832,15 @@ def _ran_zero_tests(kind: str, returncode: int, output: str) -> bool:
         if matches:
             return sum(int(p) + int(f) for p, f in matches) == 0
         return returncode == 0
+    if kind == "node-test":
+        passes = [int(n) for n in _NODE_TEST_PASS.findall(clean)]
+        fails = [int(n) for n in _NODE_TEST_FAIL.findall(clean)]
+        tests = [int(n) for n in _NODE_TEST_TESTS.findall(clean)]
+        if passes or fails:
+            return (sum(passes) + sum(fails)) == 0
+        if tests:
+            return sum(tests) == 0
+        return returncode == 0
     return False
 
 
@@ -853,6 +871,15 @@ def _tests_ran(kind: Optional[str], output: str) -> Optional[int]:
     if kind == "cargo-test":
         matches = _CARGO_SUMMARY.findall(clean)
         return sum(int(p) + int(f) for p, f in matches) if matches else None
+    if kind == "node-test":
+        passes = [int(n) for n in _NODE_TEST_PASS.findall(clean)]
+        fails = [int(n) for n in _NODE_TEST_FAIL.findall(clean)]
+        tests = [int(n) for n in _NODE_TEST_TESTS.findall(clean)]
+        if passes or fails:
+            return sum(passes) + sum(fails)
+        if tests:
+            return sum(tests)
+        return None
     return None
 
 

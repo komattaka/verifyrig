@@ -13,6 +13,7 @@ verdict that is not PASS), ``stale`` (a verdict file that no longer matches), ``
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -21,12 +22,18 @@ from . import decisions, gates, hooks, jsonschema_lite, ladder, patchid, posture
 VR = "python3 .verifyrig/scripts/vr.py"
 
 
+def _vr_cmd(windows: Optional[bool] = None) -> str:
+    is_win = (os.name == "nt") if windows is None else windows
+    return "py -3 .verifyrig/scripts/vr.py" if is_win else VR
+
+
 def _next(scope: List[str]) -> List[str]:
     s = (" " + " ".join(scope)) if scope else ""
+    cmd = _vr_cmd()
     return [
-        f"{VR} gate --full{s}",
-        f"{VR} review --runner{s} --author-tool <tool> --author-model <model> --author-tier <tier> --author-effort <effort>",
-        f"{VR} verdict check{s}",
+        f"{cmd} gate --full{s}",
+        f"{cmd} review --runner{s} --author-tool <tool> --author-model <model> --author-tier <tier> --author-effort <effort>",
+        f"{cmd} verdict check{s}",
     ]
 
 

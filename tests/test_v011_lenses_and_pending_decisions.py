@@ -113,6 +113,41 @@ class SpotAndLensReviewTests(RunnerRepoCase):
         empty = self.vr("review", "--prepare", "--spot", "--lens", str(empty_lens), "--base", "main")
         self.assertEqual(empty.returncode, verdict.EXIT_CONFIG, self.out_text(empty))
 
+    def test_spot_skips_binary_supports_exclude_and_formats_many_paths(self) -> None:
+        self.configure("ok")
+        self.write("assets/sample.wav", b"RIFF\x00\x00\x00\x00WAVEfmt ")
+        self.write("vendor/lib.py", b"v = 1\n")
+        self.commit("add binary and vendor file")
+
+        # --exclude without --spot or --focus fails exit 3
+        bad_ex = self.vr("review", "--prepare", "--exclude", "vendor/**", "--base", "main")
+        self.assertEqual(bad_ex.returncode, verdict.EXIT_CONFIG, self.out_text(bad_ex))
+        self.assertIn("--exclude applies to --spot or --focus only", self.out_text(bad_ex))
+
+        prep = self.vr("review", "--prepare", "--spot", "--exclude", "vendor/**", "--base", "main")
+        out = self.out_text(prep)
+        self.assertEqual(prep.returncode, 0, out)
+        self.assertIn("skipped binary files: 1", out)
+        self.assertNotIn("assets/sample.wav", out)
+        self.assertNotIn("vendor/lib.py", out)
+
+        pid = json.loads(self.vr("patch-id", "--json", "--base", "main").stdout.decode("utf-8"))["patch_id"]
+        run_dir = self.repo / ".verifyrig" / "run" / pid
+        brief = sorted(run_dir.glob("spot-*-brief.md"))[-1].read_text(encoding="utf-8")
+        self.assertIn("skipped 1 binary file(s) from --spot auto-selection", brief)
+        self.assertNotIn("vendor/lib.py", brief)
+
+        # > 15 paths renders multi-line bullet list
+        for i in range(16):
+            self.write(f"bulk/m{i:02d}.py", f"x = {i}\n".encode("utf-8"))
+        self.commit("add 16 files")
+        prep_many = self.vr("review", "--prepare", "--spot", "--base", "main")
+        self.assertEqual(prep_many.returncode, 0, self.out_text(prep_many))
+        pid2 = json.loads(self.vr("patch-id", "--json", "--base", "main").stdout.decode("utf-8"))["patch_id"]
+        brief_many = sorted((self.repo / ".verifyrig" / "run" / pid2).glob("spot-*-brief.md"))[-1].read_text(encoding="utf-8")
+        self.assertIn("paths; review ONLY these paths", brief_many)
+        self.assertIn("\n  - bulk/m00.py\n", brief_many)
+
     def test_verifier_brief_word_budget_preserved(self) -> None:
         words = len((KIT_ROOT / "templates" / "verifier-brief.md").read_text(encoding="utf-8").split())
         self.assertLess(words, 720)

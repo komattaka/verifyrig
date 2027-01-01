@@ -1259,6 +1259,8 @@ def _brief_text(
     focus_patterns: Optional[List[str]] = None,
     lenses: Optional[Sequence[Dict[str, str]]] = None,
     lenses_sha: Optional[str] = None,
+    skipped_binary_count: int = 0,
+    exclude_patterns: Optional[Sequence[str]] = None,
 ) -> Tuple[str, Dict[str, Any]]:
     """The brief plus the kit's verifier procedure, so the verifier needs no file outside its tree."""
     kit = findings.kit_dir()
@@ -1268,7 +1270,7 @@ def _brief_text(
         binding, evidence, tier, reasons, vr_cmd,
         "the section below", "the findings schema the runner passed (or the contract below)",
         tm_text, tm_sha, exempt_paths=exempt_paths, focus_paths=focus_paths,
-        lenses=lenses, lenses_sha=lenses_sha,
+        lenses=lenses, lenses_sha=lenses_sha, skipped_binary_count=skipped_binary_count,
     )
     procedure = (kit / "templates" / "verifier-brief.md").read_text(encoding="utf-8")
     text += "\n---\n\n" + procedure.strip() + "\n"
@@ -1282,6 +1284,7 @@ def _brief_text(
         binding, tier, reasons, evidence, tm_sha,
         exempt_paths=exempt_paths, focus_paths=focus_paths, focus_patterns=focus_patterns,
         lenses=lenses, lenses_sha=lenses_sha,
+        skipped_binary_count=skipped_binary_count, exclude_patterns=exclude_patterns,
     )
 
 
@@ -1456,10 +1459,13 @@ def run(
     focus: Optional[Sequence[str]] = None,
     spot: bool = False,
     lenses: Optional[Sequence[str]] = None,
+    excludes: Optional[Sequence[str]] = None,
 ) -> int:
     """`vr review --runner`: launch the verifier, extract, compute and write the verdict (or spot JSON)."""
     try:
         root = patchid.repo_toplevel(cwd)
+        if excludes and not (spot or focus):
+            raise verdict.ConfigError("--exclude applies to --spot or --focus only")
         binding, _ = patchid.compute(root, staged=staged, base=base)
         if binding.patch_id == patchid.EMPTY:
             print(f"vr review --runner: empty patch-id against {binding.base_ref}; nothing to verify")
@@ -1472,11 +1478,15 @@ def run(
         review_paths, exempt_paths, _dec_id, _ = verdict.effective_review_paths(root, binding, stats.paths)
         focus_paths: Optional[List[str]] = None
         focus_patterns: Optional[List[str]] = None
+        exclude_patterns: Optional[List[str]] = None
+        skipped_binary = 0
         sid: Optional[str] = None
         is_spot = bool(spot or focus)
         lens_items, lens_sha = review.read_lenses(cwd, root, lenses or (), cfg.default_lenses)
         if focus:
             focus_paths, focus_patterns = review.resolve_focus_paths(review_paths, focus)
+            if excludes:
+                focus_paths, exclude_patterns = review.apply_excludes(focus_paths, excludes)
             sid = review.spot_id(focus_patterns, focus_paths, lens_sha=lens_sha)
             focus_set = set(focus_paths)
             exclude = [p for p in stats.paths if p not in focus_set]
@@ -1484,10 +1494,20 @@ def run(
         elif spot:
             if not review_paths:
                 raise verdict.ConfigError("no diff paths available for --spot review")
-            focus_paths = sorted(review_paths)
+            binaries = review.binary_diff_paths(root, binding)
+            non_binary = [p for p in review_paths if p not in binaries]
+            if non_binary:
+                focus_paths = sorted(non_binary)
+                skipped_binary = len(review_paths) - len(non_binary)
+            else:
+                focus_paths = sorted(review_paths)
             focus_patterns = ["**"]
+            if excludes:
+                focus_paths, exclude_patterns = review.apply_excludes(focus_paths, excludes)
             sid = review.spot_id(focus_patterns, focus_paths, lens_sha=lens_sha)
-            eff_stats = verdict.diff_stats(root, binding, exclude_paths=exempt_paths) if exempt_paths else stats
+            focus_set = set(focus_paths)
+            exclude = [p for p in stats.paths if p not in focus_set]
+            eff_stats = verdict.diff_stats(root, binding, exclude_paths=exclude)
         else:
             eff_stats = verdict.diff_stats(root, binding, exclude_paths=exempt_paths) if exempt_paths else stats
         required, reasons = verdict.required_tier(eff_stats, cfg)
@@ -1558,6 +1578,8 @@ def run(
                 focus_patterns=focus_patterns,
                 lenses=lens_items or None,
                 lenses_sha=lens_sha,
+                skipped_binary_count=skipped_binary,
+                exclude_patterns=exclude_patterns,
             )
             if is_spot and sid:
                 review.write_spot_brief(root, binding, sid, brief, meta)
@@ -1676,6 +1698,10 @@ def run(
             if lens_items:
                 spot_doc["lenses"] = [{"name": item["name"], "sha256": item["sha256"]} for item in lens_items]
                 spot_doc["lenses_sha256"] = lens_sha
+            if exclude_patterns:
+                spot_doc["exclude_patterns"] = list(exclude_patterns)
+            if skipped_binary > 0:
+                spot_doc["skipped_binary_count"] = skipped_binary
             spot_out = rdir / f"spot-{sid}.json"
             verdict._write_json(spot_out, spot_doc)
         except (patchid.PatchIdError, verdict.ConfigError, jsonschema_lite.SchemaError) as exc:

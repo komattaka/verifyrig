@@ -166,6 +166,8 @@ def _infer_js_runner(script_val: str) -> str | None:
         return "jest"
     if re.search(r"\bplaywright\s+test\b", low):
         return "playwright"
+    if re.search(r"\bnode\b[^\n]*\s--test(?:\s|$)", low):
+        return "node-test"
     return None
 
 

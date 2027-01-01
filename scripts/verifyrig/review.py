@@ -72,6 +72,41 @@ def scope_arg(binding: patchid.Binding) -> str:
     return "--staged" if binding.scope == "staged" else f"--base {binding.base_sha}"
 
 
+def binary_diff_paths(root: Path, binding: patchid.Binding) -> set[str]:
+    """Return normalized POSIX paths marked binary (``-\\t-``) between bound trees."""
+    proc = verdict._git(
+        Path(root), "diff", "--numstat", "-z", "--no-renames", binding.base_tree, binding.head_tree
+    )
+    if proc.returncode != 0:
+        return set()
+    binaries: set[str] = set()
+    for token in proc.stdout.decode("utf-8", "replace").split("\0"):
+        if not token:
+            continue
+        parts = token.split("\t", 2)
+        if len(parts) == 3 and parts[0] == "-" and parts[1] == "-":
+            norm = findings.normalize_path(parts[2])
+            if norm is not None:
+                binaries.add(norm)
+    return binaries
+
+
+def apply_excludes(paths: Sequence[str], excludes: Sequence[str]) -> Tuple[List[str], List[str]]:
+    """Filter ``paths`` using normalized glob patterns (fail-closed if invalid or all excluded)."""
+    norm_excludes: List[str] = []
+    for raw in excludes:
+        norm = findings.normalize_path(raw)
+        if norm is None:
+            raise verdict.ConfigError(f"--exclude pattern {raw!r} must be a repository-relative path or glob")
+        norm_excludes.append(norm)
+    kept = [p for p in paths if not any(patchid.glob_match(p, pat) for pat in norm_excludes)]
+    if not kept:
+        raise verdict.ConfigError(
+            f"all paths were excluded by --exclude pattern(s): {', '.join(norm_excludes)}"
+        )
+    return sorted(set(kept)), norm_excludes
+
+
 def resolve_focus_paths(diff_paths: Sequence[str], patterns: Sequence[str]) -> Tuple[List[str], List[str]]:
     """Resolve ``--focus`` globs against ``diff_paths`` (fail-closed on invalid or unmatched patterns)."""
     norm_patterns: List[str] = []
@@ -183,6 +218,7 @@ def render_brief(
     focus_paths: Optional[List[str]] = None,
     lenses: Optional[Sequence[Dict[str, str]]] = None,
     lenses_sha: Optional[str] = None,
+    skipped_binary_count: int = 0,
 ) -> str:
     scope = scope_arg(binding)
     lines = [
@@ -208,9 +244,19 @@ def render_brief(
             f"{len(exempt_paths)} file(s) under `.verifyrig/`"
         )
     if focus_paths:
+        if len(focus_paths) <= 15:
+            lines.append(
+                f"- spot focus paths (review ONLY these paths; spot audit does not produce a formal verdict): "
+                f"{', '.join(focus_paths)}"
+            )
+        else:
+            lines.append(
+                f"- spot focus paths ({len(focus_paths)} paths; review ONLY these paths; spot audit does not produce a formal verdict):"
+            )
+            lines.extend(f"  - {p}" for p in focus_paths)
+    if skipped_binary_count > 0:
         lines.append(
-            f"- spot focus paths (review ONLY these paths; spot audit does not produce a formal verdict): "
-            f"{', '.join(focus_paths)}"
+            f"- note: skipped {skipped_binary_count} binary file(s) from --spot auto-selection (pass --focus to include them)"
         )
     if tm_text is not None:
         lines += [
@@ -261,6 +307,8 @@ def brief_meta(
     focus_patterns: Optional[List[str]] = None,
     lenses: Optional[Sequence[Dict[str, str]]] = None,
     lenses_sha: Optional[str] = None,
+    skipped_binary_count: int = 0,
+    exclude_patterns: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
     meta: Dict[str, Any] = {
         "schema": BRIEF_SCHEMA,
@@ -281,6 +329,10 @@ def brief_meta(
         meta["formal_verdict"] = False
     if focus_patterns:
         meta["focus_patterns"] = list(focus_patterns)
+    if exclude_patterns:
+        meta["exclude_patterns"] = list(exclude_patterns)
+    if skipped_binary_count > 0:
+        meta["skipped_binary_count"] = skipped_binary_count
     if lenses:
         meta["lenses"] = [{"name": item["name"], "sha256": item["sha256"]} for item in lenses]
         meta["lenses_sha256"] = lenses_sha
@@ -296,9 +348,12 @@ def prepare(
     focus: Optional[Sequence[str]] = None,
     spot: bool = False,
     lenses: Optional[Sequence[str]] = None,
+    excludes: Optional[Sequence[str]] = None,
 ) -> int:
     try:
         root = patchid.repo_toplevel(cwd)
+        if excludes and not (spot or focus):
+            raise verdict.ConfigError("--exclude applies to --spot or --focus only")
         binding, _ = patchid.compute(root, staged=staged, base=base)
         cfg = verdict.load_config(root)
         findings.load_schema(findings.SCHEMA_FILE)  # the brief points at it: it must be usable
@@ -306,17 +361,31 @@ def prepare(
         review_paths, exempt_paths, _dec_id, _ = verdict.effective_review_paths(root, binding, stats.paths)
         focus_paths: Optional[List[str]] = None
         focus_patterns: Optional[List[str]] = None
+        exclude_patterns: Optional[List[str]] = None
+        skipped_binary = 0
         if focus:
             focus_paths, focus_patterns = resolve_focus_paths(review_paths, focus)
+            if excludes:
+                focus_paths, exclude_patterns = apply_excludes(focus_paths, excludes)
             focus_set = set(focus_paths)
             exclude = [p for p in stats.paths if p not in focus_set]
             eff_stats = verdict.diff_stats(root, binding, exclude_paths=exclude)
         elif spot:
             if not review_paths:
                 raise verdict.ConfigError("no diff paths available for --spot review")
-            focus_paths = sorted(review_paths)
+            binaries = binary_diff_paths(root, binding)
+            non_binary = [p for p in review_paths if p not in binaries]
+            if non_binary:
+                focus_paths = sorted(non_binary)
+                skipped_binary = len(review_paths) - len(non_binary)
+            else:
+                focus_paths = sorted(review_paths)
             focus_patterns = ["**"]
-            eff_stats = verdict.diff_stats(root, binding, exclude_paths=exempt_paths) if exempt_paths else stats
+            if excludes:
+                focus_paths, exclude_patterns = apply_excludes(focus_paths, excludes)
+            focus_set = set(focus_paths)
+            exclude = [p for p in stats.paths if p not in focus_set]
+            eff_stats = verdict.diff_stats(root, binding, exclude_paths=exclude)
         else:
             eff_stats = verdict.diff_stats(root, binding, exclude_paths=exempt_paths) if exempt_paths else stats
         tier, tier_reasons = verdict.required_tier(eff_stats, cfg)
@@ -346,6 +415,7 @@ def prepare(
         focus_paths=focus_paths,
         lenses=lens_items or None,
         lenses_sha=lens_sha,
+        skipped_binary_count=skipped_binary,
     )
     meta = brief_meta(
         binding,
@@ -358,12 +428,16 @@ def prepare(
         focus_patterns=focus_patterns,
         lenses=lens_items or None,
         lenses_sha=lens_sha,
+        skipped_binary_count=skipped_binary,
+        exclude_patterns=exclude_patterns,
     )
     if focus_paths and focus_patterns:
         sid = spot_id(focus_patterns, focus_paths, lens_sha=lens_sha)
         brief_md = write_spot_brief(root, binding, sid, text, meta)
         print(f"spot brief: {brief_md.relative_to(root).as_posix()} (formal_verdict=false)")
         print(f"focus paths: {', '.join(focus_paths)}")
+        if skipped_binary > 0:
+            print(f"skipped binary files: {skipped_binary}")
     else:
         brief_md = write_brief(root, binding, text, meta)
         print(f"brief: {brief_md.relative_to(root).as_posix()}")

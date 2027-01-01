@@ -22,7 +22,7 @@ VR = KIT_ROOT / "scripts" / "vr.py"
 sys.path.insert(0, str(KIT_ROOT / "scripts"))
 
 from init_project import detect_repository_profile, render_onboarding_brief  # noqa: E402
-from verifyrig import gates  # noqa: E402
+from verifyrig import gates, status  # noqa: E402
 
 PY = sys.executable
 
@@ -249,6 +249,50 @@ class MultiRunnerZeroTestGuardTests(_RepoBase):
         e2, err2 = gates.normalize_entry({"command": ["pytest", "-q"], "runner": "vitest"})
         self.assertIsNone(e2)
         self.assertIn("conflicts with command runner", err2)
+
+    def test_node_test_runner_spec_tap_and_wrapper_detection(self) -> None:
+        r_spec_zero = self._run_mocked(
+            ["node", "--test", "tests/*.test.mjs"],
+            "\u2139 tests 0\n\u2139 suites 0\n\u2139 pass 0\n\u2139 fail 0\n",
+        )
+        self.assertFalse(r_spec_zero.passed, r_spec_zero.detail)
+        self.assertIn(gates.ZERO_TESTS_REASON, r_spec_zero.detail)
+        self.assertEqual(r_spec_zero.tests_ran, 0)
+
+        r_spec_ok = self._run_mocked(
+            ["node", "--test", "tests/*.test.mjs"],
+            "\u2139 tests 3\n\u2139 pass 3\n\u2139 fail 0\n",
+        )
+        self.assertTrue(r_spec_ok.passed, r_spec_ok.detail)
+        self.assertEqual(r_spec_ok.tests_ran, 3)
+
+        r_tap_zero = self._run_mocked(["npm", "test"], "# tests 0\n# pass 0\n# fail 0\n")
+        self.assertFalse(r_tap_zero.passed, r_tap_zero.detail)
+        self.assertEqual(r_tap_zero.tests_ran, 0)
+
+        r_tap_ok = self._run_mocked(["npm", "test"], "# tests 4\n# pass 4\n# fail 0\n")
+        self.assertTrue(r_tap_ok.passed, r_tap_ok.detail)
+        self.assertEqual(r_tap_ok.tests_ran, 4)
+
+        repo = self.tmp / "node-builtin"
+        repo.mkdir()
+        (repo / "package.json").write_text(
+            json.dumps({"scripts": {"test": "node --test tests/*.test.mjs"}}),
+            encoding="utf-8",
+        )
+        det = detect_repository_profile(repo)
+        self.assertEqual(
+            det["recommended_runners"],
+            [{"command": ["npm", "test"], "kind": "test", "runner": "node-test"}],
+        )
+
+    def test_status_vr_cmd_is_windows_aware(self) -> None:
+        self.assertEqual(status._vr_cmd(windows=True), "py -3 .verifyrig/scripts/vr.py")
+        self.assertEqual(status._vr_cmd(windows=False), "python3 .verifyrig/scripts/vr.py")
+        with mock.patch.object(status.os, "name", "nt"):
+            self.assertTrue(all(cmd.startswith("py -3 .verifyrig/scripts/vr.py ") for cmd in status._next(["--staged"])))
+        with mock.patch.object(status.os, "name", "posix"):
+            self.assertTrue(all(cmd.startswith("python3 .verifyrig/scripts/vr.py ") for cmd in status._next(["--staged"])))
 
     def test_init_project_emits_pnpm_and_recommended_runner_snippet(self) -> None:
         repo = self.tmp / "node-pnpm"
