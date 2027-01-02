@@ -267,7 +267,36 @@ class SecurityHygieneCategorySplitTests(RepoCase):
 
     def test_verifier_brief_stays_under_word_budget(self) -> None:
         text = (KIT_ROOT / "templates" / "verifier-brief.md").read_text(encoding="utf-8")
+        self.assertIn("--name-only", text)
         self.assertLess(len(text.split()), 720)
+
+    def test_vr_diff_name_only_matches_coverage_paths_including_deleted_and_binary(self) -> None:
+        self.write("src/obsolete.py", b"old = 1\n")
+        self.commit("add obsolete file")
+        base_sha = self.git("rev-parse", "HEAD")
+
+        # Add a code file, add a binary file (NUL bytes), delete obsolete.py,
+        # and add a verdict record file that must stay excluded.
+        self.write("src/added.py", b"new = 2\n")
+        self.write("assets/blob.bin", b"\x00\x01\x02\x03\xff")
+        (self.repo / "src" / "obsolete.py").unlink()
+        self.write(".verifyrig/verdicts/dummy.json", b"{}\n")
+        self.commit("mixed add, binary, delete")
+
+        binding = patchid.compute(self.repo, base=base_sha)[0]
+        expected = verdict.diff_stats(self.repo, binding).paths
+        self.assertEqual(expected, ["assets/blob.bin", "src/added.py", "src/obsolete.py"])
+
+        proc = self.vr("diff", "--name-only", "--base", base_sha)
+        self.assertEqual(proc.returncode, 0, self.out_text(proc))
+        raw = proc.stdout.decode("utf-8")
+        self.assertNotIn("\r", raw)
+        self.assertEqual(raw.splitlines(), expected)
+
+        # Empty diff -> exit 0 and empty stdout.
+        empty = self.vr("diff", "--name-only", "--base", "HEAD")
+        self.assertEqual(empty.returncode, 0, self.out_text(empty))
+        self.assertEqual(empty.stdout, b"")
 
 
 if __name__ == "__main__":

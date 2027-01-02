@@ -5,6 +5,9 @@ The project adopts [Semantic Versioning](https://semver.org/) starting at `0.8.0
 
 ## [0.12.0] - 2027-01-02
 
+### Added
+- **`vr diff --name-only` authoritative path list (`scripts/vr.py`, `templates/verifier-brief.md`)**: Prints the exact sorted diff paths matching `verdict.diff_stats(root, binding).paths` (one LF line per path, empty stdout on empty diff, exit 3 on config errors), preventing `coverage.paths_reviewed` omissions when large `vr diff` output is truncated by an LLM verifier.
+
 ### Changed
 - **R4 vs Escalation Ladder history separation (`scripts/verifyrig/ladder.py`, `scripts/verifyrig/status.py`)**:
   - Kept `ladder.history()` completely unchanged for R4 verifier-strength checks (`verdict.earlier_authors()`), preserving protection against `--base HEAD~1` R4 bypasses.

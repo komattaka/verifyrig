@@ -95,7 +95,7 @@
     "templates/review-lenses/state-integrity.md",
     "templates/verifier-brief.md"
   ],
-  "core_tree_sha256": "b2c7221318dca17017b5388d86fdd98d39e16d59e48f5780c4867d1bebf79463",
+  "core_tree_sha256": "5ac93c70bc22c40b8c85336c24d5074c675dc097c0ac2aeb3c3fb92799050ccd",
   "files": {
     "AGENTS.md": "7e95cb3d44d66ae023fa46f3759b4135ff7fc544466bdb2a66f209c18d3c5e60",
     "adapters/README.md": "b15e1ce0e25d141129e8da48c35deafcfeb5a3d9bd576e5c37c1a7e545fb0394",
@@ -172,7 +172,7 @@
     "scripts/verifyrig/runner.py": "f96b5aba805d73f68ea8711aa6c06e8542d928e182e0d03c39bb6aaaa4a50109",
     "scripts/verifyrig/status.py": "45bd9363470e13ace7531e5c21861f60725220835c186065a92bb1d72316c581",
     "scripts/verifyrig/verdict.py": "cd930205bf50fddc72f2cad4d6b815ecdd7c0e7c972b298659bfef4b047cf755",
-    "scripts/vr.py": "a00193876e7d5ae5aeecdbda02d5a1d0568e5211f01dba8ea7aa8c45b2025ff2",
+    "scripts/vr.py": "55248277b8103713ce8c9c11bbc81c0d178834e876ff0c1fa41e54b65072e5da",
     "skills/arena/SKILL.md": "7c9bfc82f64ebd64fcd92d6eaea44efed79dcbed96195cd80379e11d1d6cb478",
     "skills/blast-radius/SKILL.md": "3553f84b8de843fa898cdb4906ed3d19ad6aa1e79d1168b6cb413bf1c2858342",
     "skills/calibrate-routing/SKILL.md": "2d0a7c474236a1112c20e111151c85827db8d8258853d71febae87d7a49f2d27",
@@ -193,9 +193,9 @@
     "templates/review-lenses/product-contract.md": "aa8ac44c4ee802d6cdd6e6146af67564255077ceb3ae56d59e97b73cf5995410",
     "templates/review-lenses/security.md": "4700026aec9700b6a601d3cd15aa1fbd31ef45e2d43551eeb60433445bb52a3e",
     "templates/review-lenses/state-integrity.md": "b3abb94a21d1ae15aadac89bb96a24587964c3eb3583ef09babbcf33fb0530fd",
-    "templates/verifier-brief.md": "7b72b33b13f9a1d2ecbeca1c79f257c7ddc1bf777c8197a3bbfefbfce767734d"
+    "templates/verifier-brief.md": "4b4375279b565d44da97b18bfa2885dca2954301cbb562e26a406823397578d6"
   },
-  "kit_tree_sha256": "371f061daa5cfd2ab66f07666c9456b4439edc4ecd9dee1fc6cb0eb26f2a89ad",
+  "kit_tree_sha256": "2c293a8c7bcf7dfe70e8849b27fafb8ef5550cc22d2d1d52a519a53b790ce212",
   "kit_version": "0.12.0",
   "optional_files": [
     "scripts/replay_report.py",

@@ -90,6 +90,8 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_diff = sub.add_parser("diff", help="print the pinned diff the patch-id is computed from")
     _add_scope(p_diff)
+    p_diff.add_argument("--name-only", action="store_true",
+                        help="print one sorted diff path per line (exact coverage.paths_reviewed set)")
 
     p_gate = sub.add_parser("gate", help="Layer 1 gate: --fast (staged or --working-tree) or --full (clean tree, writes layer1.json)")
     tier = p_gate.add_mutually_exclusive_group(required=True)
@@ -552,6 +554,20 @@ def main(argv: Optional[List[str]] = None) -> int:
         return _fail(exc, as_json)
 
     if args.command == "diff":
+        if getattr(args, "name_only", False):
+            from verifyrig import verdict
+
+            try:
+                root = patchid.repo_toplevel(Path.cwd())
+                paths = verdict.diff_stats(root, binding).paths
+            except (patchid.PatchIdError, verdict.ConfigError) as exc:
+                sys.stderr.write(f"vr: error: {exc}\n")
+                return verdict.EXIT_CONFIG
+            sys.stdout.flush()
+            if paths:
+                sys.stdout.buffer.write(("".join(f"{p}\n" for p in paths)).encode("utf-8", "surrogateescape"))
+                sys.stdout.buffer.flush()
+            return 0
         sys.stdout.flush()
         sys.stdout.buffer.write(diff)
         sys.stdout.buffer.flush()

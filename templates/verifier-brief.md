@@ -9,7 +9,7 @@ Base, head, scope, `vr diff` command, evidence paths, required tier, optional th
 
 ## Procedure (interrogate)
 1. Run the `vr patch-id` command from the brief and copy its output into `patch_id`.
-2. Run the `vr diff` command. Review every changed path; list each in `coverage.paths_reviewed`.
+2. Run the `vr diff` command (add `--name-only` for the exact path list). Review every changed path; list each in `coverage.paths_reviewed`.
 3. **Contract.** From the diff, docstrings, README and callers, list the invariants: returns/raises, no mutation or aliasing of caller inputs, ordering, idempotency, limits, and caller assumptions.
 4. **Attack.** For each invariant, write and run a probe that tries to break it. Use only
    these probe forms; runners deny other shell shapes, and a denied probe is lost evidence:
